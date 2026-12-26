@@ -40,12 +40,13 @@ from playback.hqp_meter import meter as hqp_meter
 from playback import substitute
 from playback.manager import (NotHere, OutputDown, OutputHeld, QueueChanged, active_hqp_endpoint,
                               manager, reach_key, said_with)
+from playback.queue import reach_params
 from playback.queue import resolved_artwork as _resolved_artwork
 from playback.queue import resolved_durations as _resolved_durations
 from playback.sessions import _SESSION_ORIGINS
 from serving import EventStream
 from sql_queries import (ALBUM_FILES, HERE, TRACK_FILES, best_rip_order, here, not_here_why, owned_rank,
-                         rip_quality)
+                         rip_quality, track_out)
 
 logger = logging.getLogger(__name__)
 
@@ -2617,7 +2618,7 @@ def play_track(req: PlayTrackRequest):
     that opens here now, else a copy that does, else its stream
     (_add_owned)."""
     row = _db_query_one(_FILE_ROWS, {"ids": [req.track_id], "hqp_id": active_hqp_endpoint(),
-                                     "gone": _gone()})
+                                     **reach_params()})
     if not row:
         raise HTTPException(status_code=404, detail="Track not found")
 
@@ -3682,13 +3683,6 @@ def reach():
     return {"streams": substitute.streams()}
 
 
-def _gone() -> list:
-    """The stored-path prefixes of the folders that do not answer now — the
-    `gone` every copy-picking query takes (sql_queries.HERE)."""
-    from scanner import gone_prefixes
-    return gone_prefixes()
-
-
 # -- What opens here now ---------------------------------------------------------
 #
 # An owned track's file may not open here now — its copy away, or under a
@@ -3704,13 +3698,14 @@ def _gone() -> list:
 # queue or the output is touched (_not_here). Why a row names no file that
 # opens is sql_queries.not_here_why.
 
-_NOT_HERE_UNTIL = {"disk": "its disk is connected", "away": "its files are back"}
+_NOT_HERE_UNTIL = {"disk": "its disk is connected", "refused": "Sautium can read its folder",
+                   "away": "its files are back"}
 
 
 def _not_here(why: str, album: Optional[str] = None) -> HTTPException:
     """The refusal of a play or a queue-add of which nothing opens here now,
     on a node that streams nothing: 409 with `reason` not_here, `why`
-    ('disk' | 'away') and the sentence the page says as a toast. `album`:
+    (sql_queries.NOT_HERE) and the sentence the page says as a toast. `album`:
     the one album every refused slot is of."""
     return HTTPException(status_code=409, detail={
         "reason": "not_here", "why": why,
@@ -3724,7 +3719,7 @@ def _album_rows(album_id: str) -> list[dict]:
     neither duplicate the tracklist nor win over a better one. A copy at
     another HQPlayer is left out: this output cannot open it, and an album
     with nothing else streams like a phantom. A track none of whose copies
-    opens here now has `id` None and `why` ('disk' | 'away'); the others
+    opens here now has `id` None and `why` (sql_queries.NOT_HERE); the others
     carry `id` + `location` (queue.items_for_owned_rows). All carry the
     track UUID and the album's. An artist's loose tracks play A–Z, as their
     page lists them: no position is theirs (SINGLES-1)."""
@@ -3747,13 +3742,13 @@ def _album_rows(album_id: str) -> list[dict]:
                      {best_rip_order('f')}
         ) picked
         ORDER BY CASE WHEN loose THEN lower(title) END, disc_number NULLS FIRST, track_number
-    """, {"id": album_id, "hqp_id": active_hqp_endpoint(), "gone": _gone()})
+    """, {"id": album_id, "hqp_id": active_hqp_endpoint(), **reach_params()})
 
 
 # The media files %(ids)s names, in that order, as slots: the file itself
 # where it opens here now (`id`, `location` 'local'), else the best copy of
 # its track that does — one on the same album first — else `id` None with
-# `why` ('disk' | 'away'). `asked` is the id named; every row carries its
+# `why` (sql_queries.NOT_HERE). `asked` is the id named; every row carries its
 # track's UUID, the file's album and the display fields.
 _FILE_ROWS = f"""
         SELECT mf.id AS asked,
@@ -3765,10 +3760,7 @@ _FILE_ROWS = f"""
                  WHERE ta.track_id = t.id
                  ORDER BY (ta.role = 'primary') DESC LIMIT 1) AS artist,
                CASE WHEN own.here OR c.id IS NOT NULL THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM media_files m3
-                                 JOIN album_variants v3 ON v3.id = m3.album_variant_id
-                                 WHERE m3.track_id = mf.track_id AND v3.absent_since IS NULL)
-                    THEN 'disk' ELSE 'away' END AS why
+                    ELSE {track_out('mf.track_id')} END AS why
         FROM unnest(%(ids)s::int[]) WITH ORDINALITY AS s(id, ord)
         JOIN media_files mf ON mf.id = s.id
         JOIN tracks t ON t.id = mf.track_id
@@ -3799,7 +3791,7 @@ _FILE_ROWS = f"""
 def _file_rows(ids: list) -> list[dict]:
     """The slots of the media files `ids` name (_FILE_ROWS), in that order."""
     return _db_query(_FILE_ROWS, {"ids": list(ids), "hqp_id": active_hqp_endpoint(),
-                                  "gone": _gone()})
+                                  **reach_params()})
 
 
 def _stream_queries(slots: list) -> dict:
@@ -3837,8 +3829,8 @@ def _reach_segments(rows: list) -> tuple[list, list]:
     row's own `query` or the one of its track on the album it was asked
     from (`track_id`, `album_id`): always for a track with no copy for this
     output at all (`why` None: the caller's _ensure_streaming_ready speaks
-    for it), and for an owned track whose copy is not here now (`why`
-    'disk' | 'away') only where this node streams (substitute.streams; no
+    for it), and for an owned track whose copy is not here now (`why`,
+    sql_queries.NOT_HERE) only where this node streams (substitute.streams; no
     provider answering right now is the streaming refusal, as for any
     stream) — where it does not, the row is left out with reason `not_here`
     and its why, as is one neither a tracklist nor a copy names (`nowhere`). Returns (segments, left); rows none of
@@ -3917,7 +3909,7 @@ def _entity_segments(refs: list) -> tuple[list, list, list, list]:
                    OR f.hqp_endpoint_id = %(hqp_id)s
                 ORDER BY {owned_rank('f')}, (f.absent_since IS NOT NULL), {best_rip_order('f')}
                 LIMIT 1
-            """, {"tid": ref.id, "hqp_id": hqp_id, "gone": _gone()})
+            """, {"tid": ref.id, "hqp_id": hqp_id, **reach_params()})
             if row:
                 found = [row]
             else:
@@ -4120,12 +4112,8 @@ def _session_segments(session_id: str) -> tuple[list, int, list]:
         SELECT st.position, st.track_id::text AS track_id, st.album_id::text AS album_id,
                f.id, f.location::text AS location, t.title, al.title AS album,
                CASE WHEN f.id IS NOT NULL THEN NULL
-                    WHEN EXISTS (SELECT 1 FROM media_files m3
-                                 JOIN album_variants v3 ON v3.id = m3.album_variant_id
-                                 WHERE m3.track_id = st.track_id AND v3.absent_since IS NULL)
-                    THEN 'disk'
-                    WHEN EXISTS (SELECT 1 FROM media_files m3 WHERE m3.track_id = st.track_id)
-                    THEN 'away' END AS why
+                    WHEN EXISTS (SELECT 1 FROM media_files m WHERE m.track_id = st.track_id)
+                    THEN {track_out('st.track_id')} END AS why
         FROM session_tracks st
         LEFT JOIN tracks t ON t.id = st.track_id
         LEFT JOIN albums al ON al.id = st.album_id
@@ -4149,7 +4137,7 @@ def _session_segments(session_id: str) -> tuple[list, int, list]:
             LIMIT 1) f ON true
         WHERE st.session_id = %(id)s::uuid
         ORDER BY st.position
-    """, {"id": session_id, "hqp_id": hqp_id, "gone": _gone()})
+    """, {"id": session_id, "hqp_id": hqp_id, **reach_params()})
     segments, left = _reach_segments(rows)
     return segments, len(left), [(r["position"], r["track_id"]) for r in rows]
 

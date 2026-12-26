@@ -148,8 +148,8 @@ def said_with(e: BaseException) -> Optional[str]:
 class NotHere(RuntimeError):
     """A new queue — or a Play of the queue held — no slot of which opens
     here now, on a node that streams nothing: nothing commits, the queue as
-    it was, the output never asked. `why` — 'disk': its folder does not
-    answer — is the play route's answer (409 `not_here`)."""
+    it was, the output never asked. `why` (sql_queries.NOT_HERE) is the play
+    route's answer (409 `not_here`)."""
 
     def __init__(self, why: str = "disk", album: Optional[str] = None):
         super().__init__("nothing of it opens here now, and this node streams nothing")
@@ -1831,15 +1831,17 @@ class PlaybackManager:
                                       and p.get("code") in ("off", "not_here")))
                for p in plays):
             # Its true why, by the first of them that is a file of the
-            # owner's: under a folder that does not answer, or — its copy
-            # away, the file not found by the look — not there. With no such
-            # slot among them nothing here is "not here": what does not
-            # stream is the output's to say, in streaming's own words
-            gone = gone_prefixes()
+            # owner's: under a folder that does not answer or that the system
+            # refuses, or — its copy away, the file not found by the look —
+            # not there. With no such slot among them nothing here is "not
+            # here": what does not stream is the output's to say, in
+            # streaming's own words
             own = [it for it in items if it.source.get("kind") == "file"]
             if not own:
                 return
-            why = "disk" if any(own[0].source["path"].startswith(g) for g in gone) else "away"
+            under = own[0].source["path"].startswith
+            why = ("refused" if any(map(under, refused_prefixes())) else
+                   "disk" if any(map(under, gone_prefixes())) else "away")
             albums = {it.album for it in own}
             raise NotHere(why, albums.pop() if len(albums) == 1 else None)
 

@@ -28,6 +28,7 @@ from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from routers.covers import want_photos
 from playback.manager import active_hqp_endpoint
+from playback.queue import reach_params
 from sql_queries import (ARTIST_LATIN, ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
                          artist_owned_given, best_rip_order, loose_artist, owned_rank)
 
@@ -210,12 +211,6 @@ def _fmt_added(added_at) -> str:
 
 
 
-
-def _gone() -> list:
-    """The folders that do not answer now (scanner.gone_prefixes): what an
-    album tile's mark reads."""
-    from scanner import gone_prefixes
-    return gone_prefixes()
 
 # The tiles' artists an owned file names as a performer, read once for the
 # row: their track rows hashed against the owned files (`tiles`, the
@@ -780,7 +775,7 @@ def get_artist(
                  al.cover_url, m.time_listened_seconds, m.popularity
         -- an artist's loose tracks close the list, after every release (SINGLES-1)
         ORDER BY al.loose, role_priority, {sort_expr}
-    """, {"id": artist_id, "album_ids": album_ids, "gone": _gone()})
+    """, {"id": artist_id, "album_ids": album_ids, **reach_params()})
 
     # Whether ListenBrainz ranked anything here — read before the raw
     # metric columns are dropped below; feeds the credit line.
@@ -856,7 +851,7 @@ def get_artist(
           LEFT JOIN listened ON listened.album_id = al.id
           LEFT JOIN pop ON pop.album_id = al.id
          ORDER BY al.loose, {sort_expr}
-    """, {"id": artist_id, "gone": _gone()})
+    """, {"id": artist_id, **reach_params()})
     _format_album_tiles(composed, sort)
     artist["composed"] = collapse_to_groups(composed)
 

@@ -36,7 +36,7 @@ from pydantic import BaseModel, Field
 
 from db_pool import Listener, db_query, db_query_one, db_query_with_ef_search
 from playback import substitute
-from playback.queue import gone_prefixes
+from playback.queue import reach_params
 from sql_queries import ARTIST_LATIN, album_away, loose_artist, not_here_why, track_files
 
 logger = logging.getLogger(__name__)
@@ -110,10 +110,10 @@ FAVOURITE_WINDOW_DAYS = 730
 # and its art is the CAA cover_url (the frontend's coverUrl() prefers it).
 # `is_owned`: a file of it is the owner's (owned_files: here or in an
 # HQPlayer's library) — false draws the tile dimmed as a phantom (B-416).
-# `not_here`: why none of the owner's files of the album opens here now —
-# 'disk' | 'away', the album payload's own definition (sql_queries.
-# album_away; param `gone`) — NULL while one does, and for an album not
-# owned: such an album stays on its shelf, marked.
+# `not_here`: why none of the owner's files of the album opens here now, the
+# album payload's own definition (sql_queries.album_away; reach_params) —
+# NULL while one does, and for an album not owned: such an album stays on its
+# shelf, marked.
 _ALBUM_TILE_SUBQUERIES = f"""
     EXISTS (SELECT 1 FROM album_variants avo
               JOIN owned_files fo ON fo.album_variant_id = avo.id
@@ -399,7 +399,7 @@ def get_new_in_library(
         "before": cursor_ts[0],
         "before_arrived": cursor_ts[1],
         "before_id": before_id,
-        "gone": gone_prefixes(),
+        **reach_params(),
     })
 
     next_cursor: dict[str, str] | None = None
@@ -450,7 +450,7 @@ def get_recommendations(
         JOIN albums al ON al.id = r.album_id
         ORDER BY r.pos
         LIMIT %(limit)s
-    """, {"ranking": ranking, "limit": limit, "gone": gone_prefixes()})
+    """, {"ranking": ranking, "limit": limit, **reach_params()})
 
     if len(albums) < limit:
         existing = {a["id"] for a in albums}
@@ -929,7 +929,7 @@ def get_listening_history(
         LEFT JOIN next_page np ON true
         ORDER BY s.run_no
     """, {"limit": limit, "before": before, "before_id": str(before_id) if before_id else None,
-          "gone": gone_prefixes()})
+          **reach_params()})
 
     next_cursor: dict[str, str] | None = None
     if rows and rows[0]["next_before"] is not None:
@@ -1041,7 +1041,7 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
         LEFT JOIN audio_features af ON af.track_id = t.id
         WHERE st.session_id = %(id)s::uuid
         ORDER BY st.position
-    """, {"id": session_id, "gone": gone_prefixes()})
+    """, {"id": session_id, **reach_params()})
     session["streams"] = substitute.streams()
 
     session["total_duration"] = sum(
@@ -1126,7 +1126,7 @@ def _seed_fill(needed: int, exclude: set[str], phantoms: bool) -> list[dict[str,
         ORDER BY (r.rn > r.cap), r.tier, r.shuffle
         LIMIT %(needed)s
         """,
-        {"exclude": list(exclude), "needed": needed, "gone": gone_prefixes(),
+        {"exclude": list(exclude), "needed": needed, **reach_params(),
          "phantoms": phantoms},
     )
 
@@ -1151,7 +1151,7 @@ def _random_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
         ORDER BY RANDOM()
         LIMIT %(needed)s
         """,
-        {"exclude": list(exclude), "needed": needed, "gone": gone_prefixes()},
+        {"exclude": list(exclude), "needed": needed, **reach_params()},
     )
 
 
@@ -1180,7 +1180,7 @@ def _cold_start_albums(limit: int, exclude: set[str] = frozenset()) -> list[dict
         JOIN albums al ON al.id = ak.album_id
         ORDER BY ak.entered DESC, ak.arrived DESC, ak.album_id DESC
         """,
-        {"limit": limit, "exclude": list(exclude), "gone": gone_prefixes()},
+        {"limit": limit, "exclude": list(exclude), **reach_params()},
     )
 
 
@@ -1197,5 +1197,5 @@ def albums_away(req: AlbumsShown) -> dict:
     rows = db_query(
         f"SELECT a.id::text AS id, {album_away('a.id')} AS why "
         "FROM unnest(%(ids)s::uuid[]) AS a(id)",
-        {"ids": [str(i) for i in req.ids], "gone": gone_prefixes()})
+        {"ids": [str(i) for i in req.ids], **reach_params()})
     return {"not_here": {r["id"]: r["why"] for r in rows if r["why"]}}

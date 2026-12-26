@@ -1127,7 +1127,7 @@ def test_with_no_folder_gone_a_copy_query_plans_as_it_did(node):
 
     def nodes(sql: str) -> list:
         cur.execute("EXPLAIN (COSTS OFF) " + sql,
-                    {"ids": [node["tracks"][0]], "mids": [], "hqp_id": None, "gone": []})
+                    {"ids": [node["tracks"][0]], "mids": [], "hqp_id": None, "gone": [], "refused": []})
         kept, under = [], None
         for line in (r[0] for r in cur.fetchall()):
             indent = len(line) - len(line.lstrip())
@@ -2264,7 +2264,50 @@ def test_a_tile_says_of_an_album_that_is_out_what_its_page_says(node):
 
     # an album he does not own is not "away"
     assert db_query_one(f"SELECT {album_away('%(id)s::uuid')} AS why",
-                        {"id": node["streamed"], "gone": []})["why"] is None
+                        {"id": node["streamed"], "gone": [], "refused": []})["why"] is None
+
+
+def test_a_folder_the_system_refuses_is_no_disk_to_connect_on_a_tile_a_row_or_at_a_tap(node):
+    """B-633: the album page told the two apart, the tiles, the rows and a
+    refused tap did not. One copy on a disk that is out beside it speaks
+    first: that one, reconnecting helps."""
+    import scanner
+    from playback.manager import NotHere
+    from playback.queue import items_for_media_ids
+    from release_groups import collapse_to_groups
+    player, mgr, cur = node["player"], node["mgr"], node["cur"]
+    node["monkeypatch"].setattr(node["streaming"], "is_enabled", lambda: False)
+    items = _queue(node)
+    node["gone"](True)
+    look = scanner._look_of(node["db_root"])
+    node["monkeypatch"].setattr(look, "refused", "Permission denied")
+    assert set(_tiles(node).values()) == {"refused"}
+    assert [r["why"] for r in player._album_rows(node["owned"])] == ["refused"] * 2
+    said = {"reason": "not_here", "why": "refused",
+            "message": "Night Walks cannot play until Sautium can read its folder."}
+    assert _refusals(node, _every_route(node)) == [(409, said)] * 6
+    mgr.reach_changed()
+    assert _wait(lambda: (items[0].play or {}).get("why") == "refused")
+    with pytest.raises(NotHere) as at_the_start:
+        mgr.replace_queue(items_for_media_ids(node["files"]), play=True)
+    assert at_the_start.value.why == "refused"
+
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count, ended_at) "
+                "VALUES ('album', %s, 1, now()) RETURNING id::text", (node["owned"],))
+    session = cur.fetchone()[0]
+    cur.execute("INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id) "
+                "VALUES (%s, 0, %s, %s, %s)", (session, node["tracks"][0], node["files"][0], node["owned"]))
+    play = [lambda: player.play_session(player.PlaySessionRequest(session_id=session))]
+    assert _refusals(node, play) == [(409, said)]
+
+    node["copy"](0, "NW/01.flac")
+    scanner._look_of(node["elsewhere"]).unreachable = True
+    assert set(_tiles(node).values()) == {"disk"}
+    assert [r["why"] for r in player._file_rows(node["files"])] == ["disk", "refused"]
+    assert _refusals(node, play)[0][1]["why"] == "disk"
+    rows = [{"id": i, "title": "Night Walks", "mbid": None, "not_here": why}
+            for i, why in (("a", "away"), ("b", "refused"))]
+    assert [r["not_here"] for r in collapse_to_groups(rows, "his")] == ["refused"]
 
 
 # -- the threat (§3.5): his own album through the demo channel --------------------

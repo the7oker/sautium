@@ -130,8 +130,8 @@
       return st.progress != null ? `Buffering ${Math.round(st.progress * 100)} %` : 'Buffering…';
     }
     // the owner's own copy, not here now: no stream was asked for it — where
-    // nothing streams, said as the album page says it (`why`: the disk out,
-    // the copy away); a station's own file, passed until it is back, has none
+    // nothing streams, said as the album page says it (`why`: NOT_HERE); a
+    // station's own file, passed until it is back, has none
     // (playback.substitute._stream_play)
     if (st.state === 'failed' && st.reason === 'not_here') {
       return st.why ? notHereWords(st.why).title : 'Its file is not here now';
@@ -140,10 +140,12 @@
     return '';
   }
   // The owner's own music with no file that opens here now — its disk out
-  // (`why` 'disk': its folder does not answer) or its copy away (a Rescan
-  // found none of its files): what the album says of it, and what a refused
-  // tap says as a toast (a route's 409 `not_here`); `mark` is a tile's
-  // one-word mark for such an album (PI-NODE-2D-DESIGN §9.1).
+  // (`why` 'disk': its folder does not answer), its folder one the system
+  // does not let Sautium read ('refused': an album's page then names it,
+  // REFUSED_FOLDER) or its copy away (a Rescan found none of its files): what
+  // the album says of it, and what a refused tap says as a toast (a route's
+  // 409 `not_here`); `mark` is a tile's mark for such an album
+  // (PI-NODE-2D-DESIGN §9.1).
   const NOT_HERE = {
     disk: {
       title: 'On a disk that is not connected',
@@ -154,6 +156,11 @@
       partWaits: 'They cannot play until the disk is connected.',
       button: 'Its disk is not connected',
       mark: 'not connected',
+    },
+    refused: {
+      title: 'In a folder Sautium cannot read',
+      waits: 'It cannot play until Sautium can read its folder.',
+      mark: 'cannot be read',
     },
     away: {
       title: 'Your copy is away',
@@ -171,13 +178,13 @@
   }
   // A folder of the library that is there and that the system does not let
   // Sautium read, which is not one that is not connected: the notice's words,
-  // its row's in Settings › Library, an album's page. `reason`: the system's own.
+  // its row's in Settings › Library, an album's page (`part`: only some of the
+  // album's tracks lie in it). `reason`: the system's own.
   const REFUSED_FOLDER = {
     title: name => `Sautium cannot read ${name}`,
     reason: reason => `The system does not let it (${reason}). `,
-    albums: streams => (streams ? 'Its albums stream until it does: each track once in full.'
-                                : 'Its albums cannot play until it does.'),
-    mark: 'cannot be read',
+    albums: (streams, part) => (streams ? 'Its albums stream until it does: each track once in full.'
+      : part ? 'Its tracks in that folder cannot play until it does.' : 'Its albums cannot play until it does.'),
   };
   // What an owned album's page shows of files that do not open here now
   // (albums.py: `away` when none of its picked files does, `away_part` when
@@ -196,7 +203,7 @@
     if (out.refused) {
       const title = REFUSED_FOLDER.title(out.refused.name);
       return { all, streams, title,
-               text: REFUSED_FOLDER.reason(out.refused.reason) + REFUSED_FOLDER.albums(streams),
+               text: REFUSED_FOLDER.reason(out.refused.reason) + REFUSED_FOLDER.albums(streams, !all),
                noPlay: all && !streams, button: title };
     }
     return {
@@ -7407,7 +7414,7 @@
     // (albums.py: `away`, `here`, `refused`) — two copies a move left alike
     // read apart.
     const mark = v.away ? NOT_HERE.away.mark
-      : v.here === false ? (v.refused ? REFUSED_FOLDER : NOT_HERE.disk).mark : null;
+      : v.here === false ? (v.refused ? NOT_HERE.refused : NOT_HERE.disk).mark : null;
     return mark ? `${at} · ${mark}` : at;
   }
 
@@ -25332,8 +25339,9 @@
   // Scan for new and Rescan wait while no folder of the library answers —
   // the node refuses a scan then; a folder's Rescan and its removal of what
   // is away while that folder is out. The Away row's Remove says what can go
-  // now, with the line saying how many wait for a disk that is out
-  // (`away.waiting`); the screen is drawn again when its places change, and
+  // now, with the line saying how many wait (`away.waiting`) for a disk that
+  // is out, how many for a folder the system refuses; the screen is drawn
+  // again when its places change, and
   // until then (a wake while a worker runs) a Remove left with nothing to
   // take waits.
   function paintLibraryFolders(lib) {
@@ -25355,9 +25363,11 @@
     }
     const awayWhy = document.querySelector('[data-away-why]');
     if (awayWhy) {
-      const line = away.waiting
-        ? `${_count(away.waiting, 'copy waits', 'copies wait')} for a disk that is not connected.`
-        : '';
+      const unread = folders.reduce((n, f) => n + (!f.connected && f.refused ? f.away_copies : 0), 0);
+      const line = [[(away.waiting || 0) - unread, 'a disk that is not connected'],
+                    [unread, 'a folder Sautium cannot read']]
+        .filter(([n]) => n > 0)
+        .map(([n, what]) => `${_count(n, 'copy waits', 'copies wait')} for ${what}.`).join(' ');
       if (awayWhy.textContent !== line) awayWhy.textContent = line;
       awayWhy.hidden = !line;
     }

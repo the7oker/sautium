@@ -192,12 +192,12 @@ def test_a_folder_the_system_refuses_is_told_from_one_that_is_gone(
     page, key = get_album(album, None), reach_key()
     assert page["away"]["refused"] == {"name": library_root.folder_name(library_root.given()[0]),
                                        "reason": "Permission denied"}
-    assert page["away"]["why"] == "disk" and [v["refused"] for v in page["variants"]] == [True]
+    assert page["away"]["why"] == "refused" and [v["refused"] for v in page["variants"]] == [True]
     forbidden["refuses"] = False
     library.rename(library.with_name("pulled"))
     assert scanner.folder_unreachable(_look().path) is True
     page = get_album(album, None)
-    assert page["away"]["refused"] is None and [v["refused"] for v in page["variants"]] == [False]
+    assert (page["away"]["why"], page["away"]["refused"]) == ("disk", None) and [v["refused"] for v in page["variants"]] == [False]
     assert reach_key() not in ("", key)
     library.with_name("pulled").rename(library)
     forbidden["refuses"] = True
