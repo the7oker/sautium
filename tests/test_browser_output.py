@@ -237,7 +237,7 @@ def test_a_tap_on_another_track_before_the_tab_is_back_starts_it_from_its_start(
     assert output.b.pause() and output.b.select(4)
     tab.attach(event="timeupdate", **holds)
     assert tab.take() == [("load", 4, True, 0.0)] and output.said() == ("playing", 4, 0.0)
-    assert tab.post("timeupdate", 2, 43.0, epoch=holds["epoch"]) is None        # the old track's last tick
+    tab.post("timeupdate", 2, 43.0, epoch=holds["epoch"])           # the old track's last tick
     assert output.said() == ("playing", 4, 0.0)
 
 
@@ -1235,7 +1235,6 @@ def test_a_load_the_tab_never_heard_is_told_again_where_its_own_list_ends(output
     before = output.b._epoch
     assert output.b.select(5)
     tab.take()                                                      # it never arrived
-    assert tab.post("timeupdate", 2, 60.0, epoch=before) is None
     load = tab.post("ended", 2, 200.0, epoch=before)["directive"]
     assert (load["queue_index"], load["play"], load["epoch"]) == (5, True, output.b._epoch)
     assert output.b.pause()
@@ -2009,6 +2008,72 @@ def test_a_words_number_grows_past_the_tabs_own_whatever_the_clock(output, monke
     tab.attach(claims=False, event="timeupdate", **holds)
     assert tab.told[-1] == {"cmd": "pause", "n": 9 * 10 ** 12 + 1}
     assert output.b.play() and tab.told[-1] == {"cmd": "play", "n": 9 * 10 ** 12 + 2}
+
+
+# -- a start told on a channel that was dead (OUTPUT-LOWS-1) ---------------------
+
+def _tapped(output, slot=5) -> tuple:
+    """A tap on `slot` on another page, told to a phone in a pocket on a dead
+    channel: the phone, and the epoch it still plays in."""
+    tab = _playing(output)
+    tab.hears = False
+    before = output.b._epoch
+    assert output.b.select(slot)
+    tab.take()
+    return tab, before
+
+
+def _started(answer) -> tuple:
+    load = answer["directive"]
+    return load["cmd"], load["queue_index"], load["play"], load["position"]
+
+
+def test_a_tap_a_phone_did_not_hear_reaches_it_at_its_next_tick(output):
+    """It played the track before to its end, every page showing the other."""
+    tab, before = _tapped(output)
+    assert _started(tab.post("timeupdate", 2, 41.0, epoch=before)) == ("load", 5, True, 0.0)
+    assert tab.post("playing", 5, 0.0) is None and output.said() == ("playing", 5, 0.0)
+
+
+def test_a_landed_start_a_phone_did_not_hear_reaches_it_at_its_next_tick(output):
+    """The start waited for its stream while the track before played on."""
+    item = _coming(output, 5)
+    tab, before = _tapped(output)
+    assert tab.post("timeupdate", 2, 41.0) is None and output.said()[:2] == ("loading", 5)
+    _lands(output, item)
+    assert _started(tab.post("timeupdate", 2, 42.0, epoch=before)) == ("load", 5, True, 0.0)
+
+
+def test_the_persons_play_over_a_start_the_phone_did_not_hear_is_of_that_start(output):
+    """Paused since on the page that tapped it. (Their Pause there is the tab's
+    to hold: test_browser_output_js, start_twice.)"""
+    tab, before = _tapped(output)
+    assert output.b.pause()
+    assert _started(tab.post("playing", 2, 41.0, epoch=before, said="play")) == ("load", 5, True, 0.0)
+    assert tab.post("playing", 5, 0.0) is None and output.said() == ("playing", 5, 0.0)
+
+
+@pytest.mark.parametrize("held", ["playing", "paused", "paused in the tab", "stopped"])
+def test_a_start_a_phone_did_not_hear_begins_as_its_channel_opens(output, held):
+    """It was primed there, paused, as a page loaded anew is."""
+    tab, before = _tapped(output)
+    if held == "stopped":
+        assert output.b.stop() and tab.post("timeupdate", 2, 41.0, epoch=before) == _STOP and output.b.play()
+        tab.take()
+        tab.attach(claims=False)
+    else:
+        tab.attach(claims=False, event="timeupdate" if held == "playing" else "paused", slot=2, at=60.0, epoch=before,
+                   said="pause" if held == "paused in the tab" else None)
+    play = held != "paused in the tab"
+    assert tab.words()[-1] == ("load", 5, play, 0.0) and output.said()[:2] == ("playing" if play else "paused", 5)
+
+
+def test_a_page_loaded_again_is_primed_whatever_started_before(output):
+    """It cannot play without a tap: it holds no track, and has come to no word."""
+    tab = _playing(output)
+    tab.took = 0
+    tab.attach(claims=False)
+    assert tab.words() == [("load", 2, False, 40.0)] and output.said()[0] == "paused"
 
 
 def test_a_start_that_waits_for_a_tab_leaves_the_listen_of_the_one_out_of_hearing(output, listens):

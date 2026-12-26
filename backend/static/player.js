@@ -588,15 +588,15 @@
     adrift: false,
     // The number of the node's last Play, Pause or Stop this tab has come to: each
     // is told on the channel and in the answers until an event here says so; and
-    // of the Pause among them that stands (0: none)
+    // of the last Stop, and the Pause that stands (0: none), among them: a load made
+    // before one, which comes after it, starts nothing over it
     took: 0,
+    stoppedBy: 0,
     heldBy: 0,
     // This tab's count of events as the person last pressed Pause or Play in it,
-    // newer than the word an answer to an event before that brings; as their Pause
-    // that stands was pressed (0: none), and as a Stop last took hold: such an
-    // answer starts nothing over them
+    // newer than the word an answer to an event before that brings; and as the node
+    // had it let go of its track: such an answer starts nothing over it
     pressedAt: 0,
-    pausedAt: 0,
     stoppedAt: 0,
     unlocked: false,
     ctrl: null,
@@ -731,7 +731,7 @@
       if (!this.standing() || this.audio.paused) return false;
       this.word = 'pause';
       this.halted = true;
-      this.pausedAt = this.pressedAt = ++this.seq;
+      this.pressedAt = ++this.seq;
       this.audio.pause();
       return true;
     },
@@ -825,7 +825,7 @@
       this.word = 'play';
       this.halted = false;
       this.pressedAt = ++this.seq;
-      this.pausedAt = this.heldBy = 0;
+      this.heldBy = 0;
       this.playedHere();
       if (this.coming) {                // no event of the element's comes until it plays
         this._post(this._stands());
@@ -875,18 +875,21 @@
     },
 
     // Told on the channel and in an answer both, or late, by a channel that was dead
-    // for a while: this tab has come to it, or past it
-    _knows(d) { return d.cmd === 'load' ? d.epoch <= this.epoch && this.queueIndex !== null : d.n <= this.took; },
+    // or slow for a while: this tab has come to it, or past it
+    _knows(d) {
+      if (d.cmd !== 'load') return d.n <= this.took;
+      return d.n < this.stoppedBy || (d.epoch <= this.epoch && this.queueIndex !== null);
+    },
 
-    // What an answer to this tab's event `seq` brings. A load made before a Pause
-    // that stands here now is held paused, and the node is told so
+    // What an answer to this tab's event `seq` brings. A load over the person's own
+    // Pause here is held paused, and the node is told so
     _answered(d, seq) {
       if (this._knows(d) || (d.cmd !== 'load' && seq <= this.pressedAt)) return;
-      if (d.cmd !== 'load' || (seq > this.pausedAt && !(d.n < this.heldBy))) { this._onDirective(d); return; }
-      const mine = this.halted;
-      this._onDirective({ ...d, play: false });
-      this.halted = mine;
-      if (mine) this.word = 'pause';
+      const held = d.cmd === 'load' && this.halted;
+      this._onDirective(held ? { ...d, play: false } : d);
+      if (!held) return;
+      this.halted = true;
+      this.word = 'pause';
       this._post('paused');
     },
 
@@ -1198,24 +1201,13 @@
       if (d.n) this.took = Math.max(this.took, d.n);
       switch (d.cmd) {
         case 'load':
-          this.heldBy = 0;
+          if (d.n < this.heldBy) d.play = false;
           if (d.epoch !== undefined) this.epoch = d.epoch;
           this.playlist = d.queue || [];
           this._anew();
           // A name with no token is good within the list it came in alone: a
           // new queue's track of that name is another stream, or none
           for (const [i, b] of [...this.blobs]) if (b.id[0] === 'q' && a.src !== b.u) this._dropBlob(i);
-          if (!d.play && d.queue_index !== undefined
-              && d.queue_index === this.queueIndex
-              && d.media === this.currentMediaId && a.src && !a.error) {
-            // Channel reconnect re-prime of the SAME track we already hold
-            // (index + media identity — an index alone can point at a
-            // different track after a replace) — reloading the src would
-            // cut playback / lose the position.
-            this._mediaSession(d.meta || {});
-            this._prefetchNext();
-            break;
-          }
           this.queueIndex = (d.queue_index !== undefined) ? d.queue_index : null;
           this.currentMediaId = (d.media !== undefined) ? d.media : null;
           this._startCurrent(d.url, !!d.play, d.position || 0, !!d.coming);
@@ -1226,12 +1218,13 @@
           this._prefetchNext();
           break;
         case 'waits':  this.waits = d.id; this.halted = false; break;
-        case 'play':   this.halted = false; this.pausedAt = this.heldBy = 0; this._tryPlay(); break;
+        case 'play':   this.halted = false; this.heldBy = 0; this._tryPlay(); break;
         case 'pause':  this.heldBy = d.n || 0; a.pause(); break;
         case 'seek':   this._seek(d.position || 0); break;
         case 'volume': a.volume = Math.max(0, Math.min(1, (d.level || 0) / 100)); break;
         case 'stop':
-          this.stoppedAt = ++this.seq;
+          if (d.n) this.stoppedBy = d.n;
+          else this.stoppedAt = ++this.seq;
           a.pause();
           a.removeAttribute('src');
           a.load();

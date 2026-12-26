@@ -332,6 +332,7 @@ class BrowserBackend(PlayerBackend):
                 self._push_locked({"cmd": "released"})
                 logger.info("browser renderer takeover: %s → %s", self._tab, tab)
             self._settled = self._settled or claims
+            back = self._tab == tab and self._state in ("playing", "loading")
             self._tab = tab
             self._channel = channel
             self._loop = loop
@@ -366,8 +367,12 @@ class BrowserBackend(PlayerBackend):
             knows = None
         self._away = False
         if not stands:
-            if parked is None and ("play" in words or self._coming and self._state == "loading"):
-                parked = self._index        # a Play it has not come to; the tab before this one waited for the stream
+            # Told on a channel that was dead already: a start (it holds a track of
+            # before, or, once stopped, none), or a Play. A page loaded again has
+            # come to no word, and is primed
+            lost = back and said != "pause" and (holds["epoch"] != self._epoch if holds else bool(took))
+            if parked is None and (lost or "play" in words or self._coming and self._state == "loading"):
+                parked = self._index        # ...or the tab before this one waited for the stream itself
             self._given = self._given_media = self._plays_out = None
             self._coming = False
             if holds is not None:
@@ -609,12 +614,9 @@ class BrowserBackend(PlayerBackend):
             if epoch == self._epoch:
                 # An advance a later event overtook still wants its list
                 return self._goes_on() if event == "advanced" and not untaken else None
-            if not untaken and event not in ("ended", "advanced", "failed"):
-                return None
-            # It went on, or ended, by a list of before, or has not come to a
-            # word said since: the start between was told on a channel that did
-            # not reach it
-            return self._standing()
+            # It is of a track of before: the start since was told on a channel
+            # that may not have reached it
+            return self._standing(played=said == "play")
         if said in _VOIDS:
             with self._lock:
                 self._void_locked(said)
@@ -659,13 +661,14 @@ class BrowserBackend(PlayerBackend):
         may follow."""
         return {**self._list(), "waits": self._start_id if self._start_waits() else 0}
 
-    def _standing(self) -> Optional[dict]:
+    def _standing(self, played: bool = False) -> Optional[dict]:
         """The answer to a tab that has not heard the load that stands: that
-        load again, as a Pause or a Play since has left it. One it has heard
-        meanwhile it knows by its epoch."""
+        load again, as a Pause or a Play since has left it — or the person's own
+        Play in the tab (`played`; their Pause there the tab holds it by itself).
+        One it has heard meanwhile it knows by its epoch."""
         with self._lock:
             index, item, position, mark = self._index, self._current, self._position, self._mark()
-            play = self._state in ("playing", "loading") or "play" in self._untaken()
+            play = played or self._state in ("playing", "loading") or "play" in self._untaken()
             stands = item is not None and self._given is item and (play or self._state == "paused")
         address = self._address(item) if stands else None
         if address is None:
