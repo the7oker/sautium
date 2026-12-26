@@ -12,6 +12,7 @@ import tarfile
 import threading
 import time
 import types
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2.extensions
@@ -235,6 +236,21 @@ def test_the_lock_of_a_load_goes_with_it_though_the_cancel_did_not_end_its_sessi
         heard.set()
         who.join(30)
     assert not made.ended and job.section()["stopped"] and mb.missing_tables() == ["mb_tag"]
+
+
+def test_a_session_found_ended_as_its_lock_is_let_go_is_the_cancels_doing(node):  # noqa: F811
+    """No statement stood between: the driver holds it for open until the next, which was the unlock, and its error took
+    the place of the Cancel's."""
+    class Ends(dump_common.Hold):
+        @contextmanager
+        def ended_by(self, end):
+            yield
+            end()
+            raise dump_common.Cancelled()
+    with pytest.raises(dump_common.Cancelled):
+        with dump_common.load_lock(mb.MB_LOAD_LOCK_KEY, Ends()) as take:
+            take()
+    assert until(lambda: not node.one("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"), 5)
 
 
 def test_who_offers_the_catalogue_hears_that_it_is_whole_again(node, job, monkeypatch):  # noqa: F811
