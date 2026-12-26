@@ -1165,12 +1165,15 @@ comes after the control port answers again — so neither can end the wait.
     the person's own. It stays another's, whatever the queue takes and
     HQPlayer plays of it, until a Play here, or until it is empty or the queue
     itself. A playlist HQPlayer does not give at the attach leaves the mirror
-    lost: nothing goes to it until it is read, and judged as at a return.
+    lost: nothing goes to it until it is read, and judged as at a return. Begun
+    to play from elsewhere by that read, it is lost still (seen 2026-12-26):
+    what lies behind the entry read is made the queue's, a person's removal
+    among the node's own entries too, an entry of theirs left alone.
     An attach that finds HQPlayer
     playing or paused judges its playlist at once, as the canary does (since
     2026-10-13), before a tap can select into it. So whose a list that is not
     the queue is goes by HQPlayer's state as the attachment first reads it, at
-    once or at a later answer (since 2026-12-26, B-672): stopped, one of the
+    once or at a later answer, but for that one case (since 2026-12-26, B-672): stopped, one of the
     node's own entries alone gives way to the queue, a person's removal or new
     order in it too; playing or paused, it is the node's own only where it is
     entry by entry what the node left there — lost, what lies behind the entry
