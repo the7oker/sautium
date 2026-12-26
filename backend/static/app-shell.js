@@ -23094,6 +23094,7 @@
       // room the one its own gate asks for: less said here invites a download
       // onto a volume that cannot finish.
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
+      cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23110,11 +23111,12 @@
           : `Listening counts from ListenBrainz for tens of millions of recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
       },
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
+      // Its tables change place both at once: the older ones stand whole
+      cutUpdate: 'The last update was cut short. The older statistics are still in use. Update finishes it.',
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
                    + 'Popular tracks and the Popularity sort keep only what the '
-      cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
                    + 'network sends for your artists — nothing in your own library is touched.',
     },
   };
@@ -23131,10 +23133,9 @@
   const DUMP_CHECK_OUTCOMES = {
     current: 'up to date',
     newer: 'a newer version found',
-      // Its tables change place both at once: the older ones stand whole
-      cutUpdate: 'The last update was cut short. The older statistics are still in use. Update finishes it.',
     unreachable: 'the server did not answer',
     failed: 'the check failed',
+    refused: 'the newest one could not be loaded; Update tries it again',
     needs_newer: 'the newest one needs a newer Sautium',
     no_room: 'not enough free space',
     busy: 'an update was already running',
@@ -23155,7 +23156,6 @@
     const opens = Date.parse(w.opens_at);
     if (offset === -new Date(opens).getTimezoneOffset()) return _hh(w.start);
     const m = Math.abs(offset);
-    refused: 'the newest one could not be loaded; Update tries it again',
     const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     return `${_hh(new Date(opens + offset * 60000).getUTCHours())} · UTC${offset < 0 ? '-' : '+'}${hhmm}`;
   }
