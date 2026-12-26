@@ -20,7 +20,7 @@ from db_pool import db_query
 from playback.manager import active_hqp_endpoint
 from playback.queue import reach_params
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_away, best_rip_order, loose_artist,
-                         owned_rank)
+                         owned_rank, song_count)
 
 
 def hydrate_artists(artist_ids: list[str]) -> list[dict]:
@@ -98,10 +98,7 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
                 ORDER BY mf3.disc_number, mf3.track_number
                 LIMIT 1) AS media_file_id,
                -- track count: owned files, else (phantom) the album_tracks tracklist
-               COALESCE(NULLIF(
-                 (SELECT COUNT(DISTINCT mf4.track_id)::int FROM owned_files mf4
-                  JOIN album_variants av4 ON av4.id = mf4.album_variant_id
-                  WHERE av4.album_id = al.id), 0),
+               COALESCE(NULLIF({song_count('al.id')}, 0),
                  (SELECT COUNT(*)::int FROM album_tracks atr WHERE atr.album_id = al.id)
                ) AS track_count,
                EXISTS (SELECT 1 FROM album_variants av5

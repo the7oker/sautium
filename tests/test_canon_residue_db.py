@@ -93,6 +93,14 @@ def _group_of(cur, album):
     return cur.fetchone()
 
 
+def _of_the_files(cur) -> tuple:
+    """(title, group) of the one album the files are on: a pass that binds an
+    album names it, and a name is an id."""
+    cur.execute("SELECT DISTINCT a.title, a.musicbrainz_id::text FROM albums a JOIN album_variants v ON v.album_id = a.id")
+    (row,) = cur.fetchall()
+    return tuple(row)
+
+
 def _asked(cur, album):
     cur.execute("SELECT reason::text, best_group::text, rival_group::text FROM album_residue_asked "
                 "WHERE album_id = %s", (album,))
@@ -240,7 +248,7 @@ def test_content_alone_binds_a_studio_group_the_album_mostly_is(node):
         rg, _rel, _recs = _group(s, cur, "Hesitation Marks", c, (0,) * 6, files=files, titles=titles)
         st = _residue()
         assert st["bound"] == 1
-        assert _group_of(cur, album)[0] == rg
+        assert _of_the_files(cur) == ("Hesitation Marks", rg)
 
 
 def test_a_compilation_binds_only_when_it_carries_the_album_whole(node):
@@ -298,7 +306,7 @@ def test_a_duplicate_the_content_tier_would_refuse_never_binds(node):
         for _ in range(2):
             s.release(str(uuid.uuid4()), "Hesitation Marks", g, c, tracks)
         assert _residue()["bound"] == 1
-        assert _group_of(cur, album)[0] == ep
+        assert _of_the_files(cur) == ("Hesitation Marks", ep)
 
 
 def test_an_album_of_two_artists_bound_under_one_keeps_no_abstention_of_the_other(node):

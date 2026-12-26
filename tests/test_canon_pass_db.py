@@ -571,8 +571,8 @@ def test_an_edition_refused_is_asked_again_with_its_artist_alone(node, monkeypat
         rip("Nova", "Harbour (Live at the Mill)", record_of(s, "Nova", "Harbour (Live at the Mill)"))
         rip("Nova", "Harbour", [("Untold", 100), ("Unheard", 131), ("Unseen", 177)])
         rip("Marlow", "Second", record_of(s, "Marlow", "Second", 1))
-        real, asked = content._split_album_editions, []
-        monkeypatch.setattr(content, "_split_album_editions",
+        real, asked = content._attach_to_group, []
+        monkeypatch.setattr(content, "_attach_to_group",
                             lambda db, album, *args: (asked.append(album), real(db, album, *args))[1])
         content.canonicalize_pending()
         assert albums(cur)["Harbour"] == (3, 0, False) and not due(cur)
@@ -582,7 +582,7 @@ def test_an_edition_refused_is_asked_again_with_its_artist_alone(node, monkeypat
         asked.clear()
         cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = 'Marlow'")
         content.canonicalize_pending()
-        assert len(asked) == 1 and bare not in asked and not due(cur)
+        assert not asked and not due(cur)
 
 
 def test_two_who_share_an_album_do_not_wake_each_other(node, monkeypatch):
@@ -602,7 +602,7 @@ def test_two_who_share_an_album_do_not_wake_each_other(node, monkeypatch):
                     "FROM albums al, artists ar WHERE al.title = 'Joint' AND ar.name = 'Marlow'")
         cur.execute("SELECT id::text FROM albums WHERE title = 'Skylark'")
         his = cur.fetchone()[0]
-        real, run, asked, meanwhile = content._split_album_editions, positional.run, [], []
+        real, run, asked, meanwhile = content._attach_to_group, positional.run, [], []
 
         def split(db, album, *args):
             asked.append(album)
@@ -616,7 +616,7 @@ def test_two_who_share_an_album_do_not_wake_each_other(node, monkeypatch):
             if "woken" in meanwhile:
                 cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = 'Marlow'")
             return run(**kwargs)
-        monkeypatch.setattr(content, "_split_album_editions", split)
+        monkeypatch.setattr(content, "_attach_to_group", split)
         monkeypatch.setattr(positional, "run", positions)
 
         def his_mark():
@@ -667,10 +667,10 @@ def test_a_debt_outlives_a_positional_pass_that_fails(node, monkeypatch):
         s = Slice(cur)
         rip("Nova", "First Light", record_of(s, "Nova", "First Light"))
         rip("Nova", "First Light (Deluxe Edition)", [("Untold", 100), ("Unheard", 131), ("Unseen", 177)])
-        real = content._split_album_editions
-        monkeypatch.setattr(content, "_split_album_editions", lambda db, album, *args: None)
+        real = content._attach_to_group
+        monkeypatch.setattr(content, "_attach_to_group", lambda db, album, *args: None)
         content.canonicalize_pending()
-        monkeypatch.setattr(content, "_split_album_editions", real)
+        monkeypatch.setattr(content, "_attach_to_group", real)
         cur.execute("UPDATE album_variants SET positional_asked = 'owed' WHERE raw_title = 'First Light'")
         assert marks(cur) == {"Nova": False} and albums(cur)["First Light (Deluxe Edition)"][2] is False
         run = positional.run
@@ -686,22 +686,22 @@ def test_a_debt_outlives_a_positional_pass_that_fails(node, monkeypatch):
 
 
 def test_an_album_whose_editions_fail_costs_its_artist_another_pass(node, monkeypatch):
-    from canon import content
+    from canon import card_names, content
     with node.cursor() as cur:
         s = Slice(cur)
         rip("Nova", "First Light", record_of(s, "Nova", "First Light"))
         rip("Marlow", "Second", record_of(s, "Marlow", "Second", 1))
-        cur.execute("SELECT id::text FROM albums WHERE title = 'Second'")
-        lost, real = cur.fetchone()[0], content._split_album_editions
+        cur.execute("SELECT id::text FROM artists WHERE name = 'Marlow'")
+        lost, real = cur.fetchone()[0], card_names._Reading.answer
 
-        def split(db, album, *args):
-            if album == lost:
+        def answer(reading, artist):
+            if artist == lost:
                 raise RuntimeError("deadlock detected")
-            return real(db, album, *args)
-        monkeypatch.setattr(content, "_split_album_editions", split)
+            return real(reading, artist)
+        monkeypatch.setattr(card_names._Reading, "answer", answer)
         content.canonicalize_pending()
         assert marks(cur) == {"Nova": False, "Marlow": True}
-        monkeypatch.setattr(content, "_split_album_editions", real)
+        monkeypatch.setattr(card_names._Reading, "answer", real)
         content.canonicalize_pending()
         assert not due(cur)
 

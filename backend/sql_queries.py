@@ -13,6 +13,8 @@ All queries use the schema:
 import re
 from typing import NamedTuple, Optional
 
+from compare_key import fold
+
 # ---------------------------------------------------------------------------
 # Which rip plays when a caller names the music, not a file
 # ---------------------------------------------------------------------------
@@ -253,20 +255,52 @@ TRACK_FILES = track_files("%(tid)s::uuid")
 ALBUM_FILES = f"""
     SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
            mf.track_id, mf.album_variant_id, mf.is_lossless, mf.sample_rate,
-           mf.bit_depth, mf.duration_seconds, mf.disc_number, mf.track_number,
-           mf.file_format, mf.file_path AS path
+           mf.bit_depth, mf.duration_seconds, mf.disc, mf.disc_number, mf.track_number,
+           mf.raw_album, mf.file_format, mf.file_path AS path
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     WHERE av.album_id = %(id)s::uuid
     UNION ALL
     SELECT hf.id, av.location, av.hqp_endpoint_id, av.absent_since, true,
            hf.track_id, hf.album_variant_id, hf.is_lossless, hf.sample_rate,
-           hf.bit_depth, hf.duration_seconds, hf.disc_number, hf.track_number,
-           hf.file_format, hf.hqp_path
+           hf.bit_depth, hf.duration_seconds, hf.disc, hf.disc_number, hf.track_number,
+           hf.raw_album, hf.file_format, hf.hqp_path
     FROM hqp_library_files hf
     JOIN album_variants av ON av.id = hf.album_variant_id
     WHERE av.album_id = %(id)s::uuid
 """
+
+
+def song_disc(file: str) -> str:
+    """The disc of its album a song is on: what the canon says (`disc`), else
+    the file's own number."""
+    return f"COALESCE({file}.disc, {file}.disc_number)"
+
+
+def song_place(file: str) -> str:
+    """What a list of an album has one row for, as DISTINCT ON terms: a song on
+    a disc. A concert's CD and its DVD are the same songs, each one track, and
+    where a card holds both the canon says the disc of every file of it
+    (card_names.disc_numbers); it says none where a second row would be the
+    same song of another rip."""
+    return f"{file}.track_id, {file}.disc"
+
+
+def song_count(album: str) -> str:
+    """How many rows the list of an owned album has."""
+    return f"""(SELECT count(DISTINCT ({song_place('sc')}))::int
+                  FROM (SELECT track_id, disc, album_variant_id FROM media_files UNION ALL
+                        SELECT track_id, disc, album_variant_id FROM hqp_library_files) sc
+                  JOIN album_variants scv ON scv.id = sc.album_variant_id
+                 WHERE scv.album_id = {album})"""
+
+
+def song_order(file: str, title: str, loose: str) -> str:
+    """ORDER BY terms of an album's songs, one file `file` of ALBUM_FILES for
+    each: what the page lists is what plays, and what a session keeps. An
+    artist's loose tracks (`loose`) have no positions: A–Z."""
+    return (f"CASE WHEN {loose} THEN lower({title}) END, {song_disc(file)} NULLS LAST, "
+            f"{file}.disc_number NULLS LAST, {file}.track_number NULLS LAST, {title}")
 
 # ---------------------------------------------------------------------------
 # Embedding similarity queries (track-centric, picks representative media_file)
@@ -601,11 +635,12 @@ class Typed:
                      f"THEN CASE WHEN {over} THEN 1.0 ELSE COALESCE(NULLIF({tier}, 0), {likeness}) END "
                      f"ELSE {score} END", named)
 
-    def halves(self, table: str, row: str) -> Optional[Match]:
+    def halves(self, table: str, row: str, latin: str = "{}.title_latin", its: str = "") -> Optional[Match]:
         """A row of `table` (albums, tracks) by its title and its primary
         artist's name together; None where there is nothing to halve. An
         artist's name is matched in the title's stead, so the row is not
-        named by what was typed (`whole` is never true)."""
+        named by what was typed (`whole` is never true). `latin` is the title
+        of the row {}, `its` a join it is read over."""
         if not self.ql or self._joined or not 2 <= len(self._words) <= _HALVES_WORDS:
             return None
         link, col = _HALVES[table]
@@ -624,18 +659,68 @@ class Typed:
             return f"{each} AND NOT ({self._every('ha.name_latin')}) AND NOT ({self._every(title)})"
 
         score = (f"COALESCE((SELECT max(GREATEST({WORDS_APART}, "
-                 f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql_once')}))) "
-                 f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
-                 f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
+                 f"similarity(ha.name_latin || ' ' || {latin.format(row)}, {self._p('ql_once')}))) "
+                 f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id {its.format(row)}"
+                 f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(latin.format(row))}), 0)")
         # An array, which is read once whatever the row is joined with: as an IN
         # it is a join of its own, and the planner made the set anew for every
         # owned track ("for you", 295 s of a library's 38 000)
         found = (f"{row}.id = ANY(ARRAY(SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
                  f"JOIN artists ha ON ha.id = hn.id "
                  f"JOIN {link} hl ON hl.artist_id = ha.id AND hl.role = 'primary' "
-                 f"JOIN {table} ht ON ht.id = hl.{col} "
-                 f"WHERE {shared('ht.title_latin')}))")
+                 f"JOIN {table} ht ON ht.id = hl.{col} {its.format('ht')}"
+                 f"WHERE {shared(latin.format('ht'))}))")
         return Match(score, found, score, "false")
+
+
+# An album is named after what it is, its files by their own tags: "Sunset",
+# where the album is called what it was issued as, and "Vol. 2 (CD 1)" still
+# find it, below what its title does (CARD-NAME-1). The files' tags and not
+# their copy's (album_variants.raw_title), which two discs of one folder share.
+# A tag is read by the key the files' indexes have it under, in its own
+# script: it has no reading of its own.
+TAG_WEIGHT = 0.5
+_FILES = ("media_files", "hqp_library_files")
+
+
+def _tags_of(album: str) -> str:
+    """The album tags its files carry, each once: `raw_album` and its key."""
+    return "(" + " UNION ".join(
+        f"SELECT f.album_key, f.raw_album FROM {files} f JOIN album_variants v ON v.id = f.album_variant_id "
+        f"WHERE v.album_id = {album}" for files in _FILES) + ")"
+
+
+class TypedAlbum(Typed):
+    """What was typed, and it against the tags of an album's files: they
+    answer only what asks for an album (album, album_halves)."""
+
+    def __init__(self, q: str, ql: Optional[str], key: str = "", style: str = "sqlalchemy"):
+        super().__init__(q, ql, key, style)
+        self._tag = Typed(q, fold(q)[:255] or None, f"{key}tag_", style)
+        self.params |= self._tag.params
+
+    @staticmethod
+    def _either(title: Optional[Match], tag: Optional[Match]) -> Optional[Match]:
+        if title is None or tag is None:
+            return title
+        return Match(f"GREATEST({title.score}, {TAG_WEIGHT} * {tag.score})", f"({title.retrieve} OR {tag.retrieve})",
+                     f"GREATEST({title.order}, {TAG_WEIGHT} * {tag.score})", f"({title.whole} OR {tag.whole})")
+
+    def album(self, row: str) -> Match:
+        """An album by its title, and weaker by a file's tag."""
+        found = self._tag.title("f.album_key", "f.raw_album").retrieve
+        its = self._tag.title("g.album_key", "g.raw_album")
+        tags = f"FROM {_tags_of(f'{row}.id')} g"
+        files = " UNION ".join(f"SELECT v.album_id FROM {files} f JOIN album_variants v ON v.id = f.album_variant_id "
+                               f"WHERE {found}" for files in _FILES)
+        return self._either(self.title(f"{row}.title_latin", f"{row}.title"), Match(
+            f"COALESCE((SELECT max({its.score}) {tags}), 0)", f"{row}.id = ANY(ARRAY({files}))", "",
+            f"EXISTS (SELECT 1 {tags} WHERE {its.whole})"))
+
+    def album_halves(self, row: str) -> Optional[Match]:
+        """An album by its artist's name with its title, or with a file's tag."""
+        return self._either(self.halves("albums", row), self._tag.halves(
+            "albums", row, "{}_g.album_key", f"JOIN LATERAL {_tags_of('{0}.id')} {{0}}_g ON true "))
 
 
 # ---------------------------------------------------------------------------

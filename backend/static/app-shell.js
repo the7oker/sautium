@@ -7685,7 +7685,9 @@
       for (const t of tracksList) {
         if (hasMultipleDiscs && t.disc_number && t.disc_number !== lastDisc) {
           lastDisc = t.disc_number;
-          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}</div>`);
+          const discName = (d.disc_names || {})[t.disc_number];
+          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}${
+            discName ? ` <span class="disc-name">${escapeHtml(discName)}</span>` : ''}</div>`);
         }
         if (isPhantom) {
           // No local audio → the row streams. Key/BPM appear once a preview has
@@ -8380,13 +8382,13 @@
     draw();
   }
 
-  // An owned album page's Play all — started at `startTrackId`, or at its
-  // first track (null). One request builder, so "from here" is Play all of
+  // An owned album page's Play all — started at a row of it (`at`, startAt's
+  // words), or at its first track (null). One request builder, so "from here" is Play all of
   // the same page: the same copies (the shown variant's files, or each
   // track's copy by the album's uuid) and the same session.
-  function playAllRequest(ctx, startTrackId) {
+  function playAllRequest(ctx, at) {
     const ids = ctx.tracks.map(t => t.media_file_id).filter(Boolean);
-    const start = startTrackId ? { start_track_id: startTrackId } : {};
+    const start = at || {};
     if (ctx.albumId && (ctx.byAlbum
         || (ids.length < ctx.tracks.length && ctx.tracks.some(t => t.location === 'hqplayer')))) {
       // A pick that lives in the HQPlayer's own library has no file id,
@@ -8412,19 +8414,28 @@
     }).catch(() => null);
   }
 
+  // The row a play starts at: its track, and which of the track's rows of
+  // the page where it has several (a song of two discs is one track).
+  function startAt(screen, row) {
+    const tid = row.getAttribute('data-track-id');
+    const nth = [...screen.querySelectorAll('.track-row')]
+      .filter(r => r.getAttribute('data-track-id') === tid).indexOf(row);
+    return { start_track_id: tid, ...(nth > 0 && { start_nth: nth }) };
+  }
+
   // "▶ From here" (B-156): the whole album, started at the row's track —
   // Previous goes back to the tracks before it. A not-owned album streams
   // from it (its rows say what does not stream, as Stream all's answer).
-  async function playAlbumFrom(screen, ctx, trackId) {
+  async function playAlbumFrom(screen, ctx, at) {
     window.maybeClaimRenderer();
     if (!ctx.phantomAlbumId) {
-      await reportPlaybackResult(await playAllRequest(ctx, trackId));
+      await reportPlaybackResult(await playAllRequest(ctx, at));
       return;
     }
     const resp = await fetch('/api/player/play-phantom-album', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ album_id: ctx.phantomAlbumId, start_track_id: trackId }),
+      body: JSON.stringify({ album_id: ctx.phantomAlbumId, ...at }),
     }).catch(() => null);
     let body = null;
     try { body = resp ? await resp.json() : null; } catch (_) {}
@@ -8438,8 +8449,7 @@
   // with it (`has-play`). The bar stays up, its buttons disabled, until the
   // request settles: closing it first put the row body under a second tap.
   function addFromHere(bar, row, fromHere) {
-    const tid = row.getAttribute('data-track-id');
-    if (!fromHere || !tid) return;
+    if (!fromHere || !row.getAttribute('data-track-id')) return;
     const name = 'Play the album from this track';
     bar.classList.add('has-play');
     bar.insertAdjacentHTML('afterbegin', `<button class="track-confirm-play" type="button"
@@ -8448,7 +8458,7 @@
       e.stopPropagation();
       onceInFlight(bar, async () => {
         bar.querySelectorAll('button').forEach(b => { b.disabled = true; });
-        try { await fromHere(tid); } finally { closeQueueConfirm(row); }
+        try { await fromHere(row); } finally { closeQueueConfirm(row); }
       });
     });
   }
@@ -9494,7 +9504,7 @@
     // all, started at the row — every row kind with a bar; no other screen
     // has an ordered context to start in
     const fromHere = ctx.albumId
-      ? (tid) => playAlbumFrom(screen, ctx, tid) : null;
+      ? (row) => playAlbumFrom(screen, ctx, startAt(screen, row)) : null;
     screen.querySelectorAll('.track-row:not(.is-phantom-track) .track-add').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();

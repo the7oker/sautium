@@ -625,7 +625,7 @@ def _pick_canonical_release(releases: List[dict],
     minted at all (see _fully_timed).
 
     `covering` (a seed pick with a copy here): the recordings of the copy's
-    files — the release holding most of them comes first (_pick_order).
+    files — the release most like it comes first (_pick_order).
     """
     order = _pick_order(releases, covering)
     return order[0] if order and _fully_timed(order[0]) else None
@@ -638,11 +638,13 @@ def _pick_order(releases: List[dict], covering: frozenset = frozenset()) -> List
     confirm them in (_confirmed_release).
 
     With `covering`, the recordings of a seed pick's copy here, a fully timed
-    release first, then the one holding most of them, before the shape: the
-    pick's tracklist is then the edition whose audio the node analysed, its
-    slots the copy's recordings, which slots_onto_copies puts on the files'
-    tracks (CARRY-BY-ID-1: the modal edition left a remaster's copy with no
-    slot of its own, its analysis off the seed)."""
+    release first, then the one with the most in common with them, before the
+    shape: the pick's tracklist is then the edition whose audio the node
+    analysed, its slots the copy's recordings, which slots_onto_copies puts on
+    the files' tracks (CARRY-BY-ID-1: the modal edition left a remaster's copy
+    with no slot of its own, its analysis off the seed). In common and not
+    held: a disc of a box beside the album on one card (CARD-NAME-1) would
+    else give every node the box's tracklist."""
     pool = [r for r in releases if r.get("tracks")]
     if not pool:
         return []
@@ -654,8 +656,8 @@ def _pick_order(releases: List[dict], covering: frozenset = frozenset()) -> List
     def held(r: dict) -> tuple:
         if not covering:
             return ()
-        return (not _fully_timed(r),
-                -len(covering.intersection(t["recording_mbid"] for t in r["tracks"])))
+        its = {t["recording_mbid"] for t in r["tracks"]}
+        return (not _fully_timed(r), -len(covering & its) / len(covering | its))
     return sorted(pool, key=lambda r: (*held(r), votes[len(r["tracks"])] != top,
                                        not _fully_timed(r),
                                        r.get("language") != _MB_LANGUAGE_ENGLISH,
@@ -1790,15 +1792,17 @@ def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: 
                 candidates.setdefault(rg["rg_mbid"], (rg, mbid))
 
     owned = db_query("""
-        SELECT DISTINCT al.title, al.musicbrainz_id::text AS rg_mbid
+        SELECT DISTINCT al.title, al.musicbrainz_id::text AS rg_mbid, rg.name
         FROM albums al
         JOIN album_variants av ON av.album_id = al.id
         JOIN owned_files mf ON mf.album_variant_id = av.id
         JOIN track_artists ta ON ta.track_id = mf.track_id
+        LEFT JOIN mb_release_group rg ON rg.gid = al.musicbrainz_id
         WHERE ta.artist_id = %(id)s::uuid
     """, {"id": artist_id})
     owned_rg = {r["rg_mbid"] for r in owned if r["rg_mbid"]}
-    owned_keys = {release_match_key(r["title"]) for r in owned} - {""}
+    # by the group's name too: his editions may each be named after itself alone
+    owned_keys = {release_match_key(t or "") for r in owned for t in (r["title"], r["name"])} - {""}
 
     def _is_owned(rg: dict) -> bool:
         if rg["rg_mbid"] in owned_rg:

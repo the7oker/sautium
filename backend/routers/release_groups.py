@@ -14,7 +14,7 @@ from fastapi import APIRouter, HTTPException
 from db_pool import db_query, db_query_one
 from playback.queue import reach_params
 from release_groups import release_group_cluster, simplify_edition_name
-from sql_queries import album_away, rip_quality
+from sql_queries import album_away, rip_quality, song_count
 
 router = APIRouter(prefix="/api/release-groups", tags=["release-groups"])
 
@@ -38,9 +38,7 @@ def get_release_group(group_id: str) -> dict:
                 FROM album_variants av WHERE av.album_id = al.id) AS stored_edition,
                (SELECT av.release_mbid::text FROM album_variants av
                 WHERE av.album_id = al.id AND av.release_mbid IS NOT NULL LIMIT 1) AS release_mbid,
-               (SELECT count(DISTINCT mf.track_id)
-                FROM album_variants av JOIN owned_files mf ON mf.album_variant_id = av.id
-                WHERE av.album_id = al.id) AS track_count,
+               {song_count('al.id')} AS track_count,
                (SELECT mf.cover_id::text
                 FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
                 WHERE av.album_id = al.id AND mf.cover_id IS NOT NULL LIMIT 1) AS cover_id,

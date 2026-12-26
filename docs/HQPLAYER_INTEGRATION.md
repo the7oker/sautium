@@ -2634,12 +2634,10 @@ scanner does (99.7 % identical), mp3 tags worse (ID3v1 truncation, encodings,
 folder names standing in) — such files become twin tracks without analysis.
 A local rip and its copy that the canon had named as two editions of one
 release group ("X" / "X (Alt)") fold into one album since 2026-09-27
-night: `_split_album_editions` asks, before minting an "(Alt)" edition
-beside an existing row of the RG, whether the two are ONE edition —
-the same track identities, the same scan tag, a disc marker apart, or a
-tracklist Jaccard past the drift threshold with recordings counted only
-where both sides are well stamped — and merges the copy into the row
-named for the release group (`_update_album_uuid`). The same rule folds
+night, by the rule that names a group's cards (`canon.card_names`, since
+2026-12-25; DATABASE_ARCHITECTURE § "Whose the plain title is"): the same
+tracks, the same scan tag, a disc marker apart, or most of their songs in
+common. The same rule folds
 a rip pair ("[Vinyl]" / "[TR24]") and a per-disc split ("Disc 2") that
 different tags had kept as rows; a box ripped as CD1/CD2/CD3 folders
 under one tag folds on the folder names (a local rip's `disc_number`

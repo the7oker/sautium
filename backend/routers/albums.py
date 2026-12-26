@@ -29,15 +29,15 @@ from playback import substitute
 from playback.manager import active_hqp_endpoint
 from playback.queue import reach_params
 from sql_queries import (ALBUM_FILES, ARTIST_LATIN, ARTIST_OWNED, album_away, best_rip_order, loose_artist,
-                         not_here_why, owned_rank, rip_quality)
+                         not_here_why, owned_rank, rip_quality, song_disc, song_order, song_place)
 
 
 router = APIRouter(prefix="/api/albums", tags=["albums"])
 
-# One file per track of an owned album: the pinned variant's, else the track's
-# best copy across every variant — from both places files live (a local rip,
-# a copy in an HQPlayer's library), the copy the active output plays natively
-# first (owned_rank). The header (quality, duration, which variant
+# One file per song of an owned album (sql_queries.song_place): the pinned
+# variant's, else the song's best copy across every variant — from both places
+# files live (a local rip, a copy in an HQPlayer's library), the copy the
+# active output plays natively first (owned_rank). The header (quality, duration, which variant
 # is showing) and the tracklist all read THIS pick, so the badge and the
 # variant pill can never describe another file than the one a row plays.
 # `here`: the picked file opens now (sql_queries.HERE) — a track none of
@@ -45,14 +45,27 @@ router = APIRouter(prefix="/api/albums", tags=["albums"])
 # quality: "your copy"), one on a folder that does not answer before one a
 # Rescan set away, and `why` names which.
 _PICKED_FILES = f"""
-    SELECT DISTINCT ON (f.track_id)
+    SELECT DISTINCT ON ({song_place('f')})
            f.id, f.location, f.track_id, f.album_variant_id, f.is_lossless,
            f.sample_rate, f.bit_depth, f.duration_seconds,
-           f.disc_number, f.track_number, f.here, {not_here_why('f')} AS why
+           f.disc, f.disc_number, f.track_number, f.raw_album, f.here, {not_here_why('f')} AS why
     FROM ({ALBUM_FILES}) f
     WHERE (%(vid)s::int IS NULL OR f.album_variant_id = %(vid)s::int)
-    ORDER BY f.track_id, {owned_rank('f')}, (f.absent_since IS NOT NULL), {best_rip_order('f')}
+    ORDER BY {song_place('f')}, {owned_rank('f')}, (f.absent_since IS NOT NULL), {best_rip_order('f')}
 """
+
+
+def _disc_names(album: dict, params: dict) -> dict:
+    """{disc: the name its files' tag gives it}, of an owned album whose discs
+    are tagged each its own way ("Sunset"); empty for any other."""
+    if len({t["disc_number"] for t in album["tracks"]}) < 2:
+        return {}
+    from canon.card_names import disc_names
+    return disc_names(album["title"], album["credit"][0]["name"], {r["disc"]: r["tag"] for r in db_query(f"""
+        WITH picked AS ({_PICKED_FILES})
+        SELECT DISTINCT ON (1) {song_disc('p')} AS disc, p.raw_album AS tag
+          FROM picked p WHERE {song_disc('p')} IS NOT NULL
+         GROUP BY 1, 2 ORDER BY 1, count(*) DESC, 2""", params)})
 
 
 def _refused_folder(file_ids: list) -> Optional[dict]:
@@ -669,7 +682,7 @@ def get_album(
                CASE WHEN p.location = 'hqplayer' THEN p.id END AS hqp_file_id,
                p.location::text AS location,
                t.title,
-               CASE WHEN NOT %(loose)s THEN p.disc_number END AS disc_number,
+               CASE WHEN NOT %(loose)s THEN {song_disc('p')} END AS disc_number,
                CASE WHEN NOT %(loose)s THEN p.track_number END AS track_number,
                p.duration_seconds AS duration,
                p.here,
@@ -680,8 +693,7 @@ def get_album(
         FROM picked p
         JOIN tracks t ON t.id = p.track_id
         LEFT JOIN audio_features af ON af.track_id = t.id
-        ORDER BY CASE WHEN %(loose)s THEN lower(t.title) END,
-                 p.disc_number NULLS LAST, p.track_number NULLS LAST, t.title
+        ORDER BY {song_order('p', 't.title', '%(loose)s')}
     """, params)
     # An album no picked file of which opens here now — its disk out, its
     # copy away — is still the owner's: `away` says why and whether this
@@ -702,6 +714,7 @@ def get_album(
     # whichever copy shows — the rows' own artists, the artists' row; the
     # Composer line names no one of them (rule 8)
     _composer_lines(album, _album_people(album, _owned_credit(album_id), owned=True))
+    album["disc_names"] = _disc_names(album, params)
     # Album-grain genres (deduped across filetag/mb, ranked by count), falling
     # back to the header's first artist's genres when the album has none — the
     # same rule the phantom-album page uses, so both render identically.

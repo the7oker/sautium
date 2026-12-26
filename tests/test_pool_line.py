@@ -1053,7 +1053,8 @@ def test_nobody_asks_for_a_third_connection_but_the_canon_one_thread_at_a_time()
 def test_who_holds_a_session_asks_for_one_of_the_pools_at_a_time():
     """He is let past the pages' turns for it: with every connection pages may
     hold given out, those past the turns' own need no more, and one ends. The
-    canon and the scan ask for two, a pass at a time and no page."""
+    canon, at a start too, and the scan ask for two, a pass at a time and no
+    page."""
     code, deepest = _node(), _nested(False)
     held = {}
     for f in code.functions:
@@ -1065,7 +1066,7 @@ def test_who_holds_a_session_asks_for_one_of_the_pools_at_a_time():
             held[f.at] = max(held.get(f.at, 0), _asks(f.path, n, _POOL),
                              deepest.get(called.at, 0) if called is not None else 0)
     assert len(held) > 40 and {at for at, n in held.items() if n > 1} == {
-        ("backend/canon/content.py", "distill_album_residue"), ("backend/canon/post_import.py", "run"),
+        ("backend/canon/post_import.py", "run"), ("backend/db_migrate.py", "_name_cards"),
         ("backend/main.py", "_canon_run"), ("backend/main.py", "_scan_round")}
 
 
