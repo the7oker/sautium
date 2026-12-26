@@ -66,7 +66,7 @@ class LocalBackend(PlayerBackend):
         self._engine.post("seed", index=index, item=item, seconds=position)
 
     def slot_ready(self, index: int, item=None) -> None:
-        self._engine.post("slot_ready", index=index)
+        self._engine.post("slot_ready", item=item)
 
     def play(self) -> bool:
         if len(self._queue) == 0:
@@ -85,17 +85,16 @@ class LocalBackend(PlayerBackend):
     def next(self) -> Optional[bool]:
         if self.beside(self._queue.snapshot(), self._engine_index(), 1) is None:
             return None             # the queue's end: what plays plays on (B-464)
-        self._engine.post("select", index=self._engine_index() + 1)
-        return True
+        return self.select(self._engine_index() + 1) or None
 
-    def previous(self) -> bool:
-        self._engine.post("select", index=max(1, self._engine_index() - 1))
-        return True
+    def previous(self) -> Optional[bool]:
+        return self.select(max(1, self._engine_index() - 1)) or None    # none in an empty queue
 
     def select(self, index: int, track_id: Optional[str] = None) -> bool:
-        if self._queue.item_at(index) is None:
+        item = self._queue.item_at(index)
+        if item is None:
             return False
-        self._engine.post("select", index=index)
+        self._engine.post("select", item=item)
         return True
 
     def seek(self, seconds: int) -> bool:
@@ -127,11 +126,9 @@ class LocalBackend(PlayerBackend):
     def queue_changed(self, kind: str, *, play: bool = False,
                       start: Optional[tuple] = None) -> None:
         if kind == "replace":
-            if play and len(self._queue) and start is not None:
-                self._engine.post("select", index=self._queue.index_of(start[0]),
-                                  seconds=start[1])
-            elif play and len(self._queue):
-                self._engine.post("select", index=1)
+            item, second = start or (self._queue.item_at(1), 0.0)
+            if play and item is not None:
+                self._engine.post("select", item=item, seconds=second)
             else:
                 self._engine.post("stop")
                 self._engine.post("resync")     # Play starts this queue at its head

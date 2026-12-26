@@ -2895,8 +2895,8 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     assert statuses[-1].position == 25.0
     started = []
     real_start = engine._start_at
-    engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
-    engine._handle(Command("slot_ready", index=1))
+    engine._start_at = lambda index, seek_to=0.0, order=None: started.append((index, seek_to))
+    engine._handle(Command("slot_ready", item=waiting))
     assert started == [(1, 25.0)]
     # A Pause ends a wait: the landing starts nothing
     engine._start_at = real_start
@@ -2905,8 +2905,8 @@ def test_the_local_engine_waits_on_a_slot_whose_stream_is_on_its_way(tmp_path):
     assert statuses[-1].state == "loading"
     engine._handle(Command("pause"))
     assert (statuses[-1].state, statuses[-1].position) == ("paused", 25.0)
-    engine._start_at = lambda index, seek_to=0.0: started.append((index, seek_to))
-    engine._handle(Command("slot_ready", index=1))
+    engine._start_at = lambda index, seek_to=0.0, order=None: started.append((index, seek_to))
+    engine._handle(Command("slot_ready", item=waiting))
     assert started == [(1, 25.0)]
 
 
