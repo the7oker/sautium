@@ -130,7 +130,6 @@ HAVING count(DISTINCT p.recording) = 1 AND bool_and(p.same_version)
  ORDER BY p.v, p.tbl, p.id"""
 
 
-
 def standing(cur, copies: Iterable[int] = (), albums: Optional[Dict[str, Optional[str]]] = None) -> List[dict]:
     """The files an edition answers, of the `copies` and of every copy of the
     `albums` ({album: the group a plan found it, None where it is to be read
