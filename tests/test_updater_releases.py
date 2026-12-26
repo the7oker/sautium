@@ -701,7 +701,7 @@ def test_a_probe_that_is_no_repository_is_made_again_never_falls_through(world):
 
 def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
     hanging = world.tmp / "hanging-git"
-    hanging.write_text('#!/bin/sh\n[ "$1" = ls-remote ] && sleep 60\nexec git "$@"\n')
+    hanging.write_text('#!/bin/sh\ncase "$*" in *ls-remote*) sleep 60;; esac\nexec git "$@"\n')
     hanging.chmod(0o755)
     monkeypatch.setattr(updater, "_git", lambda: str(hanging))
     real = updater._git_bytes
