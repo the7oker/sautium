@@ -17935,6 +17935,51 @@ def test_a_dsp_changes_resume_finds_its_track_past_a_row_removed_meanwhile(fake,
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 1)
 
 
+@pytest.mark.parametrize("how", ["a tap back", "a tap handed over", "Next, built", "between two tracks"])
+def test_a_play_next_goes_behind_the_track_a_start_on_its_way_plays(fake, output, how):
+    """The person taps a track, or presses Next, then queues another to play
+    next, while the page and HQPlayer still name the track before. It goes
+    behind the track that starts — till 2026-12-26 behind the one before: the
+    end of the queue, a place already played, or HQPlayer's Next landed on
+    it."""
+    mgr, b = output
+    slot = 1 if how == "a tap back" else 2
+    if how == "a tap back":
+        assert b.select(3, "track-3")
+        assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == 3)
+    if how == "a tap handed over":
+        _tapped_and_edited(fake, mgr, b, 2, lambda mgr: mgr.append(
+            [_item("E:/Music/A/07.flac", 7)], position="next"))
+    else:
+        if how == "a tap back":
+            plays = _still_names(fake, 1)
+            assert b.select(1, "track-1")
+        elif how == "Next, built":
+            dispatch = fake._dispatch
+
+            def next_as_its_own_advance(cmd, attrs):
+                if cmd != "Next":
+                    return dispatch(cmd, attrs)
+                with fake._lock:
+                    fake.commands.append((cmd, attrs))
+                    fake._end_of_track()
+                return '<Next result="OK"/>'
+            fake._dispatch, fake.advance_polls = next_as_its_own_advance, 6
+            assert b.next()
+        else:
+            fake.as_5()                             # which names no take to know its advance by
+            _polls(fake, 2)
+            _between_two_tracks(fake, b, read=True)
+        mgr.append([_item("E:/Music/A/07.flac", 7)], position="next")
+        if how == "a tap back":
+            plays()
+    ids = [it.track_id for it in mgr.queue.snapshot()]
+    assert ids == [f"track-{i}" for i in ((1, 7, 2, 3) if slot == 1 else (1, 2, 7, 3))], ids
+    behind = [_A.format(i) for i in ((1, 7, 2, 3) if slot == 1 else (2, 7, 3))]
+    assert _read_on(fake, lambda: fake.playlist[fake.track - 1:] == behind and b._mirror in ("step", "tail"),
+                    limit=12), (fake.playlist, fake.track, b._mirror)
+
+
 @pytest.mark.parametrize("protocol, built", [(5, 14), (6, 70)], ids=["HQPlayer 5, 14 s", "6, 70 s"])
 def test_a_start_built_past_its_window_plays_and_takes_the_edit_made_under_it(fake, output, protocol, built):
     """A row is removed right after a tap, and HQPlayer builds that start for

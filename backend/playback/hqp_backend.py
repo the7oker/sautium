@@ -5640,10 +5640,12 @@ class HqpBackend(PlayerBackend):
         from the track it plays (_hold_words), translated against `items`,
         the queue as the edit leaves it — HQPlayer's entries move under a
         slot meanwhile."""
-        last = self._last_tick
-        playing = self._queue.item_at(last.queue_index) if last is not None else None
+        last, starts = self._last_tick, self.start_slot()
+        at = starts if starts is not None else last.queue_index if last is not None else None
+        playing = self._queue.item_at(at) if at is not None else None
         self._hold_words(items, stops=False,
-                         base=(playing, int(last.position)) if playing is not None else None,
+                         base=(playing, int(last.position) if starts is None else 0)
+                         if playing is not None else None,
                          owes=False)
 
     def _held_from(self, items: list, playing: QueueItem) -> None:
@@ -9276,6 +9278,11 @@ class HqpBackend(PlayerBackend):
                 # Counted from the queue's places, the tracks would land
                 # elsewhere — before the entry playing, or in its place
                 return None, lambda: self._judge_mirror(raw, now, expect=expect, layout=layout)
+            starts = self.start_slot()
+            if starts is not None:
+                # The start on its way is where the words count from, wherever
+                # HQPlayer still reads
+                return (layout.upto(slot), slot, self._queue.item_at(starts)), None
             if playing[0] > slot:
                 slot = playing[0]
             return (layout.upto(slot), slot, playing[1]), None

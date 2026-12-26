@@ -1291,6 +1291,21 @@ comes after the control port answers again — so neither can end the wait.
     handed, one whose bytes are away), Next is a tap on its row; a horizon
     whose stream failed is passed over. Where the queue ends rides on every
     status (`at_end`).
+- **The start on its way is where the queue counts from** (since
+  2026-12-26, B-678). While a start the person asked for is not read playing
+  yet, Status may still name the track before it: a tap's or a play press's,
+  one that waits for its stream, one HQPlayer builds — past its window too —
+  a Next's, HQPlayer's own advance between two tracks
+  (`PlayerBackend.start_slot`). A "play next" goes behind that start's
+  track, and a radio keeps it as its seed: a radio is a queue edit as any
+  other and supersedes no start — only a new queue does
+  (`CanonicalQueue.replaced_since`; the assistant's queue, an album's Play,
+  a session played again). Until then the radio was a new queue: begun right
+  after a tap, it dropped the start or cleared its entry, and stood complete
+  and stopped at its first row till a Play; and a "play next" went behind
+  the track before, to be passed over. On HQPlayer 6 a status that names the
+  take a jump left is none of the new start's (`Attempt._of_its_own`);
+  HQPlayer 5 names no take, and there it still counts as one.
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new
   order, a re-bind's or the reconverge's rebuild, the radio's clear — and,
   since 2026-10-14, a "play next" and a removal, which move HQPlayer's

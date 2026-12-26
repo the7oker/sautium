@@ -2098,7 +2098,11 @@ class PlaybackManager:
                 return None
             self._read_ways_in(backend, items)
             if position == "next":
-                anchor = self._latest_status.get("track_index")
+                # Behind the track that plays, or the one a start on its way
+                # goes to: the status may still name the one before it
+                anchor = backend.start_slot() if backend else None
+                if anchor is None:
+                    anchor = self._latest_status.get("track_index")
                 anchor = anchor if (isinstance(anchor, int)
                                     and 1 <= anchor <= len(self.queue)) else None
                 out = self._latest_status.get("plays_out_after")
