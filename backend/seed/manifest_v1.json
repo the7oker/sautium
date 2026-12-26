@@ -39,7 +39,8 @@
     {"rank": 41, "tier": 3, "artist": "大貫妙子", "title": "SUNSHOWER", "year": 1977, "owned_on_master": false},
     {"rank": 42, "tier": 3, "artist": "Rizwan-Muazzam Qawwali", "title": "At the Feet of the Beloved", "year": 2025, "owned_on_master": false},
     {"rank": 43, "tier": 3, "artist": "Christoph de Babalon", "title": "If You're Into It, I'm Out of It", "year": 1997, "owned_on_master": false},
-    {"rank": 44, "tier": 3, "artist": "Ulrich Schnauss", "title": "Underrated Silence", "year": 2012, "owned_on_master": false},
+    {"rank": 44, "tier": 3, "artist": "Ulrich Schnauss", "title": "Underrated Silence", "year": 2012, "owned_on_master": false,
+     "description": {"summary": "Crystalline guitar and layered synthesiser, recorded mostly at night — ambient that sits between My Bloody Valentine's shimmer and something much calmer.", "content": "Crystalline guitar and layered synthesiser, recorded mostly at night — ambient that sits between My Bloody Valentine's shimmer and something much calmer.\n\nUlrich Schnauss makes electronic music that behaves like shoegaze; Mark Peters, of Engineers, plays guitar that behaves like a synthesiser. Their first collaboration, released by Bureau B in February 2012 and recorded across York and London, mostly after dark, plays to exactly that overlap. Ten almost entirely instrumental tracks, minimal in construction and unhurried in pace, with Peters' guitar lines suspended in Schnauss's layers. It is the least demanding record here and the easiest to underestimate — put it on twice and the detail comes forward."}},
     {"rank": 45, "tier": 3, "artist": "Little Brother", "title": "The Minstrel Show", "year": 2005, "owned_on_master": false},
     {"rank": 46, "tier": 3, "artist": "Kelly Moran", "title": "Ultraviolet", "year": 2018, "owned_on_master": false},
     {"rank": 47, "tier": 3, "artist": "Blu", "title": "HerFavoriteColo(u)r", "year": 2011, "owned_on_master": false},
@@ -48,6 +49,7 @@
     {"rank": 50, "tier": 4, "artist": "Metallica", "title": "Master of Puppets", "year": 1986, "owned_on_master": false},
     {"rank": 51, "tier": 4, "artist": "Boards of Canada", "title": "Music Has the Right to Children", "year": 1998, "owned_on_master": false},
     {"rank": 52, "tier": 4, "artist": "Steve Reich", "title": "Music for 18 Musicians", "year": 1978, "owned_on_master": true, "analysis_waiver": true},
-    {"rank": 53, "tier": 1, "artist": "Oddisee", "title": "The Good Fight", "year": 2015, "owned_on_master": false}
+    {"rank": 53, "tier": 1, "artist": "Oddisee", "title": "The Good Fight", "year": 2015, "owned_on_master": false,
+     "description": {"summary": "Warm, self-produced hip-hop about wanting to do well without selling the thing you do well.", "content": "Warm, self-produced hip-hop about wanting to do well without selling the thing you do well.\n\nOddisee is a producer and a rapper, and on The Good Fight the two jobs stop taking turns: he made the beats and wrote the verses, and the record moves like a band in one room. The subject is work and what it costs. \"Want Something Done\" is about doing it yourself; \"Contradiction's Maze\", with Maimouna Youssef, is about wanting success and distrusting it in the same breath. Mello Music Group released it in May 2015: twelve tracks, with Nick Hakim, Gary Clark Jr. and Tranqill among the few guests. It is the record here for anyone who says they like soul but not rap."}}
   ]
 }
