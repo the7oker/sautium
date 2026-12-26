@@ -189,6 +189,9 @@ class _Elsewhere:
     def pressing(self) -> None:
         return None
 
+    def start_slot(self) -> None:
+        return None
+
     def queue_replace(self, items, *, play, start=None) -> list:
         return list(items)
 
