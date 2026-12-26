@@ -2738,7 +2738,10 @@ what HQPlayer's meter stream showed meanwhile
 (the start signal, below), what the media
 proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
-expected entry is in it and whose entry it plays. A start HQPlayer never
+expected entry is in it and whose entry it plays. What it says is said of the
+track the start was for (`Attempt.target`; since 2026-12-26, B-678: until then
+of the one that had its slot by the close, a radio's or a removal's new one).
+A start HQPlayer never
 answered — the wait ran out, or its connection ended — is over at its first
 answer after, where that finds it stopped, or playing on what it played, with
 the take not moved (since 2026-12-26, B-678: until then it stood for under way

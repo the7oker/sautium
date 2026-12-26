@@ -6237,8 +6237,13 @@ class HqpBackend(PlayerBackend):
         uris = f.pop("uris")
         ticks = f["ticks"]
         # The attempt speaks HQPlayer's entries (its SelectTrack, its ticks);
-        # the facts name the queue's slot too, as Now Playing does
+        # the facts name the queue's slot too, as Now Playing does — by the
+        # track the start was for, where the node knows it: a radio or a
+        # removal since gave the slot at that entry to another. A Next that
+        # HQPlayer played is said of the entry it plays
         explicit = f["slot"] is not None
+        aimed = (att.target[0] if att.target is not None and (explicit or not att.moved())
+                 else None)
         entry = f["slot"]
         if entry is None:
             entry = (next((t["track"] for t in ticks if t["state"] == "playing" and t["track"] >= 1), None)
@@ -6249,21 +6254,22 @@ class HqpBackend(PlayerBackend):
                 expected = uris[entry - 1]
                 item = att.items[entry - 1] if att.items and entry <= len(att.items) else None
             else:
-                item = self._queue.item_at(self._layout().slot(Entry(entry)))
+                item = aimed or self._queue.item_at(self._layout().slot(Entry(entry)))
                 if item is not None and explicit:
                     expected = diag.handed_uri(_slot_key(item))
+        item = item or aimed
         playlist, at = None, None
         listed = (reads or {}).get("playlist")
         if listed is not None:
-            refs = self._queue_refs()
+            layout = self._layout()
             at = listed[entry - 1] if entry and 1 <= entry <= len(listed) else None
             playlist = {
                 "read": True, "count": len(listed), "at_slot": at,
-                "at_slot_ours": at is not None and self._ours(at, refs, proxy),
+                "at_slot_ours": at is not None and self.gave(at, layout),
                 "at_slot_expected": bool(expected and at and _same_entry(at, expected)),
                 "expected_present": (any(_same_entry(u, expected) for u in listed)
                                      if expected else None),
-                "foreign": sum(1 for u in listed if not self._ours(u, refs, proxy))}
+                "foreign": sum(1 for u in listed if not self.gave(u, layout))}
         uri = expected or at or (diag.handed_uri(_slot_key(item)) if item is not None else None)
         handover = diag.handover(uri) or (
             diag.handover_like(lambda handed: _same_entry(handed, uri)) if uri else None)
@@ -6347,32 +6353,6 @@ class HqpBackend(PlayerBackend):
             if source is None and item.stream_token and proxy is not None:
                 source = proxy.source_rate(item.stream_token)
         return diag.rate_facts(inputs, source, queue, dsd)
-
-    def _queue_refs(self) -> set:
-        """Every path and verbatim URI the queue hands over, as HQPlayer's
-        playlist names them — what counts as ours there."""
-        refs = set()
-        for it in self._queue.snapshot():
-            for src in (it.source, it.play or {}):
-                if src.get("path"):
-                    refs.add(src["path"].replace("\\", "/"))
-                if src.get("uri"):
-                    refs.add(src["uri"])
-        return refs
-
-    @staticmethod
-    def _ours(uri: str, refs: set, proxy) -> bool:
-        """Is this playlist entry one Sautium handed over? A path of a queued
-        file (or of one HQPlayer holds for a slot), a /file/ token the proxy
-        registered, a preview it knows — all survive a backend restart."""
-        if uri.startswith("file://"):
-            return _uri_file_path(uri) in refs
-        token = _token_of(uri)
-        if token and proxy is not None:
-            if "/file/" in uri:
-                return proxy.file_entry(token) is not None
-            return proxy.preview_meta(token) is not None
-        return uri in refs
 
     def _register_failure(self, *, silent: bool) -> None:
         """Tolerate a short burst of misses, then say what they are — the

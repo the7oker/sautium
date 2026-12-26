@@ -18208,6 +18208,36 @@ def test_a_start_hqplayer_refused_is_said_so_before_the_queue_goes_to_it(fake, o
     assert fake.playlist == [_A.format(1), _A.format(2)], fake.playlist
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("rests", ["on it", "on no entry"])
+@pytest.mark.parametrize("since", ["a radio", "a row above removed"])
+@pytest.mark.parametrize("start", ["a tap", "Next"])
+def test_a_refusal_is_said_of_the_track_the_start_was_for(fake, output, monkeypatch, start, since, rests, protocol):
+    """HQPlayer refuses a track, and the queue's slots have moved by the time
+    it is said: the page, the trace and its Why? name that track. Till
+    2026-12-26 they named the one that has its slot by then, a good one."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _moving_transport(fake, monkeypatch)
+    fake.refuse_play, fake.rests_nowhere = {"02.flac"}, rests == "on no entry"
+    _polls(fake, 2)
+    said, push = set(), mgr._push_status
+    monkeypatch.setattr(mgr, "_push_status", lambda data: (
+        said.add((data.get("diagnosis") or {}).get("track_id")), push(data))[1])
+    assert b.select(2, "track-2") if start == "a tap" else b.next()
+    att = b._attempt
+    if since == "a radio":
+        _a_radio(mgr)
+    else:
+        mgr.remove(1)
+    assert _read_on(fake, lambda: att.verdict is not None, limit=20)
+    _polls(fake, 2)
+    assert (att.verdict["code"], att.facts["item"]["track_id"], diag.summary(att)["title"]) == (
+        "not_played", "track-2", "Song 2"), att.verdict
+    assert att.facts["uri"] == _A.format(2) and said <= {None, "track-2"}, (att.facts["uri"], said)
+
+
 def test_a_mirror_that_waits_for_a_start_asks_nothing_of_hqplayer(fake, output):
     """While HQPlayer builds the start, a read is the poller's one Status and
     no thread more."""
