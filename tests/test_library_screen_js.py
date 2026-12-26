@@ -29,6 +29,16 @@ def _function(head: str) -> str:
     return SOURCE[start:SOURCE.index("\n  }\n", start) + len("\n  }")]
 
 
+def _async(head: str) -> str:
+    start = SOURCE.index(f"\n  async function {head} {{\n") + 1
+    return SOURCE[start:SOURCE.index("\n  }\n", start) + len("\n  }")]
+
+
+def _block(start: str, end: str) -> str:
+    at = SOURCE.index(start)
+    return SOURCE[at:SOURCE.index(end, at) + len(end)]
+
+
 ANALYSES = re.search(r"\n(  const _libraryAnalyses = .*?;)\n", SOURCE).group(1)
 
 DRIVER = r"""
@@ -53,7 +63,7 @@ console.log(JSON.stringify(cases.map(c => {
 
 
 def _run(cases):
-    script = DRIVER % {"analyses": ANALYSES, "drawn": _function("_libraryDrawn(lib)"),
+    script = DRIVER % {"analyses": ANALYSES + "\n" + _block("  const _holdsAway = ", ";\n"), "drawn": _function("_libraryDrawn(lib)"),
                        "stale": _function("_libraryStructureStale(root, lib, scanRunning, enrichRunning)"),
                        "cases": json.dumps(cases)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
@@ -139,11 +149,19 @@ def test_the_analyse_button_and_the_switches_have_their_places_while_the_models_
     assert "paintNeedsModels();" in block[block.index("paintLibraryFolders(lib);"):]
 
 
+AWAY_WORDS = "\n".join([_block("  const _listed = ", ";\n"), _block("  const _awayOf = ", ";\n"),
+                        _function("_awayCount(away)")])
+REASONS = "\n".join([_block("  const LEFT_OUT = {", "\n  };\n"), _block("  const NOT_ANALYSED = {", "\n  };\n"),
+                     _block("  const leftOutTotal = ", ";\n"),
+                     _function("leftOutWords(counts, most = Infinity, reasons = LEFT_OUT)")])
+
+
 NUMBERS = r"""
 'use strict';
 const fmtNum = n => String(n), fmtBytes = n => n + ' B', fmtRelative = t => 'rel:' + t, fmtAbs = t => 'abs:' + t;
 const escapeProfileHtml = s => String(s);
 const _count = (n, one, many) => `${n || 0} ${n === 1 ? one : many}`;
+const settingsGroup = g => g.rows.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), PROFILE_ICONS = { chev: '' };
 const _statCell = (label, value) => `[${label}=${value}]`;
 %(cells)s
 %(away)s
@@ -152,32 +170,37 @@ const made = sel => ({ textContent: 'old', innerHTML: 'old', dataset: {}, sel })
 const els = {};
 const root = { querySelector: sel => (els[sel] = els[sel] || made(sel)) };
 const lib = { total_tracks: 8187, total_artists: 58, total_albums: 223, total_genres: 13, total_size_bytes: 4096,
-              last_scan_at: 'T1', away: { albums: 180, copies: 200 } };
+              last_scan_at: 'T1', away: { albums: 180, copies: 200 },
+              not_analysed: { no_decode: 4, too_short: 3 } };
 _refreshLibraryNumbers(root, lib, false);
-const first = { stats: els['[data-library-stats]'].innerHTML, size: els['[data-library-size]'].textContent,
+const first = { without: els['[data-not-analysed]'].innerHTML, stats: els['[data-library-stats]'].innerHTML, size: els['[data-library-size]'].textContent,
                 scan: els['[data-library-last-scan]'].textContent, at: els['[data-library-last-scan-at]'].textContent,
                 away: els['[data-library-away]'].textContent };
 // the same numbers again: nothing is written
-els['[data-library-stats]'].innerHTML = 'untouched';
+els['[data-library-stats]'].innerHTML = els['[data-not-analysed]'].innerHTML = 'untouched';
 _refreshLibraryNumbers(root, lib, false);
 // a scan runs: its "running…" stays
 els['[data-library-last-scan]'].textContent = 'running…';
 _refreshLibraryNumbers(root, Object.assign({}, lib, { last_scan_at: 'T2' }), true);
-console.log(JSON.stringify({ first, again: els['[data-library-stats]'].innerHTML,
+const again = [els['[data-library-stats]'].innerHTML, els['[data-not-analysed]'].innerHTML];
+_refreshLibraryNumbers(root, Object.assign({}, lib, { not_analysed: {} }), true);
+console.log(JSON.stringify({ first, again, none: els['[data-not-analysed]'].innerHTML,
                              running: els['[data-library-last-scan]'].textContent }));
 """
 
 
 def test_the_numbers_are_written_where_they_stand_and_only_when_they_moved():
-    script = NUMBERS % {"cells": _function("_libraryStatCells(lib)"), "away": _function("_awayCount(away)"),
-                        "numbers": _function("_refreshLibraryNumbers(root, lib, scanRunning)")}
+    script = NUMBERS % {"cells": _function("_libraryStatCells(lib)"), "away": AWAY_WORDS + REASONS,
+                        "numbers": _function("_refreshLibraryNumbers(root, lib, scanRunning)")
+                        + _function("_notAnalysedRow(counts)")}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {
-        "first": {"stats": "[Tracks=8187][Artists=58][Albums=223][Genres=13]", "size": "4096 B",
+        "first": {"without": "Files not analysed 7 4 could not be decoded, 3 are shorter than 10 seconds.",
+                  "stats": "[Tracks=8187][Artists=58][Albums=223][Genres=13]", "size": "4096 B",
                   "scan": "rel:T1", "at": "abs:T1",
                   "away": "200 copies away — 180 albums have no other copy"},
-        "again": "untouched", "running": "running…"}
+        "again": ["untouched", "untouched"], "none": "", "running": "running…"}
 
 
 def test_an_empty_librarys_first_scan_is_shown_with_its_cancel_and_no_run_first_scan():
@@ -349,11 +372,6 @@ def test_a_place_of_the_library_says_so_in_the_sheet():
 
 # -- the notices of a folder out and of a disk plugged in (LIBRARY-FOLDERS-1 §3.2, Q9) ------------
 
-def _block(start: str, end: str) -> str:
-    at = SOURCE.index(start)
-    return SOURCE[at:SOURCE.index(end, at) + len(end)]
-
-
 REFUSED_FOLDER = _block("  const REFUSED_FOLDER = {", "\n  };\n")
 NOTICES = r"""
 'use strict';
@@ -444,13 +462,18 @@ const out = {
   elsewhereText: text(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 1 })),
   elsewhereNone: acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 0 })),
   elsewhereScanning: acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 1 }, false)),
+  mixed: [acts(_folderRow(Object.assign({}, flash, { away_copies: 2, away_files: 5 }), true)),
+          text(_folderRow(Object.assign({}, flash, { away_copies: 2, away_files: 5 }), true)).filter(t => /^\d.* away$/.test(t)),
+          acts(_folderRow(Object.assign({}, home, { away_files: 5 }), true)),
+          acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 0, away_files: 1 }))],
   now: [
+    _awayNow({ folders: [Object.assign({}, home, { away_files: 5 }), wd], elsewhere: { away_copies: 1, away_files: 2 } }),
     _awayNow({ folders: [flash, wd], elsewhere: { away_copies: 1 } }),
     _awayNow({ folders: [flash, wd], elsewhere: null }),
     _awayNow({ folders: [wd], elsewhere: { away_copies: 1 } }),
     _awayNow({ folders: [Object.assign({}, flash, { away_copies: 0 }), home], elsewhere: { away_copies: 0 } }),
   ],
-  all: [_removeAllLabel(4), _removeAllLabel(1204), _removeAllLabel(1)],
+  all: [[4, 0], [1204, 0], [1, 0], [2, 5], [1, 6], [0, 5], [0, 1]].map(([copies, files]) => _removeAllLabel({ copies, files })),
 };
 console.log(JSON.stringify(out));
 """
@@ -461,6 +484,7 @@ def _rows():
         _block("  const _count = ", ";\n"),
         REFUSED_FOLDER,
         _block("  const SAFE_TO_PULL = ", ";\n"),
+        AWAY_WORDS, _block("  const _holdsAway = ", ";\n"),
         _block("  const _awayLine = ", ";\n"),
         _block("  const _removeAwayLabel = ", ";\n"),
         _function("_folderRow(f, streams, { several = false, idle = true } = {})"),
@@ -509,11 +533,23 @@ def test_the_away_rows_button_counts_what_can_go_now_where_two_places_can():
     """The owner's Q3: FLASH SG 3 + Elsewhere 1 + Black WD out 2 reads
     "Remove all 4 albums away" — what its question will count."""
     got = _rows()
-    assert got["now"] == [{"places": 2, "copies": 4},       # drawn: two places
-                          {"places": 1, "copies": 3},       # one: its row's button alone
-                          {"places": 1, "copies": 1},
-                          {"places": 0, "copies": 0}]
-    assert got["all"] == ["Remove all 4 albums away", "Remove all 1,204 albums away", "Remove the album away"]
+    assert got["now"] == [{"places": 2, "copies": 1, "files": 7},       # files count as copies do
+                          {"places": 2, "copies": 4, "files": 0},       # drawn: two places
+                          {"places": 1, "copies": 3, "files": 0},       # one: its row's button alone
+                          {"places": 1, "copies": 1, "files": 0},
+                          {"places": 0, "copies": 0, "files": 0}]
+    assert got["all"] == ["Remove all 4 albums away", "Remove all 1,204 albums away", "Remove the album away",
+                          "Remove all 2 albums and 5 files away", "Remove the 1 album and 6 files away",
+                          "Remove all 5 files away", "Remove the file away"]
+
+
+def test_a_folder_says_its_files_away_beside_its_albums():
+    """UNREAD-FILES-1: files a scan did not find while their album is here."""
+    both, said, alone, elsewhere = _rows()["mixed"]
+    assert said == ["2 albums and 5 files away"]
+    assert ["remove-folder-away", "1", "Remove the 2 albums and 5 files away"] in both
+    assert ["remove-folder-away", "3", "Remove the 5 files away"] in alone
+    assert ["remove-elsewhere-away", None, "Remove the file away"] in elsewhere
 
 
 PLAN_WORDS = r"""
@@ -543,21 +579,25 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
         {"kind": "rescan", "files": 2, "copies": 0, "away": 0, "tracks": 0, "albums": 0, "artists": 0},
         {"kind": "rescan", "files": 0, "copies": 0, "uncut": 1, "away": 0, "tracks": 2, "albums": 1, "artists": 0},
         {"kind": "rescan", "files": 0, "copies": 0, "uncut": 3, "away": 0, "tracks": 0, "albums": 0, "artists": 0},
+        {"kind": "away", "albums": 2, "copies": 0, "tracks": 1, "files_away": 5},
+        {"kind": "away", "name": "/music/Jazz", "disk": False, "albums": 0, "copies": 0, "tracks": 0, "files_away": 5},
+        {"kind": "away", "name": None, "elsewhere": True, "disk": False, "albums": 0, "copies": 0, "tracks": 0,
+         "files_away": 1},
     ]
     out = subprocess.run([NODE, "-e", PLAN_WORDS % {"src": src, "cases": json.dumps(cases)}],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
     assert [t for t, _m in got[:4]] == ["Remove albums that are away?"] * 4
-    assert got[0][1] == ("The files of these albums were not found in FLASH SG · Music at the last Rescan. "
+    assert got[0][1] == ("The files of these albums were not found in FLASH SG · Music at the last scan. "
                          "Removing them deletes 3 albums. Tracks you have played or analysed stay, without their "
                          "album. If a drive or a folder is only disconnected, keep them and reconnect it first — "
                          "they come back by themselves at the next scan.")
-    assert got[1][1].startswith("The files of these albums were not found in ~/Jazz at the last Rescan. "
+    assert got[1][1].startswith("The files of these albums were not found in ~/Jazz at the last scan. "
                                 "Removing them deletes 1 album copy (its album stays) and 2 tracks")
-    assert got[2][1].startswith("The files of these albums were not found at the last Rescan. Removing them deletes 4 albums.")
+    assert got[2][1].startswith("The files of these albums were not found at the last scan. Removing them deletes 4 albums.")
     assert got[3][1] == ("These albums are from a folder no longer in your library, and their files were not "
-                         "found at the last Rescan. Removing them deletes 1 album. Tracks you have played or "
+                         "found at the last scan. Removing them deletes 1 album. Tracks you have played or "
                          "analysed stay, without their album. If their folder is only disconnected, keep them "
                          "and add it again — they come back at its first scan.")
     assert got[4][1].startswith("Rescan did not find 2 files in FLASH SG · Music.")
@@ -570,6 +610,16 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
                       "nothing else holds. Tracks you have played or analysed stay."]
     assert got[7][1].startswith("The cue sheets of 3 audio files name no tracks any more. Their tracks would leave "
                                 "your library, and each file would come back as one track. If the sheet")
+    # files away while their album is here, beside albums away and alone
+    assert got[8][0] == "Remove what is away?" and got[8][1].startswith(
+        "The files of these albums, and files of others, were not found at the last scan. Removing them deletes "
+        "2 albums, 5 files of albums that stay and 1 track with no analysis and no listens that nothing else holds. "
+        "Tracks you have played or analysed stay, without their album.")
+    assert got[9][0] == "Remove files that are away?" and got[9][1].startswith(
+        "These files were not found in ~/Jazz at the last scan. Removing them deletes 5 files of albums that stay. "
+        "Tracks you have played or analysed stay. If a drive")
+    assert got[10][1].startswith("These files are from a folder no longer in your library, and were not found at the "
+                                 "last scan. Removing them deletes 1 file of an album that stays.")
 
 
 LEFT_OUT = r"""
@@ -599,6 +649,8 @@ const window = { addEventListener: (_e, fn) => { moved = fn; }, removeEventListe
 const body = { querySelectorAll: () => open.map(folder => ({ dataset: { folder } })) };
 const sectionFrame = () => body, paintBody = (_b, html) => drawn.push(html);
 const sectionSubs = () => ({ aborted: false, add() {}, live: fn => fn });
+let word = null;
+const libraryWake = { on: fn => { word = fn; } };
 const fetch = async () => { asked++; return { ok: answer !== null, json: async () => answer }; };
 const folder = (place, folder, files, names) => ({ place, folder, files, names });
 (async () => {
@@ -610,13 +662,27 @@ const folder = (place, folder, files, names) => ({ place, folder, files, names }
   await moved();                                   // a snapshot with the same notice: nothing is read
   out.readOnce = asked;
   open.push(JSON.stringify(['no_title', 'Music', '']));
-  held = { since: 'b' };
+  held = { since: 'b' }; answer.reasons[0].files = 261;
   await moved();
   held = null; answer = { reasons: [] };
   await moved();
   held = { since: 'c' }; answer = null;
   await moved();
-  out.pages = drawn.map(html => html.replace(/\s+/g, ' '));
+  out.pages = drawn.splice(0).map(html => html.replace(/\s+/g, ' '));
+
+  // Files not analysed: read again at the Library's word, drawn only where it says something new
+  answer = { reasons: [
+    { reason: 'gone', files: 5, empty: false, more_folders: 0, folders: [folder('Music', 'A/LP', 5, ['01 old.flac'])] },
+    { reason: 'too_short', files: 1, empty: false, more_folders: 0, folders: [folder('Music', 'A/LP', 1, ['gap.flac'])] }] };
+  await renderFilesNotAnalysed({});
+  asked = 0;
+  await word();
+  out.sameDrawnOnce = drawn.length;
+  const two = [word(), word(), word()];                 // words while a read is out: one more read, not three
+  answer = { reasons: [] };
+  await Promise.all(two);
+  out.reads = asked;
+  out.notAnalysed = drawn.map(html => html.replace(/\s+/g, ' '));
   console.log(JSON.stringify(out));
 })();
 """
@@ -627,13 +693,12 @@ def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_p
     """SCAN-LEFT-1: the toast counts what is new and opens the page; the page
     names the reason once and each folder's files, whatever a name holds.
     The look and the words: approved by the owner 2026-12-23."""
-    page = SOURCE[SOURCE.index("  async function renderFilesNotAdded(root) {"):]
-    src = "\n".join([_block("  const LEFT_OUT = {", "\n  };\n"), _block("  const LEFT_OUT_EMPTY_SHEET = ", ";\n"),
-                     _block("  const leftOutTotal = ", ";\n"), _function("leftOutWords(counts, most = Infinity)"),
+    src = "\n".join([REASONS, _block("  const LEFT_OUT_EMPTY_SHEET = ", ";\n"),
                      _block("  NOTICE_COPY['library.left_out'] = ", "\n  };\n"),
                      _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', "
                                "attrs = '', cardAttrs = '' } = {})"),
-                     page[:page.index("\n  }\n") + 4]])
+                     _function("filesByReason(root, page)"), _async("renderFilesNotAdded(root)"),
+                     _async("renderFilesNotAnalysed(root)")])
     out = subprocess.run([NODE, "-e", LEFT_OUT % {"src": src, "empty": empty}], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
@@ -663,6 +728,20 @@ def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_p
     assert " open>" not in first and again.count(" open>") == 1       # the folder a person opened stays open
     assert "Every music file the scans found is in your library." in none
     assert "Could not load the list." in refused
+
+    listed, none = got["notAnalysed"]
+    assert (got["sameDrawnOnce"], got["reads"]) == (1, 3)
+    assert "Not found · 5" in listed and "remove it under Away" in listed and "<li>01 old.flac</li>" in listed
+    assert "Shorter than 10 seconds · 1" in listed and "Nothing is wrong with the file." in listed
+    assert "Every file here is analysed, or will be." in none
+
+
+def test_the_reasons_no_analysis_is_made_are_the_ones_the_node_gives():
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+    pytest.importorskip("psycopg2")
+    import not_analysed
+    assert re.findall(r"^    (\w+): \{ label:", _block("  const NOT_ANALYSED = {", "\n  };\n"), re.M) \
+        == list(not_analysed.REASONS)
 
 
 def test_the_formats_the_page_says_are_the_ones_the_scan_takes():
@@ -722,8 +801,7 @@ const fetch = async url => { atSend.push([..._pruneYesSent.keys()]);
 
 
 def test_a_removal_refused_when_it_looked_is_said_once_to_the_tab_that_said_yes():
-    start = SOURCE.index("\n  async function _askPrunePlan(plan) {\n") + 1
-    ask = SOURCE[start:SOURCE.index("\n  }\n", start) + len("\n  }")]
+    ask = _async("_askPrunePlan(plan)")
     sent = _block("  const _pruneYesSent = ", ";")
     script = ASK % {"sent": sent, "ask": ask, "say": _function("_sayPruneRefused(scan)"),
                     "title": _block("  const _planTitle = ", ";\n")}
@@ -748,13 +826,15 @@ console.log(JSON.stringify(%(cases)s.map(_awayCount)));
 
 
 def test_the_away_count_says_the_copies_and_the_albums_no_other_copy_holds():
-    cases = [{"copies": 27, "albums": 18}, {"copies": 1, "albums": 1}, {"copies": 3, "albums": 0}]
-    script = AWAY % {"away": _function("_awayCount(away)"), "cases": json.dumps(cases)}
+    cases = [{"copies": 27, "albums": 18}, {"copies": 1, "albums": 1}, {"copies": 3, "albums": 0, "files": 0},
+             {"copies": 3, "albums": 2, "files": 5}, {"copies": 0, "albums": 0, "files": 5}]
+    script = AWAY % {"away": AWAY_WORDS, "cases": json.dumps(cases)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == ["27 copies away — 18 albums have no other copy",
                                       "1 copy away — 1 album has no other copy",
-                                      "3 copies away — each album has another copy"]
+                                      "3 copies away — each album has another copy",
+                                      "3 copies and 5 files away — 2 albums have no other copy", "5 files away"]
 
 
 WAITING = r"""
@@ -829,27 +909,31 @@ def test_the_reread_row_is_there_while_a_track_is_left_and_says_what_it_does():
     """KEY-TEMPO-2: the switch has its place while this machine analyses and
     a track read by an earlier version is left, or while it reads; its line
     says how far it is and why it waits. (The words wait for the owner's yes.)"""
-    r = {"on": False, "tracks": 0, "running": False, "stopping": False, "done": 0, "total": 0, "failed": 0,
+    r = {"on": False, "tracks": 0, "running": False, "stopping": False, "done": 0, "total": 0, "waiting": 0,
          "line": None}
     cases = [[{**r}, True], [{**r, "tracks": 37707}, False], [{**r, "tracks": 1}, True],
-             [{**r, "on": True, "running": True, "tracks": 90, "done": 1234, "total": 37707, "failed": 1,
+             [{**r, "on": True, "running": True, "tracks": 90, "done": 1234, "total": 37707, "waiting": 1,
                "line": "Waiting while HQPlayer plays"}, True],
              [{**r, "running": True, "stopping": True, "tracks": 90}, True],
-             [{**r, "on": True, "tracks": 2, "failed": 2}, True], [None, True]]
+             [{**r, "on": True, "tracks": 2, "waiting": 2}, True], [None, True],
+             [{**r, "on": True, "tracks": 1, "waiting": 1}, True], [{**r, "tracks": 2, "waiting": 2}, True]]
     script = REREAD % {"num": _function("fmtNum(n)"), "line": _function("_rereadLine(r)"),
                        "shown": _block("  const _rereadShown = ", ";\n"), "cases": json.dumps(cases)}
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
-    assert [shown for shown, _ in got] == [False, False, True, True, True, True, False]
+    assert [shown for shown, _ in got] == [False, False, True, True, True, True, False, True, True]
     assert got[2][1] == ("1 track has the key and tempo an earlier version read: the key was wrong more often, the "
                          "tempo less exact. On: this machine reads its file again in the background, never while "
                          "HQPlayer plays.")
-    assert got[3][1] == ("1\u00a0234 of 37\u00a0707 tracks read again. 1 track could not be read. "
+    assert got[3][1] == ("1\u00a0234 of 37\u00a0707 tracks read again. 1 track is left for later. "
                          "Waiting while HQPlayer plays")
     assert got[4][1] == "Finishing the tracks under way…"
-    assert got[5][1] == ("2 tracks could not be read now. Sautium tries them again when your library changes or "
-                         "when it starts.")
+    assert got[5][1] == ("2 tracks wait: their files could not be opened, or there was too little free memory. "
+                         "Sautium tries them again when your library changes or when it starts.")
+    assert got[7][1] == ("1 track waits: its file could not be opened, or there was too little free memory. "
+                         "Sautium tries it again when your library changes or when it starts.")
+    assert "later" not in got[8][1] and "tries" not in got[8][1]        # off: nothing is tried by itself
 
 
 def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
