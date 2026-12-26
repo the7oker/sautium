@@ -19433,6 +19433,35 @@ def test_a_word_right_after_a_step_on_a_paused_hqplayer_plays_that_track(
     assert (sent == []) == (lands == "playing"), sent
 
 
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_asked_for(
+        fake, output, monkeypatch, step, slot):
+    """Paused on track 2, HQPlayer is started again, its playlist gone, and
+    before a status is read the person presses Next, then Play: HQPlayer gets
+    the queue back, stopped, and the next Play starts the track asked for —
+    no bare Play goes to an empty HQPlayer."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    assert b.select(2, "track-2")
+    assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == 2)
+    assert b.pause()
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    _polls(fake, 1)
+    poke = b.poke
+    monkeypatch.setattr(b, "poke", lambda: None)        # no tick between the two presses
+    fake.restart()
+    n = len(fake.commands)
+    getattr(b, step)()
+    b.play()
+    monkeypatch.setattr(b, "poke", poke)
+    poke()
+    assert _read_on(fake, lambda: b._mirror == "step" and len(fake.playlist) == 3), (b._mirror, fake.playlist)
+    assert "Play" not in [c for c, _ in fake.commands[n:]]
+    assert b.play()
+    _settled(fake)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot)
+
+
 def test_a_play_right_behind_a_tap_on_a_paused_hqplayer_is_that_taps(fake, output, monkeypatch):
     """Paused on track 1 the person taps track 3 and presses Play at once: a
     tap starts its track wherever HQPlayer is, so nothing is asked, though a

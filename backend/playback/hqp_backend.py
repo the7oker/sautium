@@ -6623,12 +6623,14 @@ class HqpBackend(PlayerBackend):
         """A Play or a tap whose turn comes right behind a Next or a Previous
         no status was read since (Attempt.step_unread) asks HQPlayer first:
         paused where the step left it, there is no start to take the word
-        for. A tick of the step's attempt, in the word's own sequence."""
+        for. A tick of the step's attempt then, in the word's own sequence;
+        any other state is the poller's to read — an HQPlayer that stands
+        stopped may have started again, its playlist gone."""
         att = self._attempt
         if att is not None and att.step_unread():
             now = h.get_status()
-            if now is not None:
-                att.tick(now, STATE_NAMES.get(now.state, "unknown"), h.sent_at)
+            if now is not None and now.state == PlaybackState.PAUSED:
+                att.tick(now, "paused", h.sent_at)
 
     def _here(self, layout: _Layout, read: Optional[Callable[[], Optional[TrackStatus]]] = None
               ) -> Optional[int]:
