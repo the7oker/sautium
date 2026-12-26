@@ -34,7 +34,8 @@ def distill_uncanonized(limit: int = None, dry_run: bool = False) -> dict:
     # arriving by its own files' words (their declared positions not all here,
     # canon.content.arriving_albums) is not taken as it is here. It is decided
     # when its files are all here, at the person's next explicit scan, or at
-    # the start's — a watched mount queues an explicit scan at every start
+    # the start's, where it is not asked yet as it stands
+    # (content._ask_the_arriving) — a watched mount queues an explicit scan at every start
     # (library_watch); on a mount with no events files come in only by a scan
     # someone asked for, whose canon takes the album (but a burst cut short,
     # or a canon owed when the process stopped: then the person's next scan).

@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import (Any, Callable, Collection, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence,
                     Set, Tuple)
+from uuid import uuid4
 
 import mutagen
 from mutagen.apev2 import APEBinaryValue, APETextValue, APEv2, error as APETagError
@@ -1720,6 +1721,38 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
         db.commit()
 
 
+def _give_up_names(db: Session, moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]],
+                   sink: FileSink) -> Set[int]:
+    """Before the copies of a walk move one by one: an album every copy of
+    which leaves its name, a name another copy takes, waits under an id nobody
+    asks for, as canon.identity.rename_albums has it wait. So whoever goes
+    first, no card is met that is about to go itself, and the rating, the
+    evenings and the picks of each stay with its files. One that holds
+    MusicBrainz's tracklist keeps its id, for it stays behind (move_albums).
+    Returns the copies that leave their group with every file: none is what
+    the group's album is found by (_Albums.apart)."""
+    from canon.identity import _update_album_uuid
+    leaving: Set[int] = set()
+    for part in id_batches(sorted(moves)):
+        leaving.update(v for v, n in db.execute(text(f"""
+            SELECT album_variant_id, count(*) FROM {sink.files_table}
+             WHERE album_variant_id = ANY(:v) GROUP BY 1"""), {"v": part}) if n == len({f for f, *_ in moves[v]}))
+    named = {v: {str(album_uuid(t, c, loose=t == LOOSE)) for _f, t, c, _d in moves[v]} for v in moves}
+    taken = set().union(*named.values())
+    for part in id_batches(sorted(_albums_of(db, leaving) & taken)):
+        for album, copies, picked in db.execute(text("""
+                SELECT a.id::text, array_agg(av.id), EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = a.id)
+                  FROM albums a JOIN album_variants av ON av.album_id = a.id
+                 WHERE a.id = ANY(CAST(:a AS uuid[]))
+                   AND NOT EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = a.id)
+                 GROUP BY a.id"""), {"a": part}).all():
+            # a copy of several groups leaves a picked album file by file, and the row stays
+            if leaving.issuperset(copies) and not any(
+                    album in named[v] or picked and len(named[v]) > 1 for v in copies):
+                _update_album_uuid(db, album, str(uuid4()))
+    return leaving
+
+
 def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sink: FileSink,
                 touched_albums: Set[str], db: Optional[Session] = None,
                 apart: Iterable[int] = ()) -> int:
@@ -1744,12 +1777,17 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     genres go with its row (albums.loose holds no group). `db` is the caller's
     transaction — the canon's lift writes the group it bound a copy to in the
     same one, so no read sees the lifted copy without it; with none the moves
-    commit on their own. `apart` names copies among `moves` that sit in an
-    album their own group does not name (canon.album_titles): none is what a
-    group's album is found by before it has moved."""
+    commit on their own, and are one answer: albums that trade their titles
+    stay two, whichever copy goes first (_give_up_names). `apart` names copies
+    among `moves` that sit in an album their own group does not name
+    (canon.album_titles): none is what a group's album is found by before it
+    has moved."""
     if db is None:
+        from canon.content import files_went
         with get_db_context() as db:
-            moved = move_albums(moves, sink, touched_albums, db, apart)
+            left = _albums_of(db, moves)
+            moved = move_albums(moves, sink, touched_albums, db, _give_up_names(db, moves, sink))
+            files_went(db, left)
             name_by_discs(db, touched_albums | _albums_of(db, moves), touched_albums)
             db.commit()
         return moved
@@ -3356,6 +3394,8 @@ class LibraryScanner:
                         DELETE FROM albums al WHERE al.id = ANY(CAST(:aids AS uuid[]))
                           AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
                     """), {"aids": [str(a) for a in affected_albums]})
+                    from canon.content import files_went
+                    files_went(db, affected_albums)
                     name_by_discs(db, affected_albums)
 
                 db.commit()
@@ -4251,6 +4291,8 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
+        from canon.content import files_went
+        files_went(db, albums_named)
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)

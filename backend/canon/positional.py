@@ -374,7 +374,7 @@ def run(waiting: set = None, take_arriving: bool = True) -> dict:
                              for v in ask}
                 st.update(_apply(cur, copies, decisions, digests, waiting))
             conn.commit()
-        except Exception:
+        except BaseException:           # a stop too: the line below is refused within a transaction, and hides it
             conn.rollback()
             raise
         finally:
