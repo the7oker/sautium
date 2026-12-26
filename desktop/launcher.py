@@ -744,9 +744,10 @@ class LauncherApp(ctk.CTk):
     def _start_wished_downloads(self):
         """The offline databases the wizard was asked for, the catalogue
         first (the backend queues the statistics behind it: two bulk loads on
-        one volume never run at once). A wish is over once its job starts, so
-        no later start begins a multi-GB download by itself; one the node
-        refused (no room, say) is asked again at the next start."""
+        one volume never run at once). A wish the node took is the node's: it
+        keeps it until the download begins (dump_job._wished), hours of music
+        and a restart away as that may be. One the node refused (no room, say)
+        is asked again at the next start."""
         for section, ask, name in (
                 ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
                 ("lb_slice", self.api_client.lb_dump_start, "listening statistics")):

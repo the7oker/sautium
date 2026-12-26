@@ -281,6 +281,9 @@ class _Loader(types.ModuleType):
 
     to_mend = cut_short
 
+    def cut_on_disk(self):
+        return None
+
     def latest_version(self):
         return self.latest
 
@@ -385,7 +388,6 @@ def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, as
     monkeypatch.setattr(loader, "cut_short", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "to_mend", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "mend", mend, raising=False)
-    monkeypatch.setattr(loader, "cut_on_disk", lambda: None, raising=False)
 
     class Lock:
         """The job's own: a request comes between all it has read and the lock it decides under."""
@@ -419,7 +421,7 @@ def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails)
     for name in ("cut_short", "to_mend"):
         monkeypatch.setattr(loader, name, lambda: True, raising=False)
     with monkeypatch.context() as m:
-        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"}, raising=False)
+        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"})
         m.setattr(loader, "mend", lambda progress: 1 / 0 if fails == "the mending" else None, raising=False)
         m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 2, "free_gb": 1})
         job.finish_cut()
@@ -429,6 +431,114 @@ def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails)
     job.start()
     assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
     assert len(loader.loads) == 1 and job.state["error"] is None
+
+
+def _next_start(job, store):
+    """The node starts anew over the settings as they stood."""
+    after = dump_job.DumpJob("test", job._loader_name, "test", read=store.get, write=store.__setitem__,
+                             notify=lambda: None)
+    after.finish_cut()
+    return after
+
+
+@pytest.mark.parametrize("asks", ["a new job", "the night's", "the start's"])
+def test_a_download_asked_for_and_not_begun_is_asked_for_again_by_the_next_start(monkeypatch, asks):
+    """The wizard's: the wish was over once the job was queued, and it waits there for the music, for hours; the
+    computer switched off meanwhile, nobody ever downloaded anything."""
+    loader = _Loader("_night_loader_wished", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    going, seen = threading.Event(), {}
+    # An archive that is whole on the disk is read again and loaded
+    phases = ("verifying", "loading") if asks == "the start's" else ("verifying", "downloading", "loading")
+
+    def load(progress, force=False, hold=None):
+        for phase in phases:
+            progress({"phase": phase})
+            seen.setdefault(phase, dict(store))
+        loader.loads.append(1)
+        return {}
+    monkeypatch.setattr(loader, "download_and_load", load, raising=False)
+    if asks == "the start's":
+        for name in ("cut_short", "to_mend"):
+            monkeypatch.setattr(loader, name, lambda: True, raising=False)
+        monkeypatch.setattr(loader, "mend", lambda progress: going.wait(WAIT), raising=False)
+    load_meter.listening.set(True)
+    try:
+        if asks == "the night's":
+            assert job.nightly_check(until=time.time() + 60)
+        elif asks == "the start's":
+            job.finish_cut()
+        assert not store.get("test.dump_wished")                    # a person's alone
+        if asks == "the night's":
+            with pytest.raises(dump_job.DumpBusy):
+                job.start()
+        else:
+            job.start()
+        going.set()
+        assert _until(lambda: job.state["waiting"])
+        cut = dict(store)
+    finally:
+        load_meter.listening.set(False)
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+
+    for name in ("cut_short", "to_mend"):
+        monkeypatch.setattr(loader, name, lambda: False, raising=False)
+    begun = {phase: dict(said) for phase, said in seen.items()}
+    after = _next_start(job, cut)
+    assert _until(lambda: len(loader.loads) == 2 and not after.state["running"] and not dump_job._line)
+    # Once it had begun, and once it is done, a start downloads nothing by itself
+    assert begun["verifying"]["test.dump_wished"]
+    for left in (*(begun[phase] for phase in phases[1:]), store, cut):
+        assert not left["test.dump_wished"] and not _next_start(job, left).state["running"]
+    assert len(loader.loads) == 2
+
+
+def test_a_wish_the_next_start_has_no_room_for_is_refused_in_the_row_once(monkeypatch):
+    loader = _Loader("_night_loader_wish_room", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    store["test.dump_wished"] = True
+    with monkeypatch.context() as m:
+        m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 42, "free_gb": 3})
+        refused = _next_start(job, store)
+        assert refused.state["error"] == "insufficient disk: needs ~42 GB, 3 GB free" and not refused.state["running"]
+    assert not store["test.dump_wished"] and not _next_start(job, store).state["running"] and not loader.loads
+
+
+@pytest.mark.parametrize("ends", ["it fails", "it is up to date", "Delete"])
+def test_a_wish_is_over_with_its_job_and_with_a_delete(monkeypatch, ends):
+    loader = _Loader("_night_loader_wish_over", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    monkeypatch.setattr(loader, "delete_dump", lambda: {}, raising=False)
+    monkeypatch.setattr(loader, "download_and_load",
+                        lambda *a, **k: 1 / 0 if ends == "it fails" else {}, raising=False)
+    if ends == "Delete":
+        store["test.dump_wished"] = True
+        job.delete()
+    else:
+        job.start()
+        assert _until(lambda: not job.state["running"] and not dump_job._line)
+        assert bool(job.state["error"]) is (ends == "it fails")
+    assert store["test.dump_wished"] is False
+
+
+def test_a_wish_the_database_cannot_end_stops_neither_its_row_nor_the_next_job(monkeypatch):
+    loader = _Loader("_night_loader_wish_lost", latest="v2", loaded=None)
+    job, _store = _job(monkeypatch, loader)
+    other = _Loader("_night_loader_wish_next", latest="v2", loaded=None)
+    beside, _ = _job(monkeypatch, other)
+
+    def gone(*a, **k):
+        job._read = lambda key: 1 / 0
+        raise RuntimeError("the database gives no connection")
+    monkeypatch.setattr(loader, "download_and_load", gone, raising=False)
+    load_meter.listening.set(True)
+    try:
+        job.start()
+        beside.start()
+    finally:
+        load_meter.listening.set(False)
+    assert _until(lambda: other.loads and not dump_job._line)
+    assert not job.state["running"] and job.state["error"] == "the database gives no connection"
 
 
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):

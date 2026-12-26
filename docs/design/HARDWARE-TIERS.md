@@ -1133,15 +1133,20 @@ indexes, before the disk is asked and before any wait
 (`mb_dump_load.mend`) — a table without them is read whole at each
 lookup —, then the job loads the version again from the archives on the disk,
 checked against their checksums, no network asked. **A start downloads
-nothing** (since 2026-12-25, DUMP-ROOM-2): where an archive is gone, or the
+nothing of itself** (since 2026-12-25, DUMP-ROOM-2): where an archive is gone, or the
 load left tables to put right and no record, the start's job ends with the
 mending, the row says the cut load, and a person's Update or the night's check
 takes the mirror's newest, the version the marker names included. One asked
 for while that job mends takes it over, decided under the job's lock
 (`DumpJob._leaves`), so it is neither lost nor made twice. Until then a start
 fetched up to 25 GB nobody had asked for that day, again at each start where it
-failed. The download a person ticked in the setup is another road: it is asked
-for until it has begun. A load cut under 0.3.19 or before kept no record: where
+failed. A download a person asked for, in the setup or at the button, is another
+road (since 2026-12-26, DUMP-ROOM-3): the job may wait for the music, the quiet
+hours or the network for hours, and the wish was over once it was queued. The
+node keeps it (`<family>.dump_wished`, `DumpJob._wished`) until the job begins
+to download or to load, ends, or is refused, or until Delete or a restore; the
+next start queues it again, asks the disk first, and says a refusal in the row
+once. A load cut under 0.3.19 or before kept no record: where
 indexes are missing and the completion marker stands, the mending writes one of
 no version, for the catalogue may hold two. A load of added tables alone cannot
 be told from it and is taken for one. While the record stands the catalogue holds two versions:

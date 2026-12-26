@@ -161,6 +161,7 @@ def _dump_node(admin) -> None:
                         ("listenbrainz.load_under_way", '{"version": "20261115-000000", "sha256": ""}'),
                         ("musicbrainz.dump_refused", '"20261104-001001"'), ("listenbrainz.dump_refused", '"20261104-000000"'),
                         # the account's, whose token rides
+                        ("musicbrainz.dump_wished", "true"), ("listenbrainz.dump_wished", "true"),
                         ("listenbrainz.refused", '"2026-11-04T10:00:00+00:00"'),
                         ("musicbrainz.auto_update", "true"),
                         ("compute.models", "true"), ("enrichment.reanalyze_imported", "true"),
@@ -343,7 +344,8 @@ def test_a_dump_nodes_backup_on_an_empty_node_says_the_dumps_are_not_here(admin,
     assert _setting(TARGET, "musicbrainz.load_under_way") == "absent"      # else the next start would load it
     assert _setting(TARGET, "listenbrainz.db_version") == "absent"
     assert _setting(TARGET, "listenbrainz.load_under_way") == "absent"
-    assert {_setting(TARGET, f"{family}.dump_refused") for family in ("musicbrainz", "listenbrainz")} == {"absent"}
+    assert {_setting(TARGET, f"{family}.dump_{said}") for family in ("musicbrainz", "listenbrainz")
+            for said in ("refused", "wished")} == {"absent"}
     assert _setting(TARGET, "listenbrainz.refused") != "absent"
     # the node's own verdict rides; the dump's rows and the slices' ledger do not
     assert _one(TARGET, "SELECT a.name, r.mbid::text FROM mb_refuted_bindings r "
