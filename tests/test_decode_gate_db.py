@@ -9,7 +9,9 @@ declaration of the whole.
 The decode must reach the length the header declares (audio_analysis.
 check_whole), and the file's stat must stay the one its row recorded through
 the decode and to the save (decode_as_read, still_as_read). A refused file is
-marked and left out of both queues until a read clears the mark. The
+marked with its reason and left out of both queues until a read clears the
+mark (UNREAD-FILES-1: so is one the decoder or the fingerprint cannot read,
+where that is shown to be the file's own fault). The
 decoder's tests use the real ffmpeg; the passes' run on the module's scratch
 database with test_analysis_passes_db's fakes."""
 
@@ -31,8 +33,9 @@ np = pytest.importorskip("numpy")
 
 import audio_analysis  # noqa: E402
 import embeddings  # noqa: E402
+import provenance  # noqa: E402
 from file_stat import stat_of  # noqa: E402
-from tests.test_analysis_passes_db import (FP, _file, _queued, _records, _track, cur,  # noqa: E402,F401
+from tests.test_analysis_passes_db import (_REAL_LOAD_AUDIO, FP, _file, _queued, _records, _track, cur,  # noqa: E402,F401
                                            models, prints)
 
 
@@ -69,8 +72,8 @@ def test_an_mp3_s_estimated_length_is_no_gate():
     audio_analysis.check_whole(59.2, "/music/a.flac", 60.0)      # a dropped frame, AAC priming
 
 
-def _refused(cur, media_file) -> bool:
-    cur.execute("SELECT decode_refused FROM media_files WHERE id = %s", (media_file,))
+def _refused(cur, media_file):
+    cur.execute("SELECT unread::text FROM media_files WHERE id = %s", (media_file,))
     return cur.fetchone()[0]
 
 
@@ -104,7 +107,7 @@ def test_a_short_decode_saves_nothing_and_waits_for_the_file_s_next_read(cur, pr
     assert models.instruments([uuid.UUID(track)])["processed"] == 0
     assert not [c for c in models.calls if "decode" in c[0]]
 
-    cur.execute("UPDATE media_files SET decode_refused = false WHERE id = %s", (mf,))   # a read
+    cur.execute("UPDATE media_files SET unread = NULL, unread_rev = NULL WHERE id = %s", (mf,))   # a read
     assert _queued(track) == {"embeddings": True, "features": True, "instruments": True}
 
 
@@ -233,3 +236,150 @@ def test_the_instrument_pass_drops_the_print_it_registered_of_a_refused_file(
     assert stats["refused"] == 1
     cur.execute("SELECT count(*) FROM analysis_sources WHERE media_file_id = %s", (mf,))
     assert cur.fetchone() == (0,)
+
+
+# -- UNREAD-FILES-1: a file whose own fault it is, told from everything else ---
+
+_REAL_DECODE = audio_analysis.load_full_track_48k
+needs_tools = pytest.mark.skipif(subprocess.run(["which", "ffmpeg", "fpcalc"], capture_output=True).returncode,
+                                 reason="no ffmpeg or no fpcalc")
+PASSES = ("sonic", "instruments")
+
+
+@pytest.fixture
+def tools(cur, models, monkeypatch):
+    """The passes with their real decode and the real fingerprint; the models
+    alone are stand-ins."""
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", _REAL_LOAD_AUDIO)
+    monkeypatch.setattr(audio_analysis, "load_full_track_48k", _REAL_DECODE)
+    return models
+
+
+def _catalogued(cur, path: Path, seconds=60, track=None, **kw):
+    st = stat_of(str(path))
+    track = track or _track(cur)
+    mf = _file(cur, track, str(path), duration=seconds, **kw)
+    cur.execute("UPDATE media_files SET file_size_bytes = %s, stat_mtime_ns = %s, stat_ctime_ns = %s "
+                "WHERE id = %s", (st.size, st.mtime_ns, st.ctime_ns, mf))
+    return track, mf
+
+
+def _damaged(folder: Path, kind: str) -> Path:
+    if kind == "zeros":
+        path = folder / "zeros.mp3"
+        path.write_bytes(b"\0" * 400_000)
+    elif kind == "empty":
+        path = folder / "empty.mp3"
+        path.write_bytes(b"")
+    elif kind == "cut":
+        path = folder / "cut.flac"
+        whole = _flac(path)
+        path.write_bytes(whole[: int(len(whole) * 0.4)])
+    else:                       # it decodes, and a second of sound makes no fingerprint
+        path = folder / "brief.flac"
+        _flac(path, seconds=1)
+    return path
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+@pytest.mark.parametrize("kind, reason", [("zeros", "no_decode"), ("empty", "no_decode"), ("cut", "short"),
+                                          ("brief", "no_address")])
+def test_a_file_at_fault_says_why_and_its_tracks_other_file_is_read(cur, tools, tmp_path, which, kind, reason):
+    """The reason on its row, out of the queues for good, and the track
+    analysed from the lesser copy it also has — before, each run failed on the
+    same file and the good copy was never read."""
+    # the brief one's length was never told, or it would be out of the queue for it
+    track, bad = _catalogued(cur, _damaged(tmp_path, kind), seconds=None if kind == "brief" else 60)
+    stats = getattr(tools, which)([uuid.UUID(track)])
+    assert (stats["refused"], stats["failed"], stats["success"]) == (1, 0, 0)
+    assert _refused(cur, bad) == reason
+    assert _queued(track) == {"embeddings": False, "features": False, "instruments": False}
+    assert getattr(tools, which)([uuid.UUID(track)])["processed"] == 0
+
+    cur.execute("UPDATE media_files SET unread = NULL, unread_rev = NULL WHERE id = %s", (bad,))
+    (tmp_path / "whole").mkdir()
+    _flac(tmp_path / "whole" / "a.flac")
+    _t, good = _catalogued(cur, tmp_path / "whole" / "a.flac", track=track, bit_depth=8, source=False)
+    getattr(tools, which)([uuid.UUID(track)])
+    cur.execute("SELECT id FROM media_files WHERE track_id = %s AND is_analysis_source", (track,))
+    assert cur.fetchone() == (good,)
+    stats = getattr(tools, which)([uuid.UUID(track)])
+    assert (stats["success"], stats["refused"], stats["failed"]) == (1, 0, 0)
+    assert _refused(cur, good) is None and _refused(cur, bad) == reason
+
+
+def _killed(m, path):
+    def killed(*a, **kw):
+        raise subprocess.CalledProcessError(-9, ["ffmpeg"], stderr="")
+    m.setattr(audio_analysis, "load_full_track_48k", killed)
+    m.setattr(embeddings, "load_full_track_48k", killed)
+
+
+def _past_its_deadline(m, path):
+    def slow(*a, **kw):
+        raise subprocess.TimeoutExpired(["ffmpeg"], 600)
+    m.setattr(audio_analysis, "load_full_track_48k", slow)
+    m.setattr(embeddings, "load_full_track_48k", slow)
+
+
+def _no_memory(m, path):
+    def full(*a, **kw):
+        raise subprocess.CalledProcessError(1, ["ffmpeg"], stderr="pipe:1: Cannot allocate memory")
+    m.setattr(audio_analysis, "load_full_track_48k", full)
+    m.setattr(embeddings, "load_full_track_48k", full)
+
+
+def _tools_that_read_nothing(m, path):
+    m.setattr(provenance, "reads_the_probe", lambda: False)
+
+
+def _a_disk_that_reads_badly(m, path):
+    import builtins
+    real = builtins.open
+
+    def failing(file, *a, **kw):
+        if str(file).endswith(path.name):
+            raise OSError(5, "Input/output error")
+        return real(file, *a, **kw)
+    m.setattr(audio_analysis, "open", failing, raising=False)
+
+
+def _the_disk_is_out(m, path):
+    path.parent.rename(path.parent.with_name("unplugged"))
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+@pytest.mark.parametrize("fault", [_killed, _past_its_deadline, _no_memory, _tools_that_read_nothing,
+                                   _a_disk_that_reads_badly, _the_disk_is_out])
+def test_a_fault_not_shown_to_be_the_files_leaves_it_in_the_queue(cur, tools, monkeypatch, tmp_path, which, fault):
+    """The same file as above, which the reader cannot read, under what this
+    machine may do to any file: no mark, and it is tried again."""
+    folder = tmp_path / "disk"
+    folder.mkdir()
+    path = _damaged(folder, "zeros")
+    track, mf = _catalogued(cur, path)
+    with monkeypatch.context() as m:
+        fault(m, path)
+        stats = getattr(tools, which)([uuid.UUID(track)])
+    assert (stats["refused"], stats["failed"]) == (0, 1)
+    assert _refused(cur, mf) is None
+    assert _queued(track) == {"embeddings": True, "features": True, "instruments": True}
+
+
+@needs_tools
+def test_a_file_whose_stat_was_never_kept_is_not_called_damaged(cur, tools, tmp_path):
+    """The bytes that failed may not be those its row was read from."""
+    track, mf = _catalogued(cur, _damaged(tmp_path, "zeros"))
+    cur.execute("UPDATE media_files SET stat_mtime_ns = NULL, stat_ctime_ns = NULL WHERE id = %s", (mf,))
+    assert tools.sonic([uuid.UUID(track)])["failed"] == 1
+    assert _refused(cur, mf) is None
+
+
+def test_a_missing_tool_is_no_files_fault(monkeypatch):
+    monkeypatch.setattr(provenance, "_named", lambda: (None, "fpcalc (Chromaprint) is not on PATH"))
+    assert provenance.reads_the_probe() is False and provenance.prints_nothing("/music/a.flac") is False
+    monkeypatch.setattr(provenance, "_named", lambda: ("/nowhere/fpcalc", ""))
+    assert provenance.reads_the_probe() is False
+    assert not provenance.ended_by_itself(FileNotFoundError(2, "ffmpeg"))

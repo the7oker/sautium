@@ -122,7 +122,7 @@ def test_a_disk_pulled_is_not_connected_and_the_other_plays(cur, disks, monkeypa
     lib = settings_router._library_state()
     state = {f["name"]: (f["connected"], f["albums"], f["tracks"]) for f in lib["folders"]}
     assert state == {"STICK A · Music": (True, 1, 2), "STICK B · Music": (False, 2, 2)}
-    assert lib["away"] == {"albums": 0, "copies": 0, "waiting": 0}
+    assert lib["away"] == {"albums": 0, "copies": 0, "files": 0}
     scanner.look_all()
     assert len(changes) == 1                                       # looked again, nothing changed
     disks.plug("B")
@@ -342,7 +342,8 @@ def _plan_away(main_module, route, *args):
 
 def _away_by_place(lib):
     return ({f["name"]: f["away_copies"] for f in lib["folders"]},
-            (lib["elsewhere"] or {}).get("away_copies"), lib["away"])
+            (lib["elsewhere"] or {}).get("away_copies"),
+            {**lib["away"], "waiting": sum(f["away_copies"] for f in lib["folders"] if not f["connected"])})
 
 
 def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disks, main_module, template):
@@ -351,7 +352,7 @@ def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disk
     _away_in_both(disks, main_module, template)
     lib = settings_router._library_state()
     assert _away_by_place(lib) == ({"STICK A · Music": 1, "STICK B · Music": 1}, None,
-                                   {"albums": 1, "copies": 2, "waiting": 0})
+                                   {"albums": 1, "copies": 2, "files": 0, "waiting": 0})
 
     asked = _plan_away(main_module, settings_router.remove_folder_away, disks.folders["A"]["id"])
     assert (asked["kind"], asked["name"], asked["disk"], asked["elsewhere"]) == ("away", "STICK A · Music", True, False)
@@ -363,7 +364,7 @@ def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disk
     assert [away for _p, away in _variants(cur, "Night Walks")] == [True]   # B's, still away
     lib = settings_router._library_state()
     assert _away_by_place(lib) == ({"STICK A · Music": 0, "STICK B · Music": 1}, None,
-                                   {"albums": 1, "copies": 1, "waiting": 0})
+                                   {"albums": 1, "copies": 1, "files": 0, "waiting": 0})
 
 
 def test_a_folder_out_refuses_its_removal_and_the_away_rows_takes_what_can_go_now(cur, disks, main_module, template):
@@ -424,7 +425,7 @@ def test_the_albums_away_elsewhere_go_with_no_folder_to_wait_for(cur, disks, mai
     assert cur.fetchone()[0] == 0
     assert [away for _p, away in _variants(cur, "First Light")] == [True, False]   # A's waits; B's elsewhere stays
     lib = settings_router._library_state()
-    assert _away_by_place(lib)[1:] == (0, {"albums": 0, "copies": 1, "waiting": 1})
+    assert _away_by_place(lib)[1:] == (0, {"albums": 0, "copies": 1, "files": 0, "waiting": 1})
 
 
 def test_a_folders_rescan_walks_it_alone_and_asks_only_its_removals(cur, disks, main_module):

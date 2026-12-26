@@ -62,6 +62,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from desktop.machine_tier import usable_cores
 from desktop.p2p import material
+from not_analysed import readable_sql
 from record_sig import FEATURES_ANALYSIS_VERSION
 
 logger = logging.getLogger(__name__)
@@ -162,13 +163,14 @@ def file_material_sql(source: str = "asrc", file: str = "mf") -> str:
 
 def analysable_file_sql(file: str = "mf", copy: str = "av", min_seconds: str = ":min_seconds") -> str:
     """Whether the passes can analyse the file `file` of the copy `copy`: its
-    track's analysis source, its copy here (not away), its decode not refused
-    (audio_analysis marks a file whose audio does not decode), and at least one
+    track's analysis source, it and its copy here (not away), not marked as one
+    this reader cannot read (not_analysed.readable_sql), and at least one
     grid window long (MIN_MATERIAL_SECONDS, bound as `min_seconds`) or of
     unknown length. The queues read it, and so do the Library's coverage rows
     (their denominator) and the guidance trail: what no pass can analyse is
     neither pending nor counted."""
-    return f"""({file}.is_analysis_source AND {copy}.absent_since IS NULL AND NOT {file}.decode_refused
+    return f"""({file}.is_analysis_source AND {copy}.absent_since IS NULL AND {file}.absent_since IS NULL
+             AND {readable_sql(file)}
              AND ({file}.duration_seconds IS NULL OR {file}.duration_seconds >= {min_seconds}))"""
 
 
@@ -613,6 +615,41 @@ def chromaprint_stream(path: str) -> Optional[str]:
     return _piped_print(verdict.path, path, None, None)
 
 
+def reads_the_probe() -> bool:
+    """Whether the tools that read a file here — ffprobe, ffmpeg, fpcalc — make
+    the release's print of the shipped signal now, asked anew each time: a file
+    that fails while they do has the fault itself (audio_analysis.
+    file_at_fault)."""
+    path, _absent = _named()
+    if path is None:
+        return False
+    try:
+        fingerprint = _run_piped(path, str(PROBE))
+        return bool(fingerprint) and material.matches_probe(
+            fingerprint, PROBE_REFERENCE.read_text(encoding="ascii").strip())
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return False
+
+
+def ended_by_itself(e: Exception) -> bool:
+    """Whether a tool that failed ran to an end of its own: not one that was
+    killed or never started, and not one short of memory."""
+    return (isinstance(e, subprocess.CalledProcessError) and e.returncode > 0
+            and "Cannot allocate memory" not in (e.stderr or ""))
+
+
+def prints_nothing(local_path: str, cue_start=None, cue_end=None) -> bool:
+    """Whether material that gave no fingerprint (chromaprint_file) gives none
+    asked again, by the tools' own word: they ran to their end over it."""
+    path, _absent = _named()
+    try:
+        return path is not None and not _run_piped(path, local_path, cue_start, cue_end)
+    except ValueError:
+        return True         # it has no audio fpcalc can read
+    except (subprocess.SubprocessError, OSError) as e:
+        return ended_by_itself(e)
+
+
 def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
     """fpcalc's print of `path` (or of its slice) as the node's ffmpeg decodes
     it, piped: no file written whatever the rate — a DSD128 file's window is
@@ -723,8 +760,7 @@ def get_or_create_local(db: Session, track_id, media_file_id: int,
     where the caller took it already (chromaprint_file, on a thread that holds
     no session). None when the file yields no fingerprint: the caller saves
     nothing (an analysis with no address could neither sign nor travel) and
-    the pending predicate retries next run, as for any file that fails to
-    decode."""
+    asks whether the fault is the file's (audio_analysis.without_address)."""
     sid = db.execute(sa_text(
         "SELECT id FROM analysis_sources "
         "WHERE track_id = :tid AND media_file_id = :mfid "
@@ -746,7 +782,7 @@ def get_or_create_local(db: Session, track_id, media_file_id: int,
 # A first-hand file row (a stream row is the stream→owned upgrade policy's, an
 # imported one the reanalyze_imported policy's, and neither is this node's
 # file) whose file left the library (media_file_id SET NULL on the file row's
-# delete) or belongs to a copy that is away (album_variants.absent_since): the
+# delete), or is away, alone or with its copy (absent_since): the
 # material has no readable file here, and a present file of the same material
 # takes it over — the copy found again elsewhere keeps its analysis while the
 # old one, away too, waits for the owner's answer.
@@ -754,7 +790,8 @@ _UNLINKED = """s.provider_id IS NULL AND NOT s.imported
     AND (s.media_file_id IS NULL
          OR EXISTS (SELECT 1 FROM media_files x
                     JOIN album_variants xv ON xv.id = x.album_variant_id
-                    WHERE x.id = s.media_file_id AND xv.absent_since IS NOT NULL))"""
+                    WHERE x.id = s.media_file_id
+                      AND COALESCE(x.absent_since, xv.absent_since) IS NOT NULL))"""
 
 # Such a row and the present analysis-source file now holding its track: a
 # file that came back, at its old path or a new one. Read from the state alone,
@@ -770,7 +807,7 @@ _RETURNED_SQL = f"""
                  ORDER BY s.id) AS rows
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
-    WHERE mf.is_analysis_source AND av.absent_since IS NULL
+    WHERE mf.is_analysis_source AND av.absent_since IS NULL AND mf.absent_since IS NULL
       AND (mf.duration_seconds IS NULL OR mf.duration_seconds >= :min_seconds)
       {{scope}}
       AND NOT EXISTS (SELECT 1 FROM analysis_sources s WHERE s.media_file_id = mf.id)

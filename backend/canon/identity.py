@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from credits import lock_credits
 from desktop.p2p import material
 from desktop.p2p.mb_slice_queries import clean_artist_name
+from not_analysed import readable_sql
 from uuid_utils import artist_uuid, track_uuid, album_uuid
 from play_stats import refresh_play_stats
 from provenance import ANALYSIS_KINDS, MATERIAL_RANK_SQL
@@ -65,8 +66,11 @@ _CARRIES_ANALYSIS = """EXISTS (SELECT 1 FROM analysis_sources s
                                WHERE s.media_file_id = mf.id)"""
 
 # The analysis-source ranking of a track's files, over media_files `mf`
-# joined to its album_variants `av`. A file of a copy that is away
-# (album_variants.absent_since) ranks last unless it carries the track's
+# joined to its album_variants `av`. A file that is gone while its copy is here
+# (media_files.absent_since), or that no analysis can read (not_analysed), ranks
+# last whatever it carries: the analysis follows to the file that is there by
+# its fingerprint (provenance.relink_returned_files). A file of a copy that is
+# away (album_variants.absent_since) ranks last unless it carries the track's
 # analysis: a track with none is analysed from a copy that is here, and one
 # analysed already keeps its source while a card is out (nothing reads it,
 # nothing is pending, nothing is re-analysed when it goes or comes back).
@@ -74,7 +78,8 @@ _CARRIES_ANALYSIS = """EXISTS (SELECT 1 FROM analysis_sources s
 # upgrade the passes re-analyse from — then, between equal rips, the file that
 # carries the analysis, then the oldest row. The one rule: elect_analysis_source
 # and the CLI's bulk recalculation both order by it.
-ANALYSIS_SOURCE_ORDER = f"""(av.absent_since IS NULL OR {_CARRIES_ANALYSIS}) DESC,
+ANALYSIS_SOURCE_ORDER = f"""(mf.absent_since IS NULL AND {readable_sql()}) DESC,
+                           (av.absent_since IS NULL OR {_CARRIES_ANALYSIS}) DESC,
                            (mf.bit_depth = 16 AND mf.is_lossless) DESC,
                            mf.is_lossless DESC,
                            {_CARRIES_ANALYSIS} DESC,
@@ -84,7 +89,8 @@ ANALYSIS_SOURCE_ORDER = f"""(av.absent_since IS NULL OR {_CARRIES_ANALYSIS}) DES
 def elect_analysis_source(db: Session, track_id) -> None:
     """Designate the best-quality media_file of a track as its analysis source.
 
-    Priority: ANALYSIS_SOURCE_ORDER — a copy that is away last unless it
+    Priority: ANALYSIS_SOURCE_ORDER — a file that is gone or cannot be read
+    last, then one of a copy that is away unless it
     carries the track's analysis, then CD (16-bit lossless) > other lossless
     > lossy, then the file carrying the analysis. Two statements —
     losers cleared before the winner is set — because a single UPDATE that flips

@@ -1528,26 +1528,29 @@ def _folders_state() -> Dict[str, Any]:
     answers by this process's recorded look — the one definition: a folder
     not there reads not answering there too), refused (the system's word
     where the folder is there and it does not let the node read it),
-    albums, tracks, away_copies, forgettable (not the folder a setup node's
-    .env names), pullable (on a disk mounted read-only)} — the counts in one
-    statement over the files by prefix — and `elsewhere`, the local copies
-    under no folder ({albums, tracks, away_copies}, or None). Each place's
-    away_copies is what its row offers to remove (scanner.plan_away_removal
-    reads the same prefixes); together they are the Away row's copies."""
+    albums, tracks, away_copies, away_files (away while their copy is here),
+    forgettable (not the folder a setup node's .env names), pullable (on a
+    disk mounted read-only)} — the counts in one statement over the files by
+    prefix — and `elsewhere`, the local copies under no folder ({albums,
+    tracks, away_copies, away_files}, or None). Each place's away_copies and
+    away_files are what its row offers to remove (scanner.plan_away_removal
+    reads the same prefixes); together they are the Away row's."""
     import library_root
     from scanner import folder_refused, gone_prefixes
     folders = library_root.given()
     prefixes = [f["path"].rstrip("/") + "/" for f in folders]
     counts = {r["p"]: r for r in db_query("""
         SELECT f.p, count(DISTINCT av.album_id) AS albums, count(DISTINCT mf.track_id) AS tracks,
-               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS away_copies
+               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS away_copies,
+               count(*) FILTER (WHERE mf.absent_since IS NOT NULL AND av.absent_since IS NULL) AS away_files
           FROM unnest(%(p)s::text[]) AS f(p)
           LEFT JOIN media_files mf ON starts_with(mf.file_path, f.p)
           LEFT JOIN album_variants av ON av.id = mf.album_variant_id
          GROUP BY f.p""", {"p": prefixes})}
     elsewhere = db_query_one("""
         SELECT count(DISTINCT av.album_id) AS albums, count(DISTINCT mf.track_id) AS tracks,
-               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS away_copies
+               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS away_copies,
+               count(*) FILTER (WHERE mf.absent_since IS NOT NULL AND av.absent_since IS NULL) AS away_files
           FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
          WHERE NOT mf.file_path ^@ ANY(%(p)s::text[])""", {"p": prefixes})
     gone = set(gone_prefixes())
@@ -1555,19 +1558,20 @@ def _folders_state() -> Dict[str, Any]:
     disks = [r for r in library_root.roots() if library_root._disks_folder(r)]
     listed = []
     for f, prefix in zip(folders, prefixes):
-        c = counts.get(prefix) or {"albums": 0, "tracks": 0, "away_copies": 0}
+        c = counts.get(prefix) or {"albums": 0, "tracks": 0, "away_copies": 0, "away_files": 0}
         connected = prefix not in gone
         listed.append({"id": f["id"], "path": f["path"], "name": library_root.folder_name(f),
                        "label": f["label"], "disk": any(prefix.startswith(d.rstrip("/") + "/") for d in disks),
                        "connected": connected,
                        "refused": "" if connected else folder_refused(f["path"]),
                        "albums": int(c["albums"]), "tracks": int(c["tracks"]),
-                       "away_copies": int(c["away_copies"]),
+                       "away_copies": int(c["away_copies"]), "away_files": int(c["away_files"]),
                        "forgettable": f["id"] is not None and f["path"] != env,
                        "pullable": connected and library_root.pullable(f["path"])})
     return {"folders": listed,
             "elsewhere": ({"albums": int(elsewhere["albums"]), "tracks": int(elsewhere["tracks"]),
-                           "away_copies": int(elsewhere["away_copies"])}
+                           "away_copies": int(elsewhere["away_copies"]),
+                           "away_files": int(elsewhere["away_files"])}
                           if elsewhere["albums"] else None)}
 
 
@@ -1623,9 +1627,10 @@ def _library_state() -> Dict[str, Any]:
     # wakes them, and the folder list is drawn again with it.
     check_folder()
     folders = _folders_state()
-    # Copies a Rescan found none of the files of: kept, and removed only from
-    # the row these numbers make (the partial index holds only them). Of
-    # their albums, those that are away — no copy holding a file is not
+    # Copies a scan found none of the files of, and files of other copies it
+    # did not find: kept, and removed only from the row these numbers make (the
+    # partial indexes hold only them). Of the copies' albums, those that are
+    # away — no copy holding a file is not
     # (sql_queries.album_away's rule): what a removal would take with them.
     away = db_query_one("""
         SELECT count(*) AS copies,
@@ -1634,7 +1639,9 @@ def _library_state() -> Dict[str, Any]:
                     WHERE o.album_id = av.album_id AND o.absent_since IS NULL
                       AND (EXISTS (SELECT 1 FROM media_files m WHERE m.album_variant_id = o.id)
                            OR EXISTS (SELECT 1 FROM hqp_library_files h
-                                       WHERE h.album_variant_id = o.id)))) AS albums
+                                       WHERE h.album_variant_id = o.id)))) AS albums,
+               (SELECT count(*) FROM media_files m JOIN album_variants v ON v.id = m.album_variant_id
+                 WHERE m.absent_since IS NOT NULL AND v.absent_since IS NULL) AS files
         FROM album_variants av WHERE av.absent_since IS NOT NULL""")
 
     import library_root
@@ -1699,11 +1706,12 @@ def _library_state() -> Dict[str, Any]:
         "last_scan_at":       _read("library.last_scan_at"),
         "scan":               scan,
         "enrich":             enrich,
-        # `waiting`: of the copies away, those on a folder that is not
-        # connected now — their removal waits for it
+        # `files`: away while their copy is here
         "away":               {"albums": int(away["albums"]), "copies": int(away["copies"]),
-                               "waiting": sum(f["away_copies"] for f in folders["folders"]
-                                              if not f["connected"])},
+                               "files": int(away["files"])},
+        # The files that have no analysis and get none, by reason
+        # (not_analysed.REASONS): the row over their page
+        "not_analysed":       stats.get("not_analysed", {}),
         # whether each folder's watcher is armed (library_watch.state):
         # watching, no_events with why, unreachable, not_set — no line in the
         # Library block shows it (the owner, 2026-11-17); support and the
@@ -5021,6 +5029,15 @@ def get_library_left_out() -> Dict[str, Any]:
     and the scan's status, which a support bundle carries, hold counts."""
     import left_out
     return {"reasons": left_out.listed()}
+
+
+@router.get("/library/not-analysed")
+def get_library_not_analysed() -> Dict[str, Any]:
+    """The files of the library that get no analysis, by reason and folder
+    (not_analysed.listed). The one route that names them, as the route above
+    is for the files not added."""
+    import not_analysed
+    return {"reasons": not_analysed.listed()}
 
 
 @router.get("/library/places")

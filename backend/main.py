@@ -2132,6 +2132,7 @@ def library_figures() -> Dict[str, Any]:
         "present_tracks": 0,
         "library_artists": 0, "artists_with_lastfm": 0,
         "library_albums": 0,
+        "not_analysed": {},
     }
     with get_db_context() as db:
         result = db.execute(text("SELECT * FROM library_stats")).fetchone()
@@ -2159,10 +2160,11 @@ def library_figures() -> Dict[str, Any]:
         -- the guidance trail lit for it. Numerators come from the SAME set
         -- (this overrides the view's tracks_with_embeddings): twenty
         -- sub-floor files analysed before the floor existed would
-        -- otherwise push the ratio past 100 %. A copy that is away is not
-        -- read either, nor a file whose decode was refused (the queues
-        -- skip both: provenance.analysable_file_sql, their own fragment),
-        -- so its track leaves both sides until it is back or decodes.
+        -- otherwise push the ratio past 100 %. A file that is away, alone or
+        -- with its copy, is not read either, nor one that cannot be (the
+        -- queues skip both: provenance.analysable_file_sql, their own
+        -- fragment), so its track leaves both sides until it is back or can
+        -- be read; the row "Files not analysed" counts it (not_analysed).
         WITH analysable AS (
             SELECT mf.id, mf.track_id, mf.duration_seconds, mf.is_lossless
               FROM media_files mf
@@ -2220,7 +2222,10 @@ def library_figures() -> Dict[str, Any]:
         -- tracks_with_lyrics).
         present AS (
             SELECT t.id FROM tracks t
-             WHERE EXISTS (SELECT 1 FROM owned_files f
+             WHERE EXISTS (SELECT 1 FROM media_files f
+                            JOIN album_variants av ON av.id = f.album_variant_id
+                            WHERE f.track_id = t.id AND av.absent_since IS NULL AND f.absent_since IS NULL)
+                OR EXISTS (SELECT 1 FROM hqp_library_files f
                             JOIN album_variants av ON av.id = f.album_variant_id
                             WHERE f.track_id = t.id AND av.absent_since IS NULL)
         ),
@@ -2254,7 +2259,8 @@ def library_figures() -> Dict[str, Any]:
                           "reanalyze": provenance.reanalyze_imported()}).fetchone()
         if enr:
             row.update(dict(enr._mapping))
-        return {**defaults, **row}
+    import not_analysed
+    return {**defaults, **row, "not_analysed": not_analysed.counts()}
 
 
 # -- Scan background task -------------------------------------------------------
@@ -2278,22 +2284,25 @@ def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
                     folder: Optional[Dict[str, Any]] = None, elsewhere: bool = False) -> Dict[str, Any]:
     """A question about removals: `kind` "rescan" (a Rescan's missing files and
     copies found again elsewhere), "away" (the owner's removal of the copies
-    that are away) or "folder" (the owner's "Forget this disk and its
-    albums"). Its place: `folder`, the row of the folder it is about (a
-    folder's Forget, removal of what is away, or Rescan), or `elsewhere`, the
-    copies under no folder; neither, the library's — the question names it.
-    Each plan names the folders its files lie in: a yes waits while none of
-    them answers (a folder's removal waits for nothing — its disk out is
-    the point)."""
+    and files that are away; `files_away`, those whose copy is here) or
+    "folder" (the owner's "Forget this disk and its albums"). Its place:
+    `folder`, the row of the folder it is about (a folder's Forget, removal of
+    what is away, or Rescan), or `elsewhere`, the copies under no folder;
+    neither, the library's — the question names it. Each plan names the
+    folders its files lie in: a yes waits while none of them answers (a
+    folder's removal waits for nothing — its disk out is the point)."""
     import library_root
     from scanner import prune_counts
     known = library_root.paths()
     rows = [r for part in id_batches(file_ids)
             for r in db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (part,))]
     folders = sorted({f for f in (library_root.folder_of(r["file_path"], known) for r in rows) if f})
+    counts = prune_counts(stats)
+    if kind == "away":
+        counts["files_away"] = stats["files_away"]
     return {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
             "uncut_ids": stats.pop("uncut_ids", []),
-            "counts": prune_counts(stats), "folders": folders, "folder": folder, "elsewhere": elsewhere,
+            "counts": counts, "folders": folders, "folder": folder, "elsewhere": elsewhere,
             "name": library_root.folder_name(folder) if folder else None}
 
 
@@ -2659,18 +2668,23 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                     result["prune_error"] = str(e)
             elif not state["cancel_requested"] and scanner.last_disk_paths is not None:
                 # A copy none of whose files this walk found is away, as at a
-                # Rescan — nothing removed, nothing asked (CLAUDE.md, the
-                # away row); the walk judges only the folders it walked.
-                result["away"] = set_aside_missing(
+                # Rescan, and so is a file of a copy that has others — nothing
+                # removed, nothing asked (CLAUDE.md, the away row); the walk
+                # judges only the folders it walked.
+                result["away"], result["files_away"] = set_aside_missing(
                     scanner.last_scopes, scanner.last_disk_paths,
-                    scanner.last_unread, scanner.last_gone)
+                    scanner.last_unread, scanner.last_gone,
+                    lambda msg: state.update(progress=msg), cancel_check)
 
             kept = (result.get("prune") or {}).get("kept_unread")
             away = (result.get("prune") or {}).get("away") or result.get("away")
+            files_away = result.get("files_away")       # a Rescan asks about its own
             state["progress"] = ("Scan complete" + left_note + unread_note + out_note
                                  + (f"; the prune keeps {kept} file(s) there" if kept else "")
                                  + (f" — {away} album cop(ies) set aside as away, their files "
                                     "not found" if away else "")
+                                 + (f" — {files_away} file{' was' if files_away == 1 else 's were'} not found: "
+                                    "see Away" if files_away else "")
                                  + (f" — {_plan_said(plan)} wait for your answer"
                                     if plan else ""))
             # Persist the completion timestamp so the Library screen's
@@ -2861,7 +2875,7 @@ async def scan_start(
 
 
 def _away_scope(folder: Optional[Dict[str, Any]], elsewhere: bool) -> Tuple[Optional[List[str]], bool]:
-    """What a removal of the copies away covers, as scanner's (folders,
+    """What a removal of what is away covers, as scanner's (folders,
     elsewhere): a folder's own, those under no folder, or — neither named —
     every one (the Away row)."""
     if folder is not None:
@@ -2870,8 +2884,8 @@ def _away_scope(folder: Optional[Dict[str, Any]], elsewhere: bool) -> Tuple[Opti
 
 
 def _away_worker(folder: Optional[Dict[str, Any]], elsewhere: bool) -> None:
-    """The owner asked to remove the copies that are away — a folder's,
-    those under no folder, or all: plan it, and ask."""
+    """The owner asked to remove the copies and files that are away — a
+    folder's, those under no folder, or all: plan it, and ask."""
     from routers.settings import notify_library_subscribers
     state = _scan_state
     plan = None
@@ -2883,11 +2897,11 @@ def _away_worker(folder: Optional[Dict[str, Any]], elsewhere: bool) -> None:
         if file_ids:
             plan = _new_prune_plan(file_ids, stats, "away", folder, elsewhere)
             state["result"]["prune_plan"] = _prune_plan_counts(plan)
-            state["progress"] = "The albums away wait for your answer"
+            state["progress"] = "What is away waits for your answer"
         else:
             state["progress"] = "Nothing is away"
     except Exception as e:
-        logger.error(f"Planning the removal of the copies away failed: {e}", exc_info=True)
+        logger.error(f"Planning the removal of what is away failed: {e}", exc_info=True)
         state["progress"] = f"Removal failed: {str(e)[:200]}"
         state["result"] = {"prune_error": str(e)}
     finally:
@@ -2911,8 +2925,8 @@ async def _library_folder(folder_id: int) -> Dict[str, Any]:
 
 @app.post("/scan/away")
 async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) -> Dict[str, Any]:
-    """Remove the copies that are away — every one (the Library's "Away"
-    row), a folder's (`folder_id`: its row) or those under no folder
+    """Remove the copies and files that are away — every one (the Library's
+    "Away" row), a folder's (`folder_id`: its row) or those under no folder
     (`elsewhere`): the plan, then the same question and answer as a
     Rescan's (/scan/prune)."""
     global _scan_thread
@@ -2924,8 +2938,8 @@ async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) ->
     elsewhere = elsewhere and folder is None
     from scanner import away_places, removal_words
     held = await asyncio.to_thread(away_places, *_away_scope(folder, elsewhere))
-    # refused only while every place holding copies away is a folder that is
-    # out (F23); copies under no folder wait for none
+    # refused only while every place holding something away is a folder that
+    # is out (F23); what lies under no folder waits for none
     if None not in held:
         await _refuse_if_unreachable(held, removal_words)
     with _scan_lock:

@@ -93,7 +93,8 @@ _COPIES_SQL = f"""
            mf.cue_start_seconds, mf.cue_end_seconds,
            hf.hqp_path, hf.file_format::text AS hqp_format
     FROM (
-        SELECT mf.id, mf.track_id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
+        SELECT mf.id, mf.track_id, av.location, av.hqp_endpoint_id,
+               COALESCE(mf.absent_since, av.absent_since) AS absent_since, {HERE} AS here,
                mf.is_lossless, mf.sample_rate, mf.bit_depth
         FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
         WHERE mf.track_id = ANY(ARRAY(SELECT id FROM t))

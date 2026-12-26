@@ -589,14 +589,15 @@ def standing(media_file_id: int, gone: Sequence[str], looked: bool = False) -> O
 # looked for as it is shown
 LOOK_FILES_MAX = 200
 
-# The copy the asked file is of, but for one a Rescan set aside: its files
-# cannot be read now. The asked file also where a look that ended meanwhile
+# The copy the asked file is of, but for one that is away and the files a
+# scan did not find: they cannot be read now. The asked file also where a look that ended meanwhile
 # found its cover
 _TO_LOOK_FOR = text("""
     SELECT mf.id, mf.file_path, mf.stat_mtime_ns, mf.stat_ctime_ns, mf.file_size_bytes, mf.cover_id
       FROM media_files asked
       JOIN album_variants av ON av.id = asked.album_variant_id AND av.absent_since IS NULL
       JOIN media_files mf ON mf.album_variant_id = av.id AND (mf.cover_id IS NULL OR mf.id = asked.id)
+                         AND mf.absent_since IS NULL
      WHERE asked.id = :id
      ORDER BY mf.file_path <> asked.file_path, mf.file_path, mf.id LIMIT :n""")
 

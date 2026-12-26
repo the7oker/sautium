@@ -767,8 +767,8 @@ def _item_from_media_row(r: dict) -> QueueItem:
 # queue: which slots name a media_files row that is gone — as their origin or
 # as their way in — and, for a gone origin, the best live copy of the track
 # (one on the album the slot was queued from first) and whether the track
-# itself is still in the catalogue. A file of a copy that is away
-# (album_variants.absent_since) counts as gone while a present copy of the
+# itself is still in the catalogue. A file that is away, alone or with its
+# copy (absent_since), counts as gone while a present copy of the
 # track is here: the slot moves to it — a copy that opens now first
 # (sql_queries.HERE); with none, it keeps its file as its origin, and its
 # way in is read as any slot's whose file does not open here now
@@ -784,10 +784,11 @@ def _item_from_media_row(r: dict) -> QueueItem:
 # the rewrite wakes this pass itself, at its commit.
 _AWAY_FILE = """EXISTS (SELECT 1 FROM media_files af
                      JOIN album_variants av ON av.id = af.album_variant_id
-                     WHERE af.id = {m} AND av.absent_since IS NOT NULL)
+                     WHERE af.id = {m} AND COALESCE(af.absent_since, av.absent_since) IS NOT NULL)
             AND EXISTS (SELECT 1 FROM media_files pf
                         JOIN album_variants pv ON pv.id = pf.album_variant_id
-                        WHERE pf.track_id = s.track AND pv.absent_since IS NULL)"""
+                        WHERE pf.track_id = s.track AND pv.absent_since IS NULL
+                          AND pf.absent_since IS NULL)"""
 
 _REBIND_SQL = f"""
     WITH q AS (

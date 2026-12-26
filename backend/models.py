@@ -618,8 +618,11 @@ class MediaFile(Base):
     # The stat at the last read (file_stat.FileStat); NULL = read before it was kept
     stat_mtime_ns = Column(BigInteger)
     stat_ctime_ns = Column(BigInteger)
-    # The analysis passes refused the decode; cleared by the next read
-    decode_refused = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Why no analysis is made of it, and the reader that said so (not_analysed.py)
+    unread = Column(ENUM("changed", "short", "no_decode", "no_address", name="unread_reason", create_type=False))
+    unread_rev = Column(SmallInteger)
+    # Not found where its folder was walked, its copy's other files are (scanner)
+    absent_since = Column(DateTime(timezone=True))
     # A CUE slice: the sheet's (size, mtime ns, ctime ns) at its last read
     cue_stat = Column(ARRAY(BigInteger))
     # When the file came into the library (its birth on this disk, else its first read)

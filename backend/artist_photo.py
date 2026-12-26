@@ -400,7 +400,7 @@ WITH his AS (
 )
 SELECT * FROM (SELECT his.id, his.rg::text AS rg, his.cover_url,
        (SELECT mf.id FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
-         WHERE av.album_id = his.id AND av.absent_since IS NULL
+         WHERE av.album_id = his.id AND av.absent_since IS NULL AND mf.absent_since IS NULL
            AND mf.cover_id IS DISTINCT FROM CAST(:none AS uuid)
          ORDER BY mf.cover_id IS NULL, mf.id LIMIT 1) AS media_file_id
   FROM his) his LEFT JOIN known USING (id) LEFT JOIN played USING (id)
