@@ -981,9 +981,11 @@ comes after the control port answers again — so neither can end the wait.
       the queue was re-bound, or a stream came back in another shape, as
       HQPlayer stood stopped with one — a tap that waits for its stream or
       that HQPlayer builds stopped on no entry, its own advance between two
-      tracks, read or not — or the queue changed, but by an append, while
-      HQPlayer took it for a play press; and so is a queue that moved on over
-      a list that stands exactly as the node left it (the attach, below);
+      tracks, read or not (on HQPlayer 5, which names no take, told by the
+      last seconds of an entry with one after it) — or the queue changed, but
+      by an append, while HQPlayer took it for a play press; and so is a queue
+      that moved on over a list that stands exactly as the node left it (the
+      attach, below);
     - *a refusal* of every file of a mirror, or of a person's replace after
       its Stop: no slot becomes a gap (every slot a gap would read as an empty
       queue held), and the next Play hands the queue over again.
@@ -1012,15 +1014,20 @@ comes after the control port answers again — so neither can end the wait.
     else, on a stopped HQPlayer, a start on its way; else the reconverge, which
     leaves it to any of them and is asked for at their end. A start is on its
     way (`_start_on_its_way`, since 2026-12-26) until its attempt has closed,
-    so that its verdict is the one said. The poller asks this of its own
-    reading: a mirror that waits costs HQPlayer no question more. A start that
-    waits for the very bytes that landed hands the queue over itself. It stays
-    due until the queue is handed over or a press takes it on: through another
-    silence, a build waited out in vain, a new queue refused whole, a read that
-    names no entry. An answer HQPlayer does not give is asked for again at the
-    poller's next read, never sooner (since 2026-11-29). HQPlayer refusing the
-    hand-over ends it — the next Play —, so does a fault of the node's own (a
-    URI it cannot make), and a detach.
+    so that its verdict is the one said, and past that where its window ran out
+    with no word of it: HQPlayer may still be making it (a start is watched for
+    ten seconds on HQPlayer 5, which names no take, and a minute on 6; the
+    hand-over's Stop ended one built for longer), and a stopped HQPlayer needs
+    no queue before a Play, which brings it. Then it waits till HQPlayer plays
+    or pauses, or a press. The poller asks this of its own reading: a mirror
+    that waits costs HQPlayer no question more. A start that waits for the very
+    bytes that landed hands the queue over itself. It stays due until the queue
+    is handed over or a press takes it on: through another silence, a build
+    waited out in vain, a new queue refused whole, a read that names no entry.
+    An answer HQPlayer does not give is asked for again at the poller's next
+    read, never sooner (since 2026-11-29). HQPlayer refusing the hand-over ends
+    it — the next Play —, so does a fault of the node's own (a URI it cannot
+    make), and a detach.
 
     What a person's Play had still to repair is a Play's still when it comes
     again, on the playlist that Play found or what the repair left of it
@@ -1053,8 +1060,8 @@ comes after the control port answers again — so neither can end the wait.
     rebuild around it too — and is read then (a status that says a start
     under way, HQPlayer between two entries, is no leaving yet). Stopped,
     HQPlayer takes the queue afresh — unless a start is on its way: the mirror
-    is lost till that one is over. On an HQPlayer another controller holds
-    nothing is sent.
+    is lost till that one is over (as the hand-over tells it, above). On an
+    HQPlayer another controller holds nothing is sent.
     A start that waits goes at once where its slot opens a file again —
     the folder back, or found by the end of a scan
     (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a
