@@ -384,6 +384,8 @@ def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypat
     job.start()
     assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium" and len(fetched) == 2
 
+    read, load = [], mb.stream_load
+    monkeypatch.setattr(mb, "stream_load", lambda *a, **k: read.append(a) or load(*a, **k))
     _mirror(monkeypatch, NEWER, {})                                 # the next version has it too
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
     for hours in (4, 24, 240):
@@ -394,7 +396,7 @@ def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypat
     assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium"
     row = job.section()
     assert row["needs_newer"] and row["loaded"] and node.one("SELECT count(*) FROM mb_area WHERE name LIKE %s", f"%{OLD}")
-    assert len(fetched) == 2 and len(list(node.data.glob("*.tar.bz2"))) == 2
+    assert not read and len(fetched) == 2 and len(list(node.data.glob("*.tar.bz2"))) == 2
 
     monkeypatch.setattr(mb.dump_common, "SAUTIUM", "0.3.23", raising=False)
     node.cur.execute("ALTER TABLE mb_area " + ("ADD COLUMN new text" if columns > 0 else "DROP COLUMN comment"))
