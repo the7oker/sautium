@@ -1773,6 +1773,9 @@ def _give_up_names(db: Session, moves: Dict[int, List[Tuple[int, str, str, Optio
             stands = listed or not copies or not leaving.issuperset(copies) or any(
                 album in named[v] or picked and len(named[v]) > 1 for v in copies)
             (standing if stands else going).add(album)
+    # The canon renames beside a walk: a copy it had since `left` was read goes
+    # as it stands when its turn comes
+    named = {v: names for v, names in named.items() if v in album_of}
     # a row goes with its last copy, and that with its larger part
     row_to = {album_of[v]: names.most_common(1)[0][0] for v, names in named.items()}
     # the names files take that no row goes to with them, and so on from those

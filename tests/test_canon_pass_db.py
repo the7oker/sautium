@@ -599,6 +599,20 @@ def test_an_album_not_all_here_is_asked_again_when_that_changed(node, arriving, 
         assert arriving.take() == []
 
 
+def test_a_file_gone_from_an_album_the_pass_made_of_two_has_it_asked_again(node, arriving):
+    """Four songs and three were two albums as that pass began, and are one
+    of seven behind it: six are fewer."""
+    with node.cursor() as cur:
+        cur.execute("SELECT f.track_number, t.title, f.duration_seconds::float FROM media_files f JOIN tracks t ON t.id = f.track_id "
+                    "WHERE f.file_path LIKE '%/Nova/First/%' ORDER BY 1 LIMIT 3")
+        bring([World._file("Nova/First again", n, 6, title, "Nova", "Nova", "First (CD1)", seconds) for n, title, seconds in cur.fetchall()])
+        assert len(albums(cur)) == 3
+        arriving.take()
+        assert len(albums(cur)) == 2
+        _a_file_went(cur, arriving)
+        assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
 def test_a_song_of_it_by_another_has_everyone_on_it_asked_again(node, arriving):
     """The album is what is asked as it stands: his own files are no newer."""
     arriving.take()

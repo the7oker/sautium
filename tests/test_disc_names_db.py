@@ -691,6 +691,33 @@ def test_albums_that_trade_titles_where_one_stays_keep_their_names(cur, shelf, l
     assert cur.fetchall() == [(str(album_uuid(was[0], BAND)),)] * (how == "picked")
 
 
+@pytest.mark.parametrize("renamed", ["Night Bus", "Harbour"])
+def test_a_trade_while_the_canon_renames_an_album_beside_the_walk(cur, shelf, library, template, monkeypatch, renamed):
+    """Between the walk's two looks at the albums, one of the trade or one
+    beside it: the walk ended there, none of its albums moved."""
+    from canon.identity import rename_albums
+    rips = _rips(template, library, "a folder each", ("Night Bus", "Day Train", "Harbour"))
+    _walk()
+    real, give_up, looked = scanner._albums_of, scanner._give_up_names, []
+
+    def look(db, copies):
+        out = real(db, copies)
+        if not looked:
+            looked.append(out)
+            with scanner.get_db_context() as other:
+                rename_albums(other, {str(album_uuid(renamed, BAND)): (str(album_uuid("Ferry", BAND)), "Ferry")})
+        return out
+
+    def given(*args):
+        with monkeypatch.context() as m:
+            m.setattr(scanner, "_albums_of", look)
+            return give_up(*args)
+    monkeypatch.setattr(scanner, "_give_up_names", given)
+    _retitle(rips, ("Day Train", "Night Bus", "Quay"))
+    assert looked and {title: rips_on for title, (rips_on, *_rest) in _on_shelf(cur)[0].items()} == {
+        "Day Train": ["one"], "Night Bus": ["two"], "Quay": ["three"]}
+
+
 def test_a_name_a_copy_takes_without_its_row_keeps_what_is_on_it(cur, shelf, library, template):
     """Two copies part, and the row goes with the other of them."""
     one, two, _three = _rips(template, library, "a folder each", was := ("Night Bus", "Day Train", "Harbour"))

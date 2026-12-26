@@ -3934,13 +3934,14 @@ def _ask_the_arriving() -> datetime:
          WHERE mf.track_total IS NOT NULL OR mf.disc_total IS NOT NULL"""))
     mb_data = db_query_one(mb.MB_DATA_MARK_SQL)["v"]
     last = (db_query_one("SELECT value FROM user_settings WHERE key = %s", (ARRIVING_ASKED_KEY,)) or {}).get("value")
-    stood = {copy: sum(album.values()) for album in (last["stood"] if last else ()) for copy in album}
+    # each copy with the files of the whole album it was of: a pass may have made one of two since
+    stood = {copy: (n, sum(album.values())) for n, album in enumerate(last["stood"] if last else ()) for copy in album}
     stand = {r["id"]: r["stands"] for r in db_query(_AS_THEY_STAND_SQL, {"albums": sorted(albums),
                                                                         "copies": [int(copy) for copy in stood]})}
     fewer = set()
     for album, now in stand.items():
-        had = [stood[copy] for copy in now if copy in stood]
-        if not had or sum(now.values()) < max(had):
+        had = {stood[copy] for copy in now if copy in stood}
+        if not had or sum(now.values()) < sum(files for _n, files in had):
             fewer.add(album)
     for artist in db_query(_AGAIN_FOR_THE_ARRIVING_SQL, {
             "albums": sorted(albums | fewer), "fewer": sorted(fewer), "since": last and last["since"],
