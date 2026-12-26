@@ -239,6 +239,9 @@ class DumpJob:
         # The job in hand is the start's (finish_cut), which downloads
         # nothing, and nobody has asked for the family since. Under `lock`
         self._from_disk = False
+        # The job in hand loads what stands whole on the disk (_on_disk): a
+        # load to stop, before its first table too. Under `lock`
+        self._whole_on_disk = False
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
                                       "pct": None, "error": None, "waiting": False,
                                       "finishes_cut": False, "cancelling": False}
@@ -353,7 +356,7 @@ class DumpJob:
                     self._until = None
                 if taken:
                     # One that finishes what is on the disk does it at any hour
-                    self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
+                    self._from_disk, self._until = False, None if self._whole_on_disk else until
                 wished = until is None and running and not self._from_disk
             if wished:
                 self._wished(True)
@@ -411,8 +414,8 @@ class DumpJob:
         return bool(self._read(self._stop_key))
 
     def _on_disk(self) -> bool:
-        """Whether a load that was cut can be finished with nothing fetched,
-        and nobody cancelled it."""
+        """Whether a load that was cut, or a version that waited for this
+        Sautium, can be loaded with nothing fetched, and nobody cancelled it."""
         return self.loader.cut_on_disk() is not None and not self._needs_newer() and not self.stopped()
 
     def finish_cut(self) -> None:
@@ -424,27 +427,32 @@ class DumpJob:
         says, and a person's Update or the night's check finishes it. No disk
         is asked for the start's own: what the job mends first needs none of
         it, and it asks before it loads (run)."""
-        if self._read(self._wish_key):
+        if self._read(self._wish_key) and not self.stopped():     # both, where the node went amid a Cancel
             try:
                 return self.start()
             except InsufficientDisk as e:
                 logger.warning("%s: the download asked for before this start is not begun: %s", self.family, e)
                 return self._write(self._wish_key, False)
-        on_disk = self._on_disk()
-        if on_disk or self.loader.to_mend():
+        on_disk, cut = self._on_disk(), self.loader.cut_short()
+        if cut and (on_disk or self.loader.to_mend()):
             logger.warning("%s: the last load was cut before its end; %s now", self.family,
                            "it is finished" if on_disk else "what it left is put right")
-            self._enqueue(False, None, from_disk=True, finishes_cut=on_disk)
+        elif on_disk:
+            logger.info("%s: the archive that waited for this Sautium is loaded now", self.family)
+        else:
+            return
+        self._enqueue(False, None, from_disk=True, whole_on_disk=on_disk, finishes_cut=on_disk and cut)
 
     def _refuse_if_running(self) -> None:
         if self.state["running"]:
             raise DumpBusy(f"{self.family} update already running")
 
     def _enqueue(self, force: bool, until: Optional[float], from_disk: bool = False,
-                 finishes_cut: bool = False) -> None:
+                 whole_on_disk: bool = False, finishes_cut: bool = False) -> None:
         with self.lock:
             self._refuse_if_running()
-            self._until, self._from_disk, self._begun = until, from_disk, False
+            self._until, self._begun = until, False
+            self._from_disk, self._whole_on_disk = from_disk, whole_on_disk
             self.in_hand = load = _Load()
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
@@ -466,9 +474,9 @@ class DumpJob:
         cut load left."""
         if not self.state["running"] or self.in_hand.cancelled or self.in_hand.over:
             return None
-        if self._from_disk and not self.state["finishes_cut"]:
+        if self._from_disk and not self._whole_on_disk:
             return None
-        return "loading" if self.state["finishes_cut"] or self.state["phase"] in self._TABLE_PHASES else "download"
+        return "loading" if self._whole_on_disk or self.state["phase"] in self._TABLE_PHASES else "download"
 
     def cancel(self) -> bool:
         """A person's Cancel. False where nothing runs that it would stop: a
@@ -491,7 +499,7 @@ class DumpJob:
                     load.cancelled = True
                     self.state["cancelling"] = self.state["running"] and self.in_hand is load
                 elif mends:
-                    self._from_disk, self.state["finishes_cut"] = True, False
+                    self._from_disk, self._whole_on_disk, self.state["finishes_cut"] = True, False, False
                 elif not load.begun:
                     load.cancelled, self._from_disk = True, False
                     self.state.update(self._ENDED)
@@ -551,8 +559,9 @@ class DumpJob:
                 left = self._leaves()
                 if left:
                     return logger.info("%s: what the cut load left is put right", self.family)
+                on_disk = self._on_disk()       # else its archives are fetched anew: a download to stop
                 with self.lock:
-                    self.state["finishes_cut"] = True
+                    self.state["finishes_cut"], self._whole_on_disk = True, on_disk
             if self._needs_newer() and not force:
                 raise dump_common.NewerFormat()
             self._ask_room()

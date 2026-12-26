@@ -314,6 +314,43 @@ def test_what_a_start_does_is_cancelled_where_it_loads(monkeypatch, starts):
     assert bool(store.get(STOPPED)) is finishes and not job.state["finishes_cut"]
 
 
+def test_an_archive_that_waited_for_this_sautium_is_not_said_to_be_cut(monkeypatch):
+    """Its load is one to stop from the start's first word on, as the end of a cut one is."""
+    job, store = _job(monkeypatch, (loader := _Loader("_cancel_waited", latest="v2", loaded="v1")))
+    loader.cut_on_disk = lambda: {"version": "v2"}
+    load_meter.listening.set(True)
+    job.finish_cut()
+    assert _until(lambda: job.state["waiting"])
+    row = job.section()["update"]
+    assert not row["finishes_cut"] and row["stops"] == "loading"
+    assert job.cancel() and _ended(job) and _is_stopped(job, store) and not loader.loads
+
+
+def test_a_cut_load_whose_archives_are_gone_is_a_download_to_stop(monkeypatch):
+    job, _store = _job(monkeypatch, (loader := _Loader("_cancel_anew", latest="v2", loaded="v1")))
+    left, seen = [1], []
+    loader.cut_short = loader.to_mend = lambda: bool(left)
+    loader.mend = lambda progress: left.clear()
+
+    def load(progress, force, hold):
+        for phase in ("checking", "downloading", "verifying", "loading"):
+            progress({"phase": phase})
+            seen.append(job.section()["update"]["stops"])
+    loader.download_and_load = load
+    job.start()
+    assert _ended(job) and job.state["error"] is None and seen == ["download"] * 3 + ["loading"]
+
+
+def test_a_start_after_a_node_that_went_amid_a_cancel_takes_nothing_up(monkeypatch):
+    """Their word is written first, and the older wish for the same download was still there."""
+    job, store = _job(monkeypatch, (loader := _Loader("_cancel_amid", latest="v2", loaded="v1")))
+    store.update({STOPPED: True, "test.dump_wished": True})
+    job.finish_cut()
+    assert _ended(job) and not loader.loads and store[STOPPED] and job.section()["stopped"]
+    job.start()
+    assert _ended(job) and len(loader.loads) == 1 and not store[STOPPED] and not store["test.dump_wished"]
+
+
 @pytest.mark.parametrize("comes", ["in the block", "behind its commit", "behind the block"])
 def test_a_cancel_ends_the_block_it_comes_in_and_nothing_after_it(monkeypatch, comes):
     """The block's session goes back to the pool, and serves somebody else by the next press."""
