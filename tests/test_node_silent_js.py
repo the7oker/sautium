@@ -680,6 +680,72 @@ def test_a_friend_a_history_and_a_backup_say_the_nodes_refusal():
                    "stop": [[["backup.cancel", "Not stopped", "Refused here."]], 0], "stopped": [[], 1]}
 
 
+def test_a_change_whose_answer_was_lost_is_never_said_undone():
+    """The answer may be lost on its way back, the thing done: the title names
+    the thing and the text says it may have happened. A refusal keeps the
+    title that says what did not (B-593)."""
+    out = _page(r"""async () => {
+      const out = {}, rows = el('<i class="request-row" data-request-id="7"><b data-request-add></b><b data-request-dismiss></b></i>');
+      const reqList = rows, reqItems = [{ id: 7, username: 'Ann' }], acted = new Map();
+      const paintRequests = () => {}, refreshFriends = () => {};
+      REQUESTS
+      window.Sautium.auth.boxed = async () => {
+        const r = await fetch('/api/p2p/email/send-code', { method: 'POST' });
+        return { ok: false, error: (await r.json()).detail };
+      };
+      const row = { dataset: { udn: 'u' }, innerHTML: '' }, root = { querySelectorAll: () => [row] };
+      const forget = () => {
+        const flow = _forgetRenderer(root, row);
+        const held = _outputForgets.get('u'); held.answer(true);
+        return flow;
+      };
+      const tell = async (name, node, run) => {
+        answers = [...node]; run(); out[name] = (await said()).map(t => t.slice(1));
+      };
+      for (const [how, node] of [['lost', []], ['refused', [503]]]) {
+        await tell(how + ' bench', node, () => runHqpBenchmark({}, null, null, { asked: true }));
+        await tell(how + ' setting', node, () => postHqpChange('/api/hqplayer/config', {}));
+        await tell(how + ' photo', node, () => photoAct('a', 'automatic'));
+        await tell(how + ' seed', node, () => _loadSeed());
+        await tell(how + ' code', node, () => _openEmailVerifyFlow());
+        await tell(how + ' add', node, () => rows.querySelector('[data-request-add]').click());
+        await tell(how + ' dismiss', node, () => rows.querySelector('[data-request-dismiss]').click());
+        await tell(how + ' renderer', node, forget);
+        _outputForgets.clear();
+      }
+      // the one tap of a disk: a refusal is given back, a silence is the common toast's
+      let given;
+      answers = [503]; given = await addLibraryFolder('/music');
+      addLibraryFolder('/music'); out.folder = [given, await said()];
+      return out;
+    }""".replace("REQUESTS", _between("    reqList.addEventListener('click', e => {", "    refreshFriends();\n    refreshRequests();")),
+                _function("unansweredChange"), _function("runHqpBenchmark"), _function("postHqpChange"),
+                _function("photoRefused"), _function("photoAct"), _function("_loadSeed"),
+                _function("_openEmailVerifyFlow"), _function("_forgetRenderer"), _function("addLibraryFolder"),
+                "const HQP_OWN_LIST_GOES = '', fmtAbout = String, _outputForgets = new Map(), _outputRenderers = new Map();"
+                "const _redrawRendererRow = () => {}, _listedAgain = () => false;")
+    may = "The node is not answering right now. It may have %s all the same."
+    assert {k[5:]: v for k, v in out.items() if k.startswith("lost ")} == {
+        "bench": [["Benchmark", may % "started the benchmark"]],
+        "setting": [["HQPlayer settings", may % "changed the setting"]],
+        "photo": [["Artist photo", may % "changed the photo"]],
+        "seed": [["The curated albums", may % "loaded them"]],
+        "code": [["Verification code", may % "sent the code"]],
+        "add": [["Friend request", may % "added Ann back"]],
+        "dismiss": [["Friend request", may % "dismissed the request"]],
+        "renderer": [["Audio output", may % "forgotten the renderer"]]}
+    assert {k[8:]: v for k, v in out.items() if k.startswith("refused ")} == {
+        "bench": [["The benchmark did not start", "Refused here."]],
+        "setting": [["HQPlayer did not take the change", "Refused here."]],
+        "photo": [["Photo not changed", "Refused here."]],
+        "seed": [["The curated albums could not be loaded", "Refused here."]],
+        "code": [["Verification code not sent", "Refused here."]],
+        "add": [["Not added back", "The node did not take it. Try again."]],
+        "dismiss": [["Not dismissed", "The node did not take it. Try again."]],
+        "renderer": [["Renderer not forgotten", "Refused here."]]}
+    assert out["folder"] == ["Refused here.", [SAID]]
+
+
 def test_no_press_throws_the_nodes_answer_away():
     """Read from the source, the three ways it was done: a change sent as a
     statement, its answer looked at by nobody; one whose answer is looked at

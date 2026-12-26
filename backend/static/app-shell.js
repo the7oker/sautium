@@ -284,6 +284,12 @@
   function unansweredWords(words) {
     return window.Sautium.auth.clocksApart() || words;
   }
+  // The same for a change: its answer may have been lost on the way back, the
+  // thing done. `done` is that thing ("started the benchmark"); a title over
+  // these words names the thing too, never what became of it.
+  function unansweredChange(done) {
+    return unansweredWords(`The node is not answering right now. It may have ${done} all the same.`);
+  }
   // Why the node did not do what it was asked, from its answer that is no
   // `ok`: its own words where it gave any (a refused field's is a list).
   async function refusalWords(resp) {
@@ -6509,7 +6515,9 @@
       const said = await r.json().catch(() => null);
       return photoRefused(said && typeof said.detail === 'string' ? said.detail : 'Your Sautium refused it.');
     } catch (_) {
-      return photoRefused(unansweredWords('Your Sautium did not answer.'));
+      notices.toast({ kind: 'error', key: 'artist-photo', title: 'Artist photo',
+                      text: unansweredChange('changed the photo') });
+      return null;
     }
   }
 
@@ -8707,10 +8715,10 @@
     const r = data.resume;
     const at = r ? `<span class="num">${fmtDuration(r.position)}</span>` : '';
     if (ev.kind === 'took') {
-      return { kind: 'info', title: `Another app took ${out}`,
-               text: at ? `Play takes it back and resumes at ${at}.` : 'Play takes it back.',
-               sheet: `Another app that also controls ${out} started playing through it. Sautium sends ${out} nothing while that app plays, and keeps your place in the queue.`,
-               next: `Press Play to take ${out} back: playback resumes${at ? ` at ${at}` : ''} and the other app's playback stops.` };
+      return { kind: 'info', title: `Something else started playing on ${out}`,
+               text: `Play brings your queue back${at ? ` and resumes at ${at}` : ''}.`,
+               sheet: `Music that Sautium did not send started playing on ${out}: from another app, or picked there by hand. Sautium sends ${out} nothing while it plays, and keeps your place in the queue.`,
+               next: `Press Play to bring your queue back: playback resumes${at ? ` at ${at}` : ''} and what plays there stops.` };
     }
     if (ev.kind === 'stopped') {
       return { kind: 'error', title: `Another app stopped ${out}`,
@@ -10739,8 +10747,8 @@
           }
         } catch (err) {
           console.warn('friend request action failed', err);
-          notices.toast({ kind: 'error', key: 'friends.request', title: add ? 'Not added back' : 'Not dismissed',
-                          text: unansweredWords('The node is not answering right now. Try again.') });
+          notices.toast({ kind: 'error', key: 'friends.request', title: 'Friend request',
+                          text: unansweredChange(add ? `added ${escapeHtml(name)} back` : 'dismissed the request') });
         }
       });
     });
@@ -12874,8 +12882,8 @@
       });
       out = await r.json();
     } catch (err) {
-      notices.toast({ kind: 'error', key: 'hqp.bench', title: 'The benchmark did not start',
-                      text: unansweredWords('The node is not answering right now.') });
+      notices.toast({ kind: 'error', key: 'hqp.bench', title: 'Benchmark',
+                      text: unansweredChange('started the benchmark') });
       return;
     }
     if (!r.ok) {
@@ -13002,7 +13010,6 @@
   // the screen used to drop it in the console. The route's answer, or null
   // when it gave none.
   async function postHqpChange(path, payload) {
-    const title = 'HQPlayer did not take the change';
     let r, out;
     try {
       r = await fetch(path, {
@@ -13012,13 +13019,13 @@
       });
       out = await r.json();
     } catch (err) {
-      notices.toast({ kind: 'error', key: 'hqp.config', title,
-                      text: unansweredWords('The node is not answering right now.') });
+      notices.toast({ kind: 'error', key: 'hqp.config', title: 'HQPlayer settings',
+                      text: unansweredChange('changed the setting') });
       return null;
     }
     const reasons = r.ok ? Object.values(out.failed || {}) : [out.detail || `HTTP ${r.status}`];
     if (reasons.length) {
-      notices.toast({ kind: 'error', key: 'hqp.config', title,
+      notices.toast({ kind: 'error', key: 'hqp.config', title: 'HQPlayer did not take the change',
                       text: escapeProfileHtml(reasons.join(' · ')) });
     }
     return r.ok ? out : null;
@@ -17749,8 +17756,9 @@
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
       res = await r.json();
     } catch (e) {
-      notices.toast({ kind: 'error', title: 'The curated albums could not be loaded',
-                      text: escapeHtml(e.message || ''), key });
+      notices.toast(e.nodeSilent
+        ? { kind: 'error', title: 'The curated albums', text: unansweredChange('loaded them'), key }
+        : { kind: 'error', title: 'The curated albums could not be loaded', text: escapeHtml(e.message || ''), key });
       return;
     }
     if (res.complete) {
@@ -18443,6 +18451,11 @@
     try {
       sent = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
     } catch (err) {
+      if (err.nodeSilent) {
+        notices.toast({ kind: 'error', key: 'email.verify', title: 'Verification code',
+                        text: unansweredChange('sent the code') });
+        return;
+      }
       sent = { ok: false, error: err.message };
     }
     if (!sent.ok) {
@@ -21390,6 +21403,7 @@
     }
     if (!fromRow && !(t.ask && fresh())) return;
     const accepted = termsAcceptedOn(t);
+    const under = (t.accepted || [])[0];                        // the newest he did accept
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay terms-overlay';
     overlay.dataset.termsSheet = '';
@@ -21409,9 +21423,14 @@
           <p class="terms-lead">You accepted version <span class="num">${accepted.version}</span> on ${fmtDayHm(accepted.at)}.
             Lyric vectors travel between this node and the nodes whose owners accepted them.</p>
           <button class="profile-btn secondary" data-close>Close</button>` : `
-          <p class="terms-lead">Sautium nodes pass each other records computed from music. Accept these terms and
+          <p class="terms-lead">Sautium nodes pass each other records computed from music. ${under
+            ? `You accepted version <span class="num">${under.version}</span>, so this node already shares and
+            receives the lyric vectors published under it — numbers, never the words. Accept version
+            <span class="num">${t.version}</span> and the ones published under it travel too. Not now leaves
+            everything as it is; you can accept later in Network.`
+            : `Accept these terms and
             this node also shares and receives lyric vectors — numbers, never the words. Not now leaves everything
-            else as it is; you can accept later in Network.</p>
+            else as it is; you can accept later in Network.`}</p>
           <button class="profile-btn primary" data-answer="accept">Accept</button>
           <button class="profile-btn secondary" data-answer="not_now">Not now</button>`}
           <div class="terms-msg" data-msg></div>
@@ -21704,8 +21723,9 @@
       const minutes = Math.floor(r.data.pair_seconds / 60);
       shown.innerHTML = lan.map(l => block(l, 'In this network')).join('')
         + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
-        + p(window.Sautium.say('Scan this on the other device — it signs in at once.',
-            `It signs in one device, once, within ${minutes} minutes; anyone who can read it in that time can `
+        + p(window.Sautium.say('Scan this with the Camera app of the other device — it signs in at once.',
+            'On an iPhone, the code scanner in Control Centre opens it in a window that goes away, and the code '
+            + `is used up. It signs in one device, once, within ${minutes} minutes; anyone who can read it in that time can `
             + 'sign in. The device must be on the same Wi-Fi — a VPN on it must allow local network access or '
             + 'be off'
             + (tailnet.length ? ' — or, for the Tailscale address, have Tailscale on (a phone runs one VPN at '
@@ -22280,9 +22300,10 @@
         }
         const err = r ? await r.json().catch(() => ({})) : {};
         const detail = typeof err.detail === 'string' ? err.detail : '';
-        notices.toast({ kind: 'error', key: 'output.forget.' + udn, title: 'Renderer not forgotten',
-                        text: escapeProfileHtml(detail || (r ? 'Could not forget it.'
-                          : unansweredWords('The node is not answering right now. Try again.'))) });
+        notices.toast({ kind: 'error', key: 'output.forget.' + udn,
+                        title: r ? 'Renderer not forgotten' : 'Audio output',
+                        text: escapeProfileHtml(r ? detail || 'Could not forget it.'
+                          : unansweredChange('forgotten the renderer')) });
         held.state = 'asking';
       }
       if (ours()) _outputForgets.delete(udn);
@@ -25457,15 +25478,11 @@
   // library"), and the sheet's "Add this folder": the node stores the folder,
   // watches it and scans it alone. Returns the node's refusal, if any.
   async function addLibraryFolder(path) {
-    try {
-      const r = await fetch('/api/settings/library/folders', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
-      if (r.ok) return null;
-      const d = await r.json().catch(() => ({}));
-      return typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`;
-    } catch (err) {
-      return unansweredWords('The node did not answer.');
-    }
+    const r = await fetch('/api/settings/library/folders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+    if (r.ok) return null;
+    const d = await r.json().catch(() => ({}));
+    return typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`;
   }
 
   // A volume plugged into the machine that nothing mounted (backend
@@ -26499,13 +26516,13 @@
         try {
           res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
         } catch (err) {
-          res = { ok: false, error: unansweredWords('Could not reach the node — try again.') };
+          res = { ok: false, unanswered: unansweredChange('taken the code') };
         }
         if (!res.ok) {
           // The pasted code's result, under its field
           btn.disabled = false;
           if (input) input.disabled = false;
-          if (line) line.textContent = `Not signed in: ${res.error || 'the code was refused'}`;
+          if (line) line.textContent = res.unanswered || `Not signed in: ${res.error || 'the code was refused'}`;
           return;
         }
         render();
