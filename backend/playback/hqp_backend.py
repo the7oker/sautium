@@ -8120,19 +8120,25 @@ class HqpBackend(PlayerBackend):
         index = self._queue.index_of(entry)
         if index is None:
             return False            # its track left the queue meanwhile
-        mirrored = self._mirror == "step" and self._live(self._pressed) is None
         start = self._prepared(self._start_point(index, position))
         if start is None:
             return False            # nothing from it on is on this HQPlayer
-        at, second, target = start
+        _, second, target = start
 
         def resume(h: HQPlayerClient) -> Optional[bool]:
             asked = time.monotonic()
             now = h.get_status()
             if now is None or now.state != PlaybackState.STOPPED:
                 return False
-            if not mirrored:
+            # Where its entry stands now: a queue edit that waited its turn
+            # behind the change went first
+            index = self._queue.index_of(entry)
+            here = self._start_point(index, position) if index is not None else None
+            if here is None:
+                return False
+            if self._mirror != "step" or self._live(self._pressed) is not None or here[2] is not target:
                 return None         # the press, off this command sequence
+            at = here[0]
             with self._intent("resume", slot=at.n) as att:
                 # What HQPlayer held as the resume went, read in its own
                 # sequence: stopped, the serial its build left — the poller

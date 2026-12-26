@@ -17699,6 +17699,40 @@ def test_an_edit_as_a_tap_hands_the_queue_over_reaches_hqplayer(fake, output, ed
     assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
 
 
+def test_a_dsp_changes_resume_finds_its_track_past_a_row_removed_meanwhile(fake, output):
+    """A filter change stops HQPlayer, which played track 2, and the person
+    removes track 1 as it runs: the removal waits its turn behind the change
+    and goes before its resume, which starts track 2 where it stands by then.
+    Till 2026-12-26 it went to the entry read before the removal: track 3."""
+    mgr, b = output
+    assert b.select(2, "track-2")
+    assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == 2)
+    change, came = fake.hold("SetFilter"), len(fake.arrivals)
+    removal, resume, asked = fake.hold("PlaylistRemove"), b.resume_after_rebuild, threading.Event()
+
+    def resumes(*a):
+        asked.set()
+        return resume(*a)
+    b.resume_after_rebuild = resumes
+    changing = threading.Thread(target=lambda: hb.change_dsp({"filter": "f57", "filter1x": "f57"}), daemon=True)
+    changing.start()
+    assert _wait(lambda: "SetFilter" in [c for _, c in fake.arrivals[came:]], timeout=5)
+    edit = threading.Thread(target=lambda: mgr.remove(1), daemon=True)
+    edit.start()
+    assert _wait(lambda: len(_link().lock._waiting) == 1, timeout=5)
+    with fake._lock:
+        fake.state = int(PlaybackState.STOPPED)
+    change()
+    assert asked.wait(10)
+    assert _wait(lambda: len(_link().lock._waiting) == 1, timeout=5)        # the resume, behind the removal
+    removal()
+    edit.join(10)
+    changing.join(10)
+    _settled(fake)
+    assert fake.playlist == [_A.format(2), _A.format(3)]
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 1)
+
+
 @pytest.mark.parametrize("protocol, built", [(5, 14), (6, 70)], ids=["HQPlayer 5, 14 s", "6, 70 s"])
 def test_a_start_built_past_its_window_plays_and_takes_the_edit_made_under_it(fake, output, protocol, built):
     """A row is removed right after a tap, and HQPlayer builds that start for
