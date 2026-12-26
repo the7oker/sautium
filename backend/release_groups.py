@@ -1,4 +1,4 @@
-"""Release-group clustering for owned albums.
+"""What one tile of a shelf stands for: a record, and its editions.
 
 After MB canonicalization, one logical album (a MusicBrainz **release group**)
 is spread across several `albums` rows — one per *edition* (a distinct
@@ -7,30 +7,39 @@ tracklist: Standard / Deluxe / Trilogy / orchestral re-recording). True rips
 edition row; editions do not — they are separate rows so a 12-track soundtrack
 and a 36-track box set are never presented as interchangeable variants.
 
-This module groups those edition rows back into the logical release group and
-labels each edition with the part of its title that distinguishes it.
+THE RULE (`_records`; TILE-GROUP-1, B-657). Albums of one release group are one
+record. A title alone makes no two albums one: it only asks the question
+(`_titles_meet`), and the songs answer it. Two albums of one primary artist, one
+of which is by its title an edition of the other, are one record where
 
-Grouping is `musicbrainz_id`-first (the authoritative signal — once
-`canon.content` relaxes RG matching, even bootleg editions carry the RG MBID),
-with a bounded same-artist fallback so editions MB models as *separate* release
-groups (e.g. "Blade Runner (New American Orchestra)") still land together, while
-box-set members ("The Complete Pop Albums: Romanza" vs ": Mi Navidad", distinct
-RGs/bases) stay apart. The fallback keys on the RG-canonical `albums.title`
-(reusing `discography.release_match_key`/`title_residual`), never the raw tag.
+- MusicBrainz has no group for one of them, and half of the songs of each are
+  the other's, or their titles differ by a disc's number alone;
+- it has two groups, and four fifths of the songs of each are the other's: a
+  reissue or a remaster entered as a group of its own.
 
-The group id is the **primary edition's album id** — a real row, always
-resolvable, no synthetic identifiers. `release_group_cluster(any_member)` and
-`release_group_cluster(group_id)` return the same ordered component.
+Anything less is two tiles: a record that is seen twice is found, one inside
+another's tile is not. An album with no group never makes two groups one. The
+two thresholds are MusicBrainz's own word (docs/DATABASE_ARCHITECTURE.md
+§ "What one tile is").
+
+The canon reads the titles alone (`edition_clusters`, `release_group_cluster`):
+which group a neighbour's album may take. It weighs the songs itself, against
+MusicBrainz's releases, before it gives one.
+
+The record's id is its **primary edition's album id** — a real row, always
+resolvable, no synthetic identifiers.
 """
 
 import logging
-from typing import Dict, List, Optional
+from collections import defaultdict
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
+from album_identity import _unmarked
 from compare_key import compare_key
 from db_pool import db_query, db_query_one
-from discography import release_match_key, split_edition, title_residual
+from discography import _TRAIL_MARKER_RES, release_match_key, split_edition, title_residual
 from sql_queries import NOT_HERE
-from uuid_utils import artist_uuid
+from uuid_utils import artist_uuid, normalize
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +47,14 @@ logger = logging.getLogger(__name__)
 # by RG MBID only, never by the (meaningless) shared artist.
 _VARIOUS_ARTISTS_ID = str(artist_uuid("Various Artists"))
 
-# Pathological artist-album counts (mis-attribution) would make the O(n²) edge
-# scan blow up; above this, fall back to RG-MBID-only grouping.
-_PAIRWISE_CAP = 600
+# Of an artist with more albums than this (mis-attribution) the canon reads no
+# title: his albums are grouped by RG MBID alone.
+_TITLES_CAP = 600
+
+# How much of EACH of two albums is the other's before they are one record:
+# where MusicBrainz has no group for one of them, and where it has two groups
+_HALF = 0.5
+_WHOLE = 0.8
 
 
 def names_edition(title: str, group_name: str) -> bool:
@@ -98,49 +112,136 @@ def _mk(row: dict) -> dict:
             "loose": bool(row.get("loose") or row.get("loose_artist_id"))}
 
 
-def _same_group(a: dict, b: dict) -> bool:
-    """Edge predicate between two edition rows (symmetric). An artist's
-    loose tracks are no release: never an edition of one, whatever its
-    title (SINGLES-1)."""
-    if a["mbid"] and a["mbid"] == b["mbid"]:        # authoritative: same RG MBID
-        return True
-    if a["loose"] or b["loose"] or not (a["arts"] & b["arts"]):   # else: real shared primary artist
-        return False
-    if a["key"] and a["key"] == b["key"]:            # identical base title
-        return True
-    # one title is the other plus a bracketed/dash edition marker
-    return bool(title_residual(a["title"], b["title"])
-                or title_residual(b["title"], a["title"]))
+def _titles_meet(albums: List[dict]) -> List[Tuple[dict, dict]]:
+    """The pairs of these albums one of whose titles says that it is an edition
+    of the other: they have one base title, or one is the other's title and a
+    marker after it in brackets or behind a dash. Read by key, for a shelf of a
+    hundred albums is five thousand pairs."""
+    by_key, by_title = defaultdict(list), defaultdict(list)
+    for a in albums:
+        by_title[compare_key(a["title"])].append(a)
+        if a["key"]:
+            by_key[a["key"]].append(a)
+    pairs = {(a["id"], b["id"]): (a, b) for same in by_key.values()
+             for n, a in enumerate(same) for b in same[n + 1:]}
+    for a in albums:
+        for marker in _TRAIL_MARKER_RES:
+            for b in by_title.get(compare_key(marker.sub("", a["title"].strip())), ()):
+                if (a["id"], b["id"]) not in pairs and (b["id"], a["id"]) not in pairs \
+                        and title_residual(a["title"], b["title"]):
+                    pairs[a["id"], b["id"]] = (a, b)
+    # An artist's loose tracks are no release: never an edition of one,
+    # whatever its title (SINGLES-1)
+    return [(a, b) for a, b in pairs.values() if not (a["loose"] or b["loose"])]
+
+
+class _Parts:
+    """Albums joined into parts, those of one release group from the start."""
+
+    def __init__(self, albums: List[dict]):
+        self._albums = albums
+        self._of = {a["id"]: [a] for a in albums}
+        first: Dict[str, dict] = {}
+        for a in albums:
+            if a["mbid"]:
+                self.join(first.setdefault(a["mbid"], a), a)
+
+    def join(self, a: dict, b: dict) -> None:
+        mine, other = self._of[a["id"]], self._of[b["id"]]
+        if mine is other:
+            return
+        mine += other
+        for x in other:
+            self._of[x["id"]] = mine
+
+    def grouped(self, a: dict) -> bool:
+        """Whether an album of its part has a release group."""
+        return any(x["mbid"] for x in self._of[a["id"]])
+
+    def all(self) -> List[List[dict]]:
+        out: Dict[int, List[dict]] = {}
+        for a in self._albums:
+            out.setdefault(id(self._of[a["id"]]), []).append(a)
+        return list(out.values())
 
 
 def _components(albums: List[dict]) -> List[List[dict]]:
-    """Connected components over the `_same_group` relation (union-find)."""
-    parent = {a["id"]: a["id"] for a in albums}
+    """The canon's reading: albums of one group, or of one primary artist by
+    their titles, directly or through others."""
+    parts = _Parts(albums)
+    if len(albums) > _TITLES_CAP:
+        logger.warning("release_group: %d albums of one artist — grouped by RG MBID alone", len(albums))
+        return parts.all()
+    for a, b in _titles_meet(albums):
+        if a["arts"] & b["arts"]:
+            parts.join(a, b)
+    return parts.all()
 
-    def find(x):
-        root = x
-        while parent[root] != root:
-            root = parent[root]
-        while parent[x] != root:        # path compression
-            parent[x], x = root, parent[x]
-        return root
 
-    pairwise = len(albums) <= _PAIRWISE_CAP
-    if not pairwise:
-        logger.warning("release_group: %d candidates exceed pairwise cap — "
-                       "RG-MBID-only grouping", len(albums))
-    for i in range(len(albums)):
-        for j in range(i + 1, len(albums)):
-            a, b = albums[i], albums[j]
-            edge = (a["mbid"] and a["mbid"] == b["mbid"]) if not pairwise \
-                else _same_group(a, b)
-            if edge:
-                parent[find(a["id"])] = find(b["id"])
+# How much of each of two albums is the other's, for the pairs of one primary
+# artist. A song is the other's where both files are one recording of
+# MusicBrainz's, or one title of the artist's (a track) where one of them has
+# none, and their lengths agree to two seconds: a concert's take is another
+# song, though the canon read its title alone and gave it the album's recording.
+_SHARED_SQL = """
+    WITH pair AS (
+        SELECT p.a, p.b
+          FROM unnest(%(a)s::uuid[], %(b)s::uuid[]) AS p(a, b)
+         WHERE EXISTS (SELECT 1 FROM album_artists x
+                         JOIN album_artists y ON y.artist_id = x.artist_id AND y.role = 'primary'
+                        WHERE x.album_id = p.a AND y.album_id = p.b AND x.role = 'primary'
+                          AND x.artist_id <> %(nobody)s::uuid)
+    ), song AS MATERIALIZED (
+        SELECT DISTINCT v.album_id, f.track_id, f.recording_mbid, f.duration_seconds AS seconds
+          FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+         WHERE v.album_id IN (SELECT a FROM pair UNION SELECT b FROM pair)
+    ), held AS (SELECT album_id, count(DISTINCT track_id) AS songs FROM song GROUP BY album_id)
+    SELECT p.a::text AS a, p.b::text AS b,
+           LEAST(m.of_a::float / a.songs, m.of_b::float / b.songs) AS shared
+      FROM pair p
+      JOIN held a ON a.album_id = p.a
+      JOIN held b ON b.album_id = p.b
+     CROSS JOIN LATERAL (
+        SELECT count(DISTINCT x.track_id) AS of_a, count(DISTINCT y.track_id) AS of_b
+          FROM song x JOIN song y ON y.album_id = p.b
+           AND (x.recording_mbid = y.recording_mbid
+                OR x.track_id = y.track_id AND (x.recording_mbid IS NULL OR y.recording_mbid IS NULL))
+           AND coalesce(abs(x.seconds - y.seconds) <= 2, x.recording_mbid = y.recording_mbid)
+         WHERE x.album_id = p.a) m"""
 
-    comps: Dict[str, List[dict]] = {}
-    for a in albums:
-        comps.setdefault(find(a["id"]), []).append(a)
-    return list(comps.values())
+
+def _shared(pairs: Iterable[Tuple[dict, dict]]) -> List[Tuple[float, dict, dict]]:
+    """(how much of each is the other's, a, b) of the pairs of one primary artist."""
+    of = {(a["id"], b["id"]): (a, b) for a, b in pairs}
+    if not of:
+        return []
+    rows = db_query(_SHARED_SQL, {"a": [a for a, _ in of], "b": [b for _, b in of], "nobody": _VARIOUS_ARTISTS_ID})
+    return [(r["shared"], *of[r["a"], r["b"]]) for r in rows]
+
+
+def _discs_of_one(a: dict, b: dict) -> bool:
+    """Two titles are one but for a disc's number."""
+    x, y = _unmarked(a["title"]), _unmarked(b["title"])
+    return bool(x.disc and y.disc and x.disc != y.disc) and normalize(x.without) == normalize(y.without)
+
+
+def _records(albums: List[dict]) -> List[List[dict]]:
+    """The albums as the records they are: a tile each (the module's rule)."""
+    parts = _Parts(albums)
+    asked = [(a, b) for a, b in _titles_meet(albums) if not a["mbid"] or a["mbid"] != b["mbid"]]
+    ungrouped = []
+    for shared, a, b in _shared(asked):
+        if a["mbid"] and b["mbid"]:
+            if shared >= _WHOLE:
+                parts.join(a, b)
+        elif shared >= _HALF or _discs_of_one(a, b):
+            ungrouped.append((-shared, *sorted((a["id"], b["id"])), a, b))
+    # The likest first: an album with no group goes to one record, and never
+    # makes the two it is like one
+    for *_likest, a, b in sorted(ungrouped, key=lambda u: u[:3]):
+        if not (parts.grouped(a) and parts.grouped(b)):
+            parts.join(a, b)
+    return parts.all()
 
 
 def _order(comp: List[dict]) -> List[dict]:
@@ -150,48 +251,36 @@ def _order(comp: List[dict]) -> List[dict]:
     return sorted(comp, key=lambda a: (len(a["title"]), 0 if a["mbid"] else 1, a["id"]))
 
 
-def _fetch_candidates(album_id) -> tuple[Optional[dict], List[dict]]:
-    """The seed row plus every owned album that could share its release group:
-    same RG MBID, or same real primary artist."""
-    seed = db_query_one("""
+def _seed(album_id) -> Optional[dict]:
+    return db_query_one("""
         SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid, a.loose,
                array(SELECT aa.artist_id::text FROM album_artists aa
                      WHERE aa.album_id = a.id AND aa.role = 'primary') AS arts
         FROM albums a WHERE a.id = %(id)s::uuid
     """, {"id": str(album_id)})
-    if not seed:
-        return None, []
-    arts = [x for x in (seed["arts"] or []) if x != _VARIOUS_ARTISTS_ID]
-    rows = db_query("""
+
+
+def _beside(mbids: Iterable[str], arts: Iterable[str]) -> List[dict]:
+    """Every owned album of one of these release groups, or of one of these
+    primary artists."""
+    return db_query("""
         SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid, a.loose,
                array(SELECT aa.artist_id::text FROM album_artists aa
                      WHERE aa.album_id = a.id AND aa.role = 'primary') AS arts
         FROM albums a
-        WHERE EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
-          AND (
-            (%(mbid)s IS NOT NULL AND a.musicbrainz_id::text = %(mbid)s)
-            OR (%(arts)s::uuid[] <> '{}'::uuid[]
-                AND EXISTS (SELECT 1 FROM album_artists aa
-                            WHERE aa.album_id = a.id AND aa.role = 'primary'
-                              AND aa.artist_id = ANY(%(arts)s::uuid[])))
-          )
-    """, {"mbid": seed["mbid"], "arts": arts})
-    return seed, rows
+        WHERE a.id IN (SELECT id FROM albums WHERE musicbrainz_id = ANY(%(mbids)s::uuid[])
+                       UNION
+                       SELECT aa.album_id FROM album_artists aa
+                        WHERE aa.role = 'primary' AND aa.artist_id = ANY(%(arts)s::uuid[]))
+          AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
+    """, {"mbids": sorted(mbids), "arts": sorted(arts)})
 
 
-def _resolve(album_id) -> List[dict]:
-    """The seed's release-group component, ordered primary-first. Empty if the
-    album does not exist."""
-    seed, rows = _fetch_candidates(album_id)
-    if not seed:
-        return []
-    by_id: Dict[str, dict] = {}
-    for r in [seed, *rows]:                 # seed may be a phantom (no variants)
-        by_id.setdefault(r["id"], _mk(r))
-    for comp in _components(list(by_id.values())):
-        if any(a["id"] == seed["id"] for a in comp):
-            return _order(comp)
-    return [by_id[seed["id"]]]
+def _part_of(seed: dict, rows: List[dict], parts: Callable[[List[dict]], List[List[dict]]]) -> List[dict]:
+    """The seed's part of these albums, ordered primary-first. The seed may be
+    an album with no copy here, which is none of the rows."""
+    albums = {a["id"]: a for a in map(_mk, [seed, *rows])}
+    return next(_order(part) for part in parts(list(albums.values())) if any(a["id"] == seed["id"] for a in part))
 
 
 def _group_names(comps: List[List[dict]]) -> List[str]:
@@ -207,51 +296,67 @@ def _group_names(comps: List[List[dict]]) -> List[str]:
 
 
 def edition_clusters(rows: List[dict]) -> List[List[dict]]:
-    """The rows (id, title, mbid, arts, loose) of one artist's albums, each
-    release group's editions together."""
+    """The rows (id, title, mbid, arts, loose) of one artist's albums, those
+    together whose titles say one record: the canon's question, not a tile."""
     return _components([_mk(r) for r in rows])
 
 
 def release_group_cluster(album_id) -> List[str]:
-    """Edition album ids of the release group `album_id` belongs to, primary
-    first. ``[album_id]`` for a standalone album; ``[]`` if it doesn't exist.
-    Stable: passing any member (or the group id) returns the same list."""
-    return [a["id"] for a in _resolve(album_id)]
+    """The albums whose release group `album_id` may have by their titles, its
+    own first: the canon's question, not a record. ``[album_id]`` for a
+    standalone album; ``[]`` if it doesn't exist."""
+    seed = _seed(album_id)
+    if not seed:
+        return []
+    a = _mk(seed)
+    return [x["id"] for x in _part_of(seed, _beside([a["mbid"]] if a["mbid"] else [], a["arts"]), _components)]
 
 
-def release_group_meta(album_id) -> Optional[dict]:
-    """``{id, name, edition_count}`` for the album's release group, or ``None``.
-    ``id`` is the group id (the primary edition's album id) — what the frontend
-    routes to when ``edition_count > 1``."""
-    comp = _resolve(album_id)
-    if not comp:
+class Record(NamedTuple):
+    ids: List[str]          # its editions' album ids, the primary first: the record's own id
+    name: str
+
+
+def record_of(album_id) -> Optional[Record]:
+    """The record an album is an edition of, whichever edition is asked for;
+    None if there is no such album."""
+    seed = _seed(album_id)
+    if not seed:
         return None
-    return {"id": comp[0]["id"], "name": _group_names([comp])[0],
-            "edition_count": len(comp)}
+    editions = [_mk(seed)]
+    mbids: set = set()
+    arts: set = set()
+    while True:
+        # An edition of the group may be by an artist the asked one is not by,
+        # and stand beside another album of his
+        near = ({a["mbid"] for a in editions if a["mbid"]}, set().union(*(a["arts"] for a in editions)))
+        if near[0] <= mbids and near[1] <= arts:
+            return Record([a["id"] for a in editions], _group_names([editions])[0])
+        mbids, arts = mbids | near[0], arts | near[1]
+        editions = _part_of(seed, _beside(mbids, arts), _records)
 
 
-def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> List[dict]:
-    """Collapse a shelf of album rows to one representative per release group.
+def collapse_to_groups(rows: List[dict]) -> List[dict]:
+    """Collapse a shelf of album rows to one representative per record.
 
-    Each returned row is a copy of the group's primary edition row plus
+    Each returned row is a copy of the record's primary edition row plus
     ``group_id`` and ``edition_count``, its ``title`` (where there are several
     editions) and its ``not_here`` (where the rows carry the tile's mark) the
-    group's; input order is preserved by first
+    record's; input order is preserved by first
     appearance. Rows must carry ``id``, ``title`` and ``musicbrainz_id`` (or
-    ``mbid``). Pass ``artist_id`` when every row shares one primary artist (the
-    artist shelf) so the same-artist fallback applies without a per-row lookup.
+    ``mbid``). Whose the albums are is read, not taken from the shelf: an
+    artist's page lists what others made with him, and two pianists' records of
+    one work are no editions of one.
     """
-    arts = [artist_id] if artist_id else None
     albums = [_mk({"id": r["id"], "title": r.get("title"),
                    "mbid": r.get("musicbrainz_id") or r.get("mbid"),
-                   "arts": arts if arts is not None else r.get("arts"),
                    "loose": r.get("loose_artist_id")})
               for r in rows]
     comp_of: Dict[str, int] = {}
     primary_of: Dict[int, str] = {}
     size_of: Dict[int, int] = {}
     several: Dict[int, List[dict]] = {}
-    for i, comp in enumerate(map(_order, _components(albums))):
+    for i, comp in enumerate(map(_order, _records(albums))):
         primary_of[i] = comp[0]["id"]
         size_of[i] = len(comp)
         if len(comp) > 1:
@@ -276,7 +381,7 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
         prow["edition_count"] = size_of[ci]
         prow["title"] = name_of.get(ci, prow["title"])
         if "not_here" in prow:
-            # The group's tile is out only when no edition of it opens here:
+            # The record's tile is out only when no edition of it opens here:
             # each row's mark is sql_queries.album_away of an owned album (a
             # file at least), so this is album_away of the editions' copies
             # together

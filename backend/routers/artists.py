@@ -783,10 +783,10 @@ def get_artist(
 
     _format_album_tiles(rows, sort)
 
-    # Collapse multi-edition release groups to one tile (the primary edition),
-    # tagged with edition_count + group_id so the UI routes a group through the
+    # A record's editions are one tile (the primary edition's), tagged with
+    # edition_count + group_id so the UI routes several through the
     # release-group screen and a single album straight to the album.
-    artist["albums"] = collapse_to_groups(rows, artist_id=str(artist_id))
+    artist["albums"] = collapse_to_groups(rows)
     artist["albums_sort"] = sort
 
     # Composed (CREDITS-1-DESIGN §3.3): the owned albums this artist wrote a

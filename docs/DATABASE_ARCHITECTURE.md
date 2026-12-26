@@ -1013,14 +1013,60 @@ its concert on one card are the same tracks, and by the track alone the
 concert's were not listed. The page calls a disc by what its files' tag says
 and the other discs' do not ("Disc 2 · Sunrise", `card_names.disc_names`).
 
-**What goes by the card's name elsewhere.** A tile of several editions is called
-as their group (`release_groups._group_names`), none of them need be. The
+**What goes by the card's name elsewhere.** A tile of several editions, and
+their page, are called as their group (`release_groups._group_names`), none of
+them need be. The
 missing albums know an owned group by its own name too (`_derive_shelf`), and an
 album is found by its files' tags as by its title, at half the weight
 (`sql_queries.TypedAlbum`, over the files' stored `album_key`, its `compare_key`). A seed
 pick's tracklist is the release with the most in common with the copy and not
 the one that holds most of it (`discography._pick_order`): a disc of a box
 beside the album on one card would give every node the box.
+
+### What one tile is
+
+An artist's page shows one tile for one record and holds its editions behind it
+(`release_groups._records`, 2026-12-26, TILE-GROUP-1). The albums of one release
+group of MusicBrainz's are one record. **A title makes no two albums one**: it
+only asks (`_titles_meet`: one base title, or one is the other's with a marker
+after it), and the songs of the files answer. Two albums of one primary artist
+whose titles ask are one record where
+
+- MusicBrainz has no group for one of them (or for either) and half of the
+  songs of **each** are the other's, or their titles differ by a disc's number
+  alone;
+- it has two groups, and four fifths of the songs of each are the other's: a
+  reissue, a remaster or a film of the concert it entered as a group of its own.
+
+A song is the other's where both files are one recording of MusicBrainz's, or
+one title where a file has none, and their lengths agree to two seconds.
+Anything less is two tiles, for a record seen twice is found and one inside
+another's tile is not. An album with no group goes to the record it is most like
+and never makes two groups one.
+
+The measure is MusicBrainz's own. Of two releases of one artist (848 owned ones
+asked) whose titles ask and whose tracklists differ, 92 pairs of 100 that share
+half of each are one group (19,082 pairs); 64 where four fifths of one alone are
+the other's; 25 where less than a fifth of either is. Of its 18,325 pairs of
+**two** groups whose titles ask, 485 share four fifths of each, and those looked
+at are one record held twice; the rest are a record beside its remixes, its
+single, a live album or another record of that name. Until
+2026-12-26 the title alone joined them all: 18 tiles of the master's library
+held two groups ("Orbital" of 1991 and "Orbital" of 1993), all 18 two records.
+
+Whose an album is, is read from its own primary artists, never from the page it
+is shown on: an artist's page also lists what others made with him, and two
+performers' records of one work are no editions of one.
+
+- **The id of a record is its primary edition's album id** (`group_id`), and the
+  editions' page takes any edition's (`release_groups.record_of`, the shelf's
+  own rule). An address from when a tile held more opens what is left: an album
+  alone opens as the album.
+- **The canon reads the titles alone** (`edition_clusters`,
+  `release_group_cluster`): whose group an album may take. It weighs the songs
+  itself, against MusicBrainz's releases, before it gives one. The pictures of a
+  folder read them too (`folder_pictures._one_album_s`): one that may be a
+  sleeve is no photo of the artist's.
 
 ### Our own similar artists are computed on the node
 

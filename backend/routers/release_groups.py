@@ -1,20 +1,22 @@
 """Release-group page endpoint.
 
-A logical album (a MusicBrainz release group) is spread across several `albums`
-rows — one per *edition* (a distinct tracklist: Standard / Deluxe / box set /
-orchestral re-recording). This serves the intermediate screen that lists those
-editions when there is more than one: a cover, the group name + credit, and a
-horizontal shelf of editions, each labelled with the part of its title that
-distinguishes it and its track count. Grouping + name simplification live in
-``backend/release_groups.py``; the group id is the primary edition's album id.
+A record is spread across several `albums` rows — one per *edition* (a distinct
+tracklist: Standard / Deluxe / box set / orchestral re-recording). This serves
+the intermediate screen that lists those editions when there is more than one: a
+cover, the record's name + credit, and a horizontal shelf of editions, each
+labelled with the part of its title that distinguishes it and its track count.
+What one record is + name simplification live in ``backend/release_groups.py``;
+its id is the primary edition's album id, and any edition's answers. An address
+kept from when a tile held more answers with what is left: an album alone, which
+the page opens as the album it is.
 """
 
 from fastapi import APIRouter, HTTPException
 
-from db_pool import db_query, db_query_one
+from db_pool import db_query
 from entity_hydration import album_headers
 from playback.queue import reach_params
-from release_groups import release_group_cluster, simplify_edition_name
+from release_groups import record_of, simplify_edition_name
 from sql_queries import album_away, rip_quality, song_count
 
 router = APIRouter(prefix="/api/release-groups", tags=["release-groups"])
@@ -22,15 +24,15 @@ router = APIRouter(prefix="/api/release-groups", tags=["release-groups"])
 
 @router.get("/{group_id}")
 def get_release_group(group_id: str) -> dict:
-    ids = release_group_cluster(group_id)
-    if not ids:
+    record = record_of(group_id)
+    if record is None:
         raise HTTPException(status_code=404, detail="release group not found")
 
     # One pass over the cluster's edition rows — quality / track-count / cover
     # subqueries mirror routers/albums.py so an edition reads like a mini album.
     rows = db_query(f"""
         SELECT al.id::text AS album_id, al.title, al.release_year AS year,
-               al.cover_url, al.musicbrainz_id::text AS rg_mbid,
+               al.cover_url,
                -- the variants' release label names the row only when every
                -- variant carries the same one: a folded rip pair (a vinyl and
                -- a remaster CD as variants of one album) has no single label
@@ -55,17 +57,10 @@ def get_release_group(group_id: str) -> dict:
                {album_away('al.id')} AS not_here
         FROM albums al
         WHERE al.id = ANY(%(ids)s::uuid[])
-    """, {"ids": ids, **reach_params()})
+    """, {"ids": record.ids, **reach_params()})
 
     by_id = {r["album_id"]: r for r in rows}
-    primary = by_id.get(ids[0]) or rows[0]    # cluster is primary-first
-
-    rg_name = None
-    if primary["rg_mbid"]:
-        nm = db_query_one("SELECT name FROM mb_release_group WHERE gid = %(g)s::uuid",
-                          {"g": primary["rg_mbid"]})
-        rg_name = nm["name"] if nm else None
-    rg_name = rg_name or primary["title"]
+    primary = by_id.get(record.ids[0]) or rows[0]
 
     # Whom the group is by: its primary edition's header, as that album's page
     credit = album_headers([primary["album_id"]])[primary["album_id"]]
@@ -74,7 +69,7 @@ def get_release_group(group_id: str) -> dict:
     for r in rows:
         # stored qualifier (canon-stamped) first; fall back to deriving it from the
         # title — so the page is correct even before the edition migration runs.
-        name = r["stored_edition"] or simplify_edition_name(r["title"], rg_name) or rg_name
+        name = r["stored_edition"] or simplify_edition_name(r["title"], record.name) or record.name
         editions.append({
             "album_id": r["album_id"],
             "edition_name": name,
@@ -92,7 +87,7 @@ def get_release_group(group_id: str) -> dict:
 
     return {
         "id": primary["album_id"],
-        "name": rg_name,
+        "name": record.name,
         "credit": credit,
         "cover": {"cover_id": primary["cover_id"],
                   "media_file_id": primary["media_file_id"],
