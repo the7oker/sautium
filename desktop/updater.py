@@ -238,6 +238,13 @@ def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30,
     return result
 
 
+# A road to origin that sends nothing for so long is given up: the next one is
+# asked, and whoever waits for the tree waits minutes, not a fetch's half hour.
+# Long enough for a proxy that reads a whole first fetch (25 MB) before it
+# hands on any of it.
+_STALLED_SECONDS = 300
+
+
 def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeout: int = 60,
                flushed: bool = False, road: Optional[dict] = None) -> subprocess.CompletedProcess:
     """A git command whose output stays the bytes git wrote: a signature
@@ -254,6 +261,7 @@ def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeou
         # In the environment, never on the command line, which every account
         # of the machine can read: a proxy's address may hold a password
         kwargs["env"] = dict(os.environ, **road)
+        own += ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={_STALLED_SECONDS}"]
         if sys.platform == "win32":
             # The bundled git verifies through Windows (schannel is its only
             # TLS), and by itself refuses a certificate whose revocation
@@ -285,8 +293,9 @@ def _ask_origin(args: List[str], cwd: Optional[str], stdin: bytes = b"", *, time
     proxy that takes no git, or one a program that is gone left in the
     settings, must not end the updates that arrive past it. Both within
     `timeout`, the first road within `patience` of it: a fetch, which may be
-    long, has none, for it goes by a road that has just answered. Where
-    neither does, the first one's word is the one told."""
+    long, has none, for it goes by a road that has just answered, and one that
+    stalls is given up (_STALLED_SECONDS). Where neither does, the first one's
+    word is the one told."""
     global _answered
     roads = proxies.for_child(_origin(cwd))
     if _answered == roads[-1]:

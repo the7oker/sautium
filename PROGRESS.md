@@ -1903,7 +1903,10 @@ proxy, a long path, a first start with no network.
   the environment alone, and where that fails once more without it
   (`updater._ask_origin`), as every launcher before asked: a proxy that takes
   no git must not end the updates that arrive past it. Both within one wait,
-  and the road that answered goes first at the check's next question. On
+  and the road that answered goes first at the check's next question; one that
+  sends nothing for five minutes is given up (`http.lowSpeedTime`), where a
+  stalled fetch held the tree for its half hour and the other road was never
+  tried. On
   Windows git takes a certificate whose revocation nobody answers for
   (`http.schannelCheckRevoke=best-effort`), as every other client of the node
   does: an antivirus or an office that reads TLS signs such ones.

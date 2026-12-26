@@ -715,17 +715,24 @@ def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
 @pytest.fixture
 def behind_a_proxy(world, monkeypatch):
     """The managed tree's origin on the web, and settings of the system that
-    name a proxy which takes no git; what each was asked."""
-    asked = {"origin": 0, "proxy": 0}
+    name a proxy which takes no git; what each was asked. `stalls`: it takes
+    git, and the answer to a fetch never comes."""
+    asked, ended = {"origin": 0, "proxy": 0, "stalls": False}, threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _any(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path.startswith("http://"):
                 asked["proxy"] += 1
-                self.send_error(403)
-                return
-            asked["origin"] += 1
+                if not asked["stalls"]:
+                    self.send_error(403)
+                    return
+                if b"command=fetch" in body:
+                    ended.wait(120)
+                    return
+                self.path = "/" + self.path.split("/", 3)[3]
+            else:
+                asked["origin"] += 1
             path, _, query = self.path.partition("?")
             told = {"GIT_PROJECT_ROOT": str(world.tmp), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
                     "QUERY_STRING": query, "REQUEST_METHOD": self.command,
@@ -759,6 +766,7 @@ def behind_a_proxy(world, monkeypatch):
     monkeypatch.setattr(updater, "_answered", None)
     git(world.managed, "remote", "set-url", "origin", f"{here}/origin.git")
     yield asked
+    ended.set()
     web.shutdown()
     web.server_close()
 
@@ -775,6 +783,21 @@ def test_updates_arrive_past_a_proxy_that_takes_no_git(world, behind_a_proxy, ca
     updater._answered = None
     assert world.check() is None
     assert "403" in caplog.records[-1].getMessage()         # the first road's word, not the second's 404
+
+
+def test_updates_arrive_past_a_proxy_that_answers_and_then_says_nothing(world, behind_a_proxy, monkeypatch):
+    """It answered what releases there are and stalled on the first of them:
+    the check held the tree for the fetch's half hour, and no road but this
+    was tried."""
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    behind_a_proxy["stalls"] = True
+    monkeypatch.setattr(updater, "_STALLED_SECONDS", 2)
+    found = []
+    look = threading.Thread(target=lambda: found.append(world.check()), daemon=True)
+    look.start()
+    look.join(60)
+    assert found and found[0].offered.name == "v0.2.0" and behind_a_proxy["origin"]
 
 
 def test_the_two_roads_to_origin_share_one_wait(monkeypatch):
