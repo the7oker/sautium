@@ -236,6 +236,48 @@ def test_the_word_is_kept_before_anything_ends(monkeypatch):
     assert _ended(job) and _is_stopped(job, store)
 
 
+@pytest.mark.parametrize("ran", ["a download", "a start's job"])
+def test_a_night_that_asked_its_mirror_as_a_person_cancelled_queues_nothing(monkeypatch, ran):
+    """It looked for their word before it asked, and the mirror took its time."""
+    job, store = _job(monkeypatch, (loader := _Loader("_cancel_night", latest="v2", loaded="v1")))
+    asked, answers, begun, over, queued = (threading.Event() for _ in range(5))
+
+    def latest():
+        asked.set()
+        assert answers.wait(WAIT)
+        return "v2"
+    loader.latest_version = latest
+    if ran == "a download":
+        def load(progress, force, hold):
+            loader.loads.append(1)
+            begun.set()
+            while True:
+                hold()
+                over.wait(0.01)
+        loader.download_and_load = load
+        job.start()
+    else:                                               # one that waits in the line, for the night to take it over
+        other, _ = _job(monkeypatch, (first := _Loader("_cancel_night_first", latest="v2", loaded="v1")))
+        first.download_and_load = lambda *a, **k: begun.set() or over.wait(WAIT) and {}
+        other.start()
+        left = [1]
+        loader.cut_short = loader.to_mend = lambda: bool(left)
+        loader.cut_on_disk = lambda: {"version": "v2"}
+        loader.mend = lambda progress: left.clear()
+        job.finish_cut()
+    assert begun.wait(WAIT)
+    night = threading.Thread(target=lambda: queued.set() if job.nightly_check(time.time() + 3600) else None)
+    night.start()
+    assert asked.wait(WAIT) and job.cancel()
+    if ran == "a download":
+        assert _ended(job)
+    answers.set()
+    night.join(WAIT)
+    over.set()
+    assert _ended(job) and not queued.is_set() and _is_stopped(job, store)
+    assert len(loader.loads) == (1 if ran == "a download" else 0) and store["test.last_check"]["outcome"] == "busy"
+
+
 def test_a_word_that_cannot_be_kept_cancels_nothing(monkeypatch):
     job, _store = _job(monkeypatch, (loader := _Loader("_cancel_unkept", latest="v2", loaded="v1")))
     load_meter.listening.set(True)

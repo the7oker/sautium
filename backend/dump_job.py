@@ -336,18 +336,20 @@ class DumpJob:
         load becomes the one asked for here, and downloads what that takes.
         One being cancelled is not the one asked for, nor can another begin
         before it has ended."""
-        with self.lock:
-            if self.state["cancelling"]:
-                raise StillCancelling()
-            running, taken = self.state["running"], self._from_disk and not force
-            if until is None:
-                self._until = None
-            if taken:
-                # One that finishes what is on the disk does it at any hour
-                self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
-            wished = until is None and running and not self._from_disk
-        if wished:
-            self._wished(True)
+        with self._wish_lock:                       # before a Cancel or after it, never amid one
+            self._refuse_night_if_stopped(until)
+            with self.lock:
+                if self.state["cancelling"]:
+                    raise StillCancelling()
+                running, taken = self.state["running"], self._from_disk and not force
+                if until is None:
+                    self._until = None
+                if taken:
+                    # One that finishes what is on the disk does it at any hour
+                    self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
+                wished = until is None and running and not self._from_disk
+            if wished:
+                self._wished(True)
         if taken:
             return self._notify()
         if running:
@@ -362,6 +364,7 @@ class DumpJob:
                 refusal = e
             if refusal is None or self.loader.to_mend():
                 with self._wish_lock:               # a Cancel comes after both
+                    self._refuse_night_if_stopped(until)
                     self._enqueue(force, until)
                     if until is None:
                         self._wished(True)
@@ -371,6 +374,13 @@ class DumpJob:
             self.state.update(phase="error", progress=f"Failed: {refusal}", error=str(refusal))
         self._notify()
         raise refusal
+
+    def _refuse_night_if_stopped(self, until: Optional[float]) -> None:
+        """Under `_wish_lock`: the night's check asked, and then waited for
+        its mirror, minutes where that is silent. Whoever cancelled the job
+        that ran meanwhile is not answered with another."""
+        if until is not None and self.stopped():
+            raise DumpBusy(f"{self.family}: cancelled while the night's check asked the mirror")
 
     def disk_budget(self) -> Dict[str, Any]:
         """The loader's, less what the jobs that run before this one have
