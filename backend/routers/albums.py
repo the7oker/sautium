@@ -58,7 +58,8 @@ _PICKED_FILES = f"""
 
 def _disc_names(album: dict, params: dict) -> dict:
     """{disc: the name its files' tag gives it}, of an owned album whose discs
-    are tagged each its own way ("Sunset"); empty for any other."""
+    are tagged each its own way ("Sunset"); empty for any other. A file that
+    is away says it only where none of the disc's is here."""
     if len({t["disc_number"] for t in album["tracks"]}) < 2:
         return {}
     from canon.card_names import disc_names
@@ -66,7 +67,8 @@ def _disc_names(album: dict, params: dict) -> dict:
         WITH picked AS ({_PICKED_FILES})
         SELECT DISTINCT ON (1) {song_disc('p')} AS disc, p.raw_album AS tag
           FROM picked p WHERE {song_disc('p')} IS NOT NULL
-         GROUP BY 1, 2 ORDER BY 1, count(*) DESC, 2""", params)})
+         GROUP BY 1, 2
+         ORDER BY 1, count(*) FILTER (WHERE p.why IS DISTINCT FROM 'away') DESC, count(*) DESC, 2""", params)})
 
 
 def _refused_folder(file_ids: list) -> Optional[dict]:
