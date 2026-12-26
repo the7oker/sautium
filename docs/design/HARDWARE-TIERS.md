@@ -1211,6 +1211,8 @@ the one who stopped a download and deleted it wants it no more than before; a
 restore drops it with the wish. What a stopped or a cut download keeps beside
 a database that is loaded is said with its size and deleted without the
 database (`DumpJob.delete_kept`); an update of 8 or 25 GB lay there unsaid.
+So is what a first load of the statistics keeps, its record with it: their
+tables hold what other nodes sent, and no row of its own.
 
 **A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
 `dump_common.disk_budget`): the archive's on the disk of the nearest folder

@@ -1145,14 +1145,14 @@ def test_a_databases_row_says_what_a_cancel_left_and_what_goes_on_from_it():
              ("mb", {**part, "kept_bytes": 0, "cut_bytes": None}),
              ("mb", {**part, **held, "auto_update": True, "missing_tables": ["mb_url"]}), ("mb", {**part, **begun}), ("lb", {**part, **begun}),
              ("mb", {"cut": True, "kept_bytes": 26, "cut_bytes": 26}), ("lb", {**held, "kept_bytes": 26}),
-             ("mb", {**held, "kept_bytes": 0})]
+             ("mb", {**held, "kept_bytes": 0}), ("lb", {**part, "cut": True, "load_cut": True})]
     cases = [(family, {"size": DUMP_SIZE, "catalogue": {}, "update": {}, **d}) for family, d in cases]
     stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtCompact = String, fmtBytes = n => n + ' GB', "
              "fmtRelative = String;\n")
     out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(([f, d]) => _dumpBlockHTML(f, d, "
                           "{ next_check_at: 1 }))));" % json.dumps(cases)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    first, loading, nothing, update, mb, lb, cut, beside, whole = json.loads(out.stdout)
+    first, loading, nothing, update, mb, lb, cut, beside, whole, sent = json.loads(out.stdout)
 
     def buttons(html):
         return re.findall(r'data-action="\w+-(update|kept-delete|delete)">([^<]+)<', html)
@@ -1163,6 +1163,9 @@ def test_a_databases_row_says_what_a_cancel_left_and_what_goes_on_from_it():
     assert buttons(first) == buttons(cut) == [("update", "Download"), ("kept-delete", "Delete download")]
     assert "You stopped the loading. Download finishes it." in loading
     assert buttons(loading) == [("update", "Download"), ("delete", "Delete catalogue")]
+    # the statistics that stand before their first load's end came from other nodes: this deletes none of them
+    assert "You stopped the loading. Download finishes it." in sent
+    assert buttons(sent) == [("update", "Download"), ("kept-delete", "Delete download")]
     assert "You stopped the download. Download starts it again." in nothing and "Not downloaded" in nothing
     assert buttons(nothing) == [("update", "Download")]
     assert "26 GB is kept: Update goes on from there, or starts again if there is a newer version by then." in update

@@ -648,6 +648,10 @@ def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
       sent.length = 0; answers = [200]; del.click(); await settle(); out.no = [[...sent], drawn];
       yes = true; answers = [409]; del.click(); out.busy = [await said(), drawn];
       sent.length = 0; answers = [200]; del.click(); out.gone = [await said(), [...sent], drawn];
+      await wake();
+      out.same = q('[data-action="mb-kept-delete"]') === del;
+      dumps = state({ running: false, progress: '' }, { stopped: true }); await wake();      // deleted on another page
+      out.elsewhere = [!q('[data-action="mb-kept-delete"]'), q('[data-mb-block]').textContent.includes('Update starts it again')];
       return [out, asked];
     }""", *DUMP_BLOCK, "let drawn = 0; const render = () => { drawn += 1; };", _function("escapeProfileHtml"))
     out, asked = out
@@ -658,6 +662,7 @@ def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
     assert out["kept"] is out["over"] is True
     assert out["loading"] == [[*was, [], *was], [["POST", "/api/settings/musicbrainz/cancel", None]]]
     assert out["cancelling"] == was and out["stopped"] == [True, True, True]
+    assert out["same"] and out["elsewhere"] == [True, True]
     assert out["no"] == [[], 0] and out["busy"] == [[["dump.delete", "Not deleted", "Refused here."]], 0]
     assert out["gone"] == [[], [["POST", "/api/settings/musicbrainz/kept/delete", None]], 1]
     assert asked == [["Delete the kept download?", "Delete"]] * 3

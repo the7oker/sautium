@@ -609,7 +609,11 @@ def disk_budget(*ahead) -> Dict:
 
 
 def delete_kept() -> int:
-    """The archive a download left, removed; the bytes freed."""
+    """The archive a download left, removed; the bytes freed. The record of a
+    load that was cut goes with it: that one changed no table in use, so with
+    its archive gone nothing of it is left to finish."""
+    from db_pool import db_execute
+    db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": LOADING_KEY})
     return dump_common.remove_files(_DATA, _ARCHIVES)
 
 

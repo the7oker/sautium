@@ -326,6 +326,31 @@ def test_the_kept_part_of_an_update_is_said_and_deleted_and_the_database_stays(l
     assert not list(load.data.glob("*.tar.*"))
 
 
+def test_a_first_load_of_the_statistics_that_was_stopped_is_a_kept_download(listenbrainz, monkeypatch):  # noqa: F811
+    """What stands in the tables came from other nodes, and no load has touched it: Delete statistics emptied it."""
+    monkeypatch.setattr("ml_stack.to_write", lambda: 0)
+    monkeypatch.setattr(lb, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
+    f, store = listenbrainz, {}
+    job = dump_job.DumpJob("listenbrainz", "lb_dump_load", "listenbrainz", read=store.get,  # noqa: F811
+                           write=store.__setitem__, notify=lambda: None)
+    f.empty()
+    f.node.cur.execute("INSERT INTO lb_recording VALUES (gen_random_uuid(), 7, 3, '{}', %s)", (f.old,))
+    f.publish(f.new)
+    made = Statements(job, monkeypatch)
+    made.begin("COPY lb_stage_recording FROM STDIN")
+    job.start()
+    assert _ended(job) and job.state["error"] is None
+    row = job.section()
+    assert row["stopped"] and row["load_cut"] and not row["loaded"] and row["kept_bytes"] == row["cut_bytes"] > 0
+    assert job.delete_kept() == row["kept_bytes"] and not list(f.data.glob("*.tar.*"))
+    row = job.section()
+    assert row["stopped"] and not row["cut"] and not row["load_cut"] and lb.load_cut() is None
+    assert f.node.one("SELECT sum(listen_count) FROM lb_recording") == 7
+    f.publish(f.new)
+    job.start()
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == f.new
+
+
 def _archive_of(node, change):  # noqa: F811
     """The update's core archive, `change`d: {member: its lines}."""
     path = Path(mb._dump_path("mbdump", NEW))

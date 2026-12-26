@@ -23297,9 +23297,10 @@
     // A load the machine's end cut: the node finishes it at its start; one it
     // could not finish is said until it is
     const cut = !!d.cut;
-    // Nothing but a download that did not come to its load: gone by itself,
-    // beside a database or before the first one
-    const keptAlone = !d.loaded && !!d.kept_bytes && !d.load_cut;
+    // Nothing but a download no table has a row of: gone by itself, beside a
+    // database or before the first one. The statistics' tables change place at
+    // a load's end, so what they hold before it other nodes sent
+    const keptAlone = !d.loaded && !!d.kept_bytes && (!d.load_cut || family === 'lb');
     const actions = running ? `
       ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
       <div data-${family}-cancel data-drawn="${escapeProfileHtml(_dumpCancelHTML(family, d.update))}">${_dumpCancelHTML(family, d.update)}</div>
@@ -23570,10 +23571,12 @@
         // job with no line = one started elsewhere, or here by a tap whose
         // answer was lost: re-render the block so the counts and the action
         // row catch up. So is one whose last failure is another by now: a
-        // download refused before it ran.
+        // download refused before it ran. And one with a kept part that was
+        // deleted on another page.
         const block = root.querySelector(`[data-${family}-block]`);
         const failed = block && block.querySelector('.action-progress.failed');
-        if (block && (!!line !== running || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
+        const gone = block && !running && !d.kept_bytes && block.querySelector(`[data-action="${family}-kept-delete"]`);
+        if (block && (!!line !== running || gone || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
           block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
         }
