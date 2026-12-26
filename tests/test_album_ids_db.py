@@ -117,6 +117,9 @@ def test_the_card_is_the_album_that_has_its_artists_id(node, imported, pick):  #
     assert _cards(node)[0][:2] == (_id(TAG), 1)     # until the canon has read whose the files are
     _rest(node)
     assert _cards(node) == [(album, 1, 4, 4, pick)]
+    node.cur.execute("SELECT array_agg(ar.name ORDER BY ar.name) AS names FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id")
+    # an owned album's artists are its files', a pick's the seed's
+    assert node.cur.fetchone()["names"] == (sorted([LEAD, *OTHERS]) if pick else [LEAD])
 
 
 def test_a_card_nothing_has_the_id_of_takes_it(node):  # noqa: F811
@@ -254,6 +257,27 @@ def test_all_that_hung_on_the_card_is_on_the_album(node):  # noqa: F811
                                     "words": "Three at one tide.", "rank": 7, "credited": [LEAD, *OTHERS]}
 
 
+def test_the_copy_an_hqplayer_holds_goes_with_the_card(node):  # noqa: F811
+    import scanner
+    _catalogue(node)
+    album = _row(node)
+    node.cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
+    box = node.cur.fetchone()["id"]
+    scanner.import_metadata([("/hqp/tide", {
+        "file_path": f"/hqp/tide/{n:02d}.flac", "title": t, "artist": TAG, "album_artist": TAG, "album": ALBUM, "year": 2004,
+        "track_number": n, "disc_number": 1, "duration_seconds": s, "file_format": "FLAC", "is_lossless": True,
+        "sample_rate": 44100, "bit_depth": 16}) for n, (t, s) in enumerate(SONGS, 1)],
+        sink=scanner.FileSink("hqplayer", box), stats={})
+    _rest(node)
+    assert _cards(node)[0][:2] == (album, 1)
+    node.bring(TAG, ALBUM, SONGS)
+    _rest(node)
+    assert _cards(node) == [(album, 2, 4, 4, True)]
+    node.cur.execute("SELECT count(*) AS n FROM hqp_library_files f JOIN album_variants v ON v.id = f.album_variant_id "
+                     "WHERE v.album_id = %s AND v.hqp_endpoint_id = %s", (album, box))
+    assert node.cur.fetchone()["n"] == 4
+
+
 def test_of_two_ratings_the_album_s_own_stays_and_the_other_is_said(node, caplog):  # noqa: F811
     _catalogue(node)
     album = _row(node)
@@ -297,6 +321,21 @@ def test_a_card_whose_artist_or_record_is_not_settled_stays_as_it_is(node, case)
         cur.execute("UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL, loose = true WHERE id = %s", (card,))
     with database.SessionLocal() as db:
         assert ids_of_a_tag(db) == []
+
+
+def test_the_card_stays_while_musicbrainz_has_not_answered(node):  # noqa: F811
+    """On a node fed by slices the reading of the credit and the group wait
+    for its word: so does the id."""
+    from canon import content
+    if not node.fake:
+        pytest.skip("the dump answers at once")
+    _catalogue(node)
+    album = _row(node)
+    node.bring(TAG, ALBUM, SONGS)
+    content.canonicalize_pending()
+    assert _cards(node) == [(_id(TAG), 1, 0, 0, False), (album, 0, 4, 0, True)]
+    _rest(node)
+    assert _cards(node) == [(album, 1, 4, 4, True)]
 
 
 def test_two_records_of_one_title_stay_two(node):  # noqa: F811
@@ -361,10 +400,22 @@ def test_various_artists_is_nobody(node):  # noqa: F811
         assert ids_of_a_tag(db) == [(_id("VA of Pärnu", "Summer"), _id("Various Artists", "Summer"))]
 
 
+def _left_out_of_a_share(node) -> set:  # noqa: F811
+    """The albums another node would not take of this one's: no name in the file makes their ids."""
+    import share
+    names = share._Names()
+    for section, sql in (("artists", "SELECT id::text AS id, name FROM artists"),
+                         ("albums", "SELECT id::text AS id, title, loose FROM albums"),
+                         ("album_artists", "SELECT album_id::text AS album_id, artist_id::text AS artist_id, role FROM album_artists")):
+        node.cur.execute(sql)
+        names.read(section, [dict(r) for r in node.cur.fetchall()])
+    return names.misnamed()["albums"]
+
+
 def test_the_start_step_wakes_the_artists_of_such_cards_once(node):  # noqa: F811
     """A node whose canon ran before: the card under its artist, the id the
-    tag's. The step only wakes; the pass gives the id, and the step run again
-    finds none."""
+    tag's, which a share's reader takes for a wrong one. The step only wakes;
+    the pass gives the id, and the step run again finds none."""
     import db_migrate
     from uuid_utils import artist_uuid
     _catalogue(node)
@@ -377,9 +428,11 @@ def test_the_start_step_wakes_the_artists_of_such_cards_once(node):  # noqa: F81
         mp.setattr(occurrence, "ids_follow_artists", lambda db, copies: (0, set()))
         _rest(node)
     assert (album, 1) not in [c[:2] for c in _cards(node)]
+    assert _left_out_of_a_share(node) == {_id(TAG)}
     assert db_migrate._wake_under_a_tags_id(node.cur.connection) == {"albums": 1, "artists": 1}
     node.cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL AND id = %s", (str(artist_uuid(LEAD)),))
     assert node.cur.fetchone()
     _rest(node)
     assert (album, 1, 4, 4, True) in _cards(node)
     assert db_migrate._wake_under_a_tags_id(node.cur.connection) == {"albums": 0, "artists": 0}
+    assert _left_out_of_a_share(node) == set()

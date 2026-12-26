@@ -2872,15 +2872,21 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     if st["bound"] and not dry_run:
         # An album has its group's name and genres in the pass that gave it the
         # group; a phantom of the group minted under another key folds into it
-        # (B-519)
+        # (B-519), and it goes into the row that has its artist's id
         try:
             bound = [r["id"] for r in db_query("""
                 SELECT DISTINCT aa.artist_id::text AS id FROM albums a
                   JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
                  WHERE a.id = ANY(%(ids)s::uuid[]) AND a.musicbrainz_id IS NOT NULL
                    AND a.mb_match_confidence IS DISTINCT FROM 'ai'""", {"ids": sorted({r["album_id"] for r in todo})})]
+            copies = [r["id"] for r in db_query("SELECT id FROM album_variants WHERE album_id = ANY(%(ids)s::uuid[])",
+                                                {"ids": sorted({r["album_id"] for r in todo})})]
             named = apply_editions(dry_run=False, artist_ids=bound, take_arriving=take_arriving, attach=False)
             st["folded"], st["failed"] = named["folded"], st["failed"] + named["anomalies"]
+            from canon.occurrence import ids_follow_artists
+            with SessionLocal() as db:
+                st["rekeyed"] = ids_follow_artists(db, copies)[0]
+                db.commit()
             materialize_artists_genres(bound)
         except Exception:
             st["failed"] += 1

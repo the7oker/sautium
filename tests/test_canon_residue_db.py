@@ -124,6 +124,28 @@ def test_two_performances_of_one_title_are_told_apart_by_length(node):
         assert _asked(cur, album) is None
 
 
+def test_an_album_it_binds_goes_into_the_row_that_has_its_artists_id(node):
+    """The files are tagged "Steve Reich & Musicians" and read as Steve
+    Reich's; the seed's pick of the group stands under his name. Until the
+    album had the group nothing said the two were one (CANON-WHOLE-1)."""
+    from uuid_utils import album_uuid
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        _group(s, cur, "Drumming", c, (100, -150, 120, -90), rg=HIGH)
+        tagged, pick = str(album_uuid("Drumming", "Steve Reich & Musicians")), str(album_uuid("Drumming", "Steve Reich"))
+        cur.execute("UPDATE albums SET id = %s WHERE id = %s", (tagged, album))
+        cur.execute("UPDATE album_variants SET raw_artist = 'Steve Reich & Musicians'")
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Drumming', %s, true)", (pick, HIGH))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT %s, id, 'primary' FROM artists", (pick,))
+        cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 7)", (pick,))
+        st = _residue()
+        assert (st["bound"], st["rekeyed"]) == (1, 1)
+        cur.execute("SELECT id::text, (SELECT count(*) FROM album_variants v WHERE v.album_id = a.id) FROM albums a")
+        assert cur.fetchall() == [(pick, 1)]
+
+
 def test_two_groups_too_close_to_tell_apart_abstain_with_both_named(node):
     conn, _fake = node
     with conn.cursor() as cur:

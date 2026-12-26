@@ -1559,10 +1559,17 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
     return st
 
 
+def _given(a: str) -> str:
+    """An album whose id is known elsewhere: another node gave the row, or the
+    seed picked it."""
+    from canon.identity import AUTHORED_ELSEWHERE
+    return f"({AUTHORED_ELSEWHERE.format(a=a)} OR EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = {a}.id))"
+
+
 # The albums (all, or those of `:copies`) that are under one artist, their
 # group (the evidence's, not the AI canon's) and what their copies' tags call
-# him. None whose id is known elsewhere (another node gave the row, the seed picked
-# it), none of a special-purpose artist (Various Artists), who is nobody.
+# him. No given one, and none of a special-purpose artist (Various Artists),
+# who is nobody.
 _CREDITED_ALBUMS_SQL = """
     SELECT a.id::text AS album, a.title, min(ar.name) AS name,
            CASE WHEN a.mb_match_confidence IS DISTINCT FROM 'ai' THEN a.musicbrainz_id::text END AS grp,
@@ -1574,7 +1581,6 @@ _CREDITED_ALBUMS_SQL = """
      WHERE a.id IN (SELECT album_id FROM album_variants
                      WHERE CAST(:copies AS int[]) IS NULL OR id = ANY(CAST(:copies AS int[])))
        AND NOT a.loose AND NOT {given}
-       AND NOT EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = a.id)
      GROUP BY a.id
     HAVING count(*) = 1 AND NOT bool_or(EXISTS (SELECT 1 FROM artist_mbids am
                                 WHERE am.artist_id = ar.id AND am.mbid = ANY(CAST(:nobody AS uuid[]))))
@@ -1593,10 +1599,9 @@ def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tu
     record MusicBrainz's evidence knows and keeps the tag's id, by which its
     next copy finds it — unless the copies of that very tag are at the other
     row already, which it joins as it would have by the id they had."""
-    from canon.identity import AUTHORED_ELSEWHERE
     from canon.match import SPECIAL_PURPOSE_ARTISTS
     due = [(r["album"], str(album_uuid(r["title"], r["name"])), r["grp"]) for r in db.execute(
-        text(_CREDITED_ALBUMS_SQL.format(given=AUTHORED_ELSEWHERE.format(a="a"))),
+        text(_CREDITED_ALBUMS_SQL.format(given=_given("a"))),
         {"copies": None if copies is None else list(copies),
          "nobody": list(SPECIAL_PURPOSE_ARTISTS)}).mappings()
         if r["album"] in {str(album_uuid(r["title"], t)) for t in r["tags"]}]
@@ -1641,7 +1646,17 @@ def ids_follow_artists(db: Session, copies: Sequence[int]) -> Tuple[int, Set[str
     if not due:
         return 0, set()
     for album, new in due:
+        # An owned album's artists are its files': MusicBrainz's others on the
+        # group's phantom are its album_credits (discography.fold_group_rows)
+        files = db.execute(text(f"""
+            SELECT aa.artist_id FROM album_artists aa JOIN albums n ON n.id = CAST(:new AS uuid)
+             WHERE aa.album_id = CAST(:album AS uuid) AND aa.role = 'primary' AND NOT {_given("n")}
+               AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = n.id)"""),
+            {"album": album, "new": new}).scalar()
         _update_album_uuid(db, album, new)
+        if files:
+            db.execute(text("DELETE FROM album_artists WHERE album_id = :a AND role = 'primary' AND artist_id <> :r"),
+                       {"a": new, "r": files})
     albums = sorted({new for _album, new in due})
     slots_onto_copies(db, albums)
     logger.info("albums under the id their artist makes, no longer the tag's: %d", len(due))
