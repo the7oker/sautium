@@ -59,6 +59,7 @@ HOLDERS = {
     ("backend/diag_node.py", "_record_started"): ("docker", 1),
     ("desktop/backend_serve.py", "announce_ready"): ("launched", 1),
     ("desktop/backend_serve.py", "listen_for_ready"): ("launcher", 1),
+    ("desktop/backend_serve.py", "steps_at_work"): ("launcher", 1),           # beside it, one at a time
     ("desktop/backend_serve.py", "LoopsStopped._send"): ("launcher", 1),
     ("desktop/launcher.py", "LauncherApp._record_node_started"): ("launcher", 1),
     ("desktop/launcher.py", "LauncherApp._tell_backend_key"): ("launcher", 1),
