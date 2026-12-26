@@ -33,7 +33,8 @@ disagree). The archive name carries the version for download resume.
 A load the end of its process cuts is finished at the next start where its
 archive is on the disk, as the MusicBrainz one is (dump_job.finish_cut): its working tables go (mend), and it
 runs again from the archive, which stays on the disk until it is done, or is no
-good (dump_common.refusing). Its
+good (dump_common.refusing). A person's Cancel cuts it the same way
+(dump_common.Cancelled), and it is finished when they ask for it. Its
 record (LOADING_KEY) says nothing of the tables in use, which stood whole all
 the while.
 """
@@ -51,7 +52,7 @@ from typing import Dict, Optional, Tuple
 import dump_common
 from desktop import db_init, dump_sizes, tls_trust
 from dump_common import (NO_HOLD, BadArchive, Hold, ProgressCb, ProgressReader, answered, change_place, copy_rows,
-                         discard_other_versions, download_resumable, empty_tables, load_lock, noop as _noop,
+                         discard_other_versions, download_resumable, empty_tables, ending, load_lock, noop as _noop,
                          reading, rebuild_indexes, record_load, refusing, silent, standing, table_stats, unlock_all,
                          verified)
 
@@ -299,6 +300,7 @@ def _stage(conn, path: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> Di
                     "artist_mbid uuid NOT NULL, listen_count bigint NOT NULL)")
 
     def _on_bytes(n: int) -> None:
+        hold.cancelled()                # the members between the two are read through as well
         # Compressed bytes consumed — honest, the bar simply stops where the
         # useful members end and the phase flips to aggregating.
         progress_cb({"phase": "loading", "pct": min(99, round(n / size * 100)) if size else 0})
@@ -348,7 +350,8 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
     to its commit. ``min(artist_mbids)``: the
     credit array is a property of the recording's MBID mapping, identical in
     every user's document — any one of them is the one. The fresh tables are
-    no reader's until the swap, so a pause between them shows nobody half."""
+    no reader's until the swap, so a pause between them shows nobody half, and
+    until it commits a Cancel leaves the old ones as they are."""
     progress_cb({"phase": "aggregating"})
     hold()
     with conn.cursor() as cur:
@@ -395,6 +398,7 @@ def _aggregate(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD
         cur.execute("ALTER INDEX lb_artist_new_pkey RENAME TO lb_artist_pkey")
         # The dropped tables took the assistant's grants with them.
         db_init.grant_assistant_reads(cur)
+        hold.finishing()
 
 
 def stream_load(version: str, progress_cb: ProgressCb = _noop,
@@ -415,10 +419,12 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
             # Session-level lock on a POOLED connection — released explicitly
             # (unlock_all in the finally), never on connection close.
             if not locked:
-                cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
+                with hold.ended_by(ending(conn)):
+                    cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
         try:
-            kept = _stage(conn, path, progress_cb, hold)
-            _aggregate(conn, version, progress_cb, hold)
+            with hold.ended_by(ending(conn)):
+                kept = _stage(conn, path, progress_cb, hold)
+                _aggregate(conn, version, progress_cb, hold)
         finally:
             unlock_all(conn)
         progress_cb({"phase": "analyzing"})
@@ -514,7 +520,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             return {"version": version, "loaded": True, "up_to_date": True}
         expected = answered(lambda: expected_sha256(url), hold)   # before the 25 GB, not after
         path = download(version, url, expected, progress_cb, hold)  # resumes a partial; complete → 416, instant
-    with load_lock(LB_LOAD_LOCK_KEY) as take_lock:
+    with load_lock(LB_LOAD_LOCK_KEY, hold) as take_lock:
         take_lock()
         held = stats()
         meanwhile = not force and held["loaded"] and held["version"] == version and load_cut() is None
@@ -553,6 +559,7 @@ def stats() -> Dict:
     recordings = by.get("lb_recording", {}).get("est_rows", 0)
     size, cut = sum(v["bytes"] for v in by.values()), load_cut()
     loaded = version is not None and recordings > 0
+    archives = dump_common.bytes_of(_DATA, _ARCHIVES)
     return {
         "loaded": loaded,
         "version": version,
@@ -560,7 +567,11 @@ def stats() -> Dict:
         "size_bytes": size,
         # A load begun and not ended: where none runs now it was cut. A first
         # one that never came to a table left no record: its archive tells of it
-        "cut": bool(cut or to_mend() or not loaded and dump_common.bytes_of(_DATA, _ARCHIVES)),
+        "cut": bool(cut or to_mend() or not loaded and archives),
+        # ...and whether it had come to its load
+        "load_cut": cut is not None,
+        # What a download brought and no load has taken yet
+        "kept_bytes": archives,
         # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
         "tables": len(by),
@@ -595,6 +606,11 @@ def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
     staging + the new tables, built beside the old ones until the swap."""
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables, _brought(stats()), ahead)
+
+
+def delete_kept() -> int:
+    """The archive a download left, removed; the bytes freed."""
+    return dump_common.remove_files(_DATA, _ARCHIVES)
 
 
 def delete_dump() -> Dict:

@@ -691,7 +691,8 @@ def test_a_job_queued_for_a_window_inside_the_quiet_hours_never_begins(monkeypat
 
 
 def test_a_load_under_way_holds_at_its_next_item_when_the_hours_begin(monkeypatch, quiet_hours):
-    hold = dump_job.Music(types.SimpleNamespace(_paused=lambda held: None, _said=lambda line: None))
+    hold = dump_job.Music(types.SimpleNamespace(_paused=lambda held: None, _said=lambda line: None,
+                                                in_hand=dump_job._Load()))
     assert hold.due()
     quiet_hours.set_quiet(None)
     assert not hold.due() and hold() is False
@@ -833,7 +834,7 @@ def mirror():
     server.server_close()
 
 
-class _Hold:
+class _Hold(dump_job.dump_common.Hold):
     """Music for the first `chunks` reads of the download, then none."""
 
     def __init__(self, chunks):
@@ -1164,9 +1165,7 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     watcher.autocommit = True
     states = []
 
-    class Hold:
-        def due(self): return False
-
+    class Hold(mb.dump_common.Hold):
         def __call__(self):
             with watcher.cursor() as cur:
                 cur.execute("SELECT a.state FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
@@ -1195,6 +1194,7 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
+    monkeypatch.setattr(mb, "_look", lambda a, v, cb, hold, in_process: steps.append(("look", a)))
     monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
     monkeypatch.setattr(mb, "load_cut", lambda: None)
@@ -1217,8 +1217,9 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()
-    assert steps[:len(archives)] == [("download", a) for a in archives]
-    assert steps[len(archives)] == ("lock",)
+    # ...and looked at, every one before the first is loaded
+    assert steps == [*(("download", a) for a in archives), *(("look", a) for a in archives), ("lock",),
+                     *(("load", a) for a in archives)]
 
 
 def dump_common_hold():

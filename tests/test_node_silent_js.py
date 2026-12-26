@@ -576,7 +576,8 @@ def test_a_databases_download_never_heard_gives_its_button_back_and_it_still_wor
     assert out["auto"] == [True, [SAID], False]
 
 
-DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpBlockHTML"),
+DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpCancelHTML"),
+              _function("_dumpStopped"), _function("_dumpBlockHTML"),
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
@@ -615,6 +616,51 @@ def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(ord
     }""".replace("ORDER", repr(order)), *DUMP_BLOCK)
     assert out == {"before": "Download", "pressed": "Starting…", "drawnOnce": True, "taken": ["Downloading…", []],
                    "after": ["Failed: no room Download", [["dump.update", "Could not start", "Refused here."]]]}
+
+
+def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
+    """Nothing in the row stopped a download of 25 GB (B-667)."""
+    out = _page(r"""async () => {
+      const asked = [];
+      let yes = false;
+      window.confirmDestructive = async d => { asked.push([d.title, d.confirmText]); return yes; };
+      const block = (u, d) => ({ loaded: true, auto_update: true, kept_bytes: 0, update: u, size: {}, catalogue: {}, ...d });
+      const state = (u, d) => ({ musicbrainz: block({ running: true, progress: 'Downloading… 4%', error: null, ...u }, d), window: {} });
+      dumps = state({ stops: 'download' });
+      const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);
+      _wireDump(root, 'mb'); _subscribeDumpStream(root);
+      const q = s => root.querySelector(s), b = () => q('[data-action="mb-cancel"]');
+      const press = async node => { answers = node; b().click(); return [b().textContent, b().disabled, await said(), b().textContent, b().disabled]; };
+      const out = { silent: await press([]), refused: await press([503]), late: await press([409]) };
+      const first = b();
+      dumps = state({ stops: 'download', progress: 'Downloading… 5%' }); await wake();
+      out.kept = b() === first;                                 // a tick draws no button under the finger
+      dumps = state({ stops: 'loading' }); await wake();
+      sent.length = 0;
+      out.loading = [await press([200]), [...sent]];
+      dumps = state({ stops: 'loading', cancelling: true }); await wake();
+      out.cancelling = [b().textContent, b().disabled];
+      dumps = state({ stops: null, progress: 'Matching artist and album names…' }); await wake();
+      out.over = !b();
+      dumps = state({ running: false, progress: '' }, { stopped: true, kept_bytes: 26 }); await wake();
+      const del = q('[data-action="mb-kept-delete"]'), row = q('[data-mb-block]').textContent.replace(/\s+/g, ' ');
+      out.stopped = [!b(), row.includes('26 is kept, and Update goes on from there.'), row.includes('Kept download26 · Delete')];
+      sent.length = 0; answers = [200]; del.click(); await settle(); out.no = [[...sent], drawn];
+      yes = true; answers = [409]; del.click(); out.busy = [await said(), drawn];
+      sent.length = 0; answers = [200]; del.click(); out.gone = [await said(), [...sent], drawn];
+      return [out, asked];
+    }""", *DUMP_BLOCK, "let drawn = 0; const render = () => { drawn += 1; };", _function("escapeProfileHtml"))
+    out, asked = out
+    was = ["Cancelling…", True]
+    assert out["silent"] == [*was, [SAID], "Cancel download", False]
+    assert out["refused"] == [*was, [["dump.cancel", "Not cancelled", "Refused here."]], "Cancel download", False]
+    assert out["late"][:3] == [*was, []]                        # it ended as they pressed: its end draws the block
+    assert out["kept"] is out["over"] is True
+    assert out["loading"] == [[*was, [], *was], [["POST", "/api/settings/musicbrainz/cancel", None]]]
+    assert out["cancelling"] == was and out["stopped"] == [True, True, True]
+    assert out["no"] == [[], 0] and out["busy"] == [[["dump.delete", "Not deleted", "Refused here."]], 0]
+    assert out["gone"] == [[], [["POST", "/api/settings/musicbrainz/kept/delete", None]], 1]
+    assert asked == [["Delete the kept download?", "Delete"]] * 3
 
 
 def test_a_queue_edit_the_node_refuses_is_said_unless_the_queue_itself_says_it():

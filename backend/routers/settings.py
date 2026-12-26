@@ -1267,7 +1267,7 @@ def _write(key: str, value: Any) -> bool:
 # progress surfaced in the Library payload, woken over the shared library
 # SSE channel; jobs of both families run one at a time on one worker.
 import dump_common
-from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
+from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck, StillCancelling
 
 
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
@@ -4929,6 +4929,25 @@ def _dump_delete(job: DumpJob) -> Dict[str, Any]:
     return {"success": True, **result}
 
 
+def _dump_cancel(job: DumpJob) -> Dict[str, Any]:
+    """Stop the family's download or load, wherever it is; what it fetched
+    stays on the disk for the next one."""
+    if not job.cancel():
+        raise HTTPException(status_code=409, detail="There is nothing left to cancel.")
+    return {"success": True}
+
+
+def _dump_delete_kept(job: DumpJob) -> Dict[str, Any]:
+    """Remove what a download left on the disk, the database beside it kept."""
+    try:
+        return {"success": True, "freed_bytes": job.delete_kept()}
+    except DumpBusy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except OSError as e:
+        logger.error("%s: the kept download was not deleted: %s", job.family, e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 def _dump_status(job: DumpJob) -> Dict[str, Any]:
     """Dump state + disk budget in one read — what the assistant's
     *_dump_status tool quotes before offering (or declining) a download —
@@ -4950,6 +4969,8 @@ def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
         raise HTTPException(status_code=507, detail=str(e))
     except dump_common.NoDatabase as e:
         raise HTTPException(status_code=503, detail=str(e))
+    except StillCancelling as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except DumpBusy:
         notify_library_subscribers()
         return {"success": True, "running": True}
@@ -4976,6 +4997,16 @@ def mb_update(force: bool = False) -> Dict[str, Any]:
     return _dump_update(mb_job, force)
 
 
+@router.post("/musicbrainz/cancel")
+def mb_cancel() -> Dict[str, Any]:
+    return _dump_cancel(mb_job)
+
+
+@router.post("/musicbrainz/kept/delete")
+def mb_delete_kept() -> Dict[str, Any]:
+    return _dump_delete_kept(mb_job)
+
+
 @router.put("/listenbrainz")
 def put_lb_prefs(req: DumpPrefs) -> Dict[str, Any]:
     return _dump_prefs(lb_job, req)
@@ -4994,6 +5025,16 @@ def lb_status() -> Dict[str, Any]:
 @router.post("/listenbrainz/update")
 def lb_update(force: bool = False) -> Dict[str, Any]:
     return _dump_update(lb_job, force)
+
+
+@router.post("/listenbrainz/cancel")
+def lb_cancel() -> Dict[str, Any]:
+    return _dump_cancel(lb_job)
+
+
+@router.post("/listenbrainz/kept/delete")
+def lb_delete_kept() -> Dict[str, Any]:
+    return _dump_delete_kept(lb_job)
 
 
 @router.get("/databases")

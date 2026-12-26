@@ -23158,6 +23158,7 @@
       // onto a volume that cannot finish.
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
       cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
+      stoppedUpdate: 'You stopped the loading. Part of the catalogue may still be the older version. Update finishes it.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23176,6 +23177,7 @@
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
       // Its tables change place both at once: the older ones stand whole
       cutUpdate: 'The last update did not finish. The older statistics are still in use. Update finishes it.',
+      stoppedUpdate: 'You stopped the loading. The older statistics are still in use. Update finishes it.',
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23247,9 +23249,11 @@
   }
 
   // A family's "Nightly check" row: when the node looks next, and when it
-  // last did and what it found. Empty while its automatic update is off.
+  // last did and what it found. Empty while its automatic update is off; after
+  // a Cancel the node checks nothing until the person asks for it again.
   function _dumpCheckHTML(d, w) {
     if (!d.auto_update) return '';
+    if (d.stopped) return `<div class="form-row stacked"><span class="form-label">Nightly check</span><div class="row-stack-value">waits until you press ${d.loaded ? 'Update' : 'Download'}</div></div>`;
     const next = w && w.next_check_at ? `next ${fmtUntil(w.next_check_at)}` : '';
     const found = d.last_check && DUMP_CHECK_OUTCOMES[d.last_check.outcome];
     const last = d.last_check && d.last_check.at
@@ -23262,6 +23266,22 @@
   // Why the last download of a family failed, while none runs
   function _dumpFailed(d) {
     return d.update && !d.update.running && d.update.error && !d.needs_newer ? 'Failed: ' + d.update.error : '';
+  }
+
+  // The running job's one button: what it stops changes with the phase, and
+  // there is none where a Cancel would stop nothing any more
+  function _dumpCancelHTML(family, update) {
+    if (!update.stops && !update.cancelling) return '';
+    return `<div class="btn-row single"><button class="btn btn-danger" data-action="${family}-cancel" ${update.cancelling ? 'disabled' : ''}>${
+      update.cancelling ? 'Cancelling…' : update.stops === 'loading' ? 'Cancel loading' : 'Cancel download'}</button></div>`;
+  }
+
+  // What the person's Cancel left, and what goes on from it
+  function _dumpStopped(copy, d) {
+    if (d.load_cut) return d.loaded ? copy.stoppedUpdate : 'You stopped the loading. Download finishes it.';
+    const button = d.loaded ? 'Update' : 'Download';
+    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept, and ${button} goes on from there.`
+      : `You stopped the download. ${button} starts it again.`;
   }
 
   function _dumpBlockHTML(family, d, w) {
@@ -23277,18 +23297,24 @@
     // A load the machine's end cut: the node finishes it at its start; one it
     // could not finish is said until it is
     const cut = !!d.cut;
+    // Nothing but a download that did not come to its load: gone by itself,
+    // beside a database or before the first one
+    const keptAlone = !d.loaded && !!d.kept_bytes && !d.load_cut;
     const actions = running ? `
       ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
+      <div data-${family}-cancel data-drawn="${escapeProfileHtml(_dumpCancelHTML(family, d.update))}">${_dumpCancelHTML(family, d.update)}</div>
       <div class="action-progress" data-progress-for="${family}">${escapeProfileHtml(progress || 'Working…')}</div>
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
-      ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>' : cut ? `<div class="action-progress">${d.loaded
+      ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>'
+        : d.stopped ? `<div class="action-progress">${escapeProfileHtml(_dumpStopped(copy, d))}</div>` : cut ? `<div class="action-progress">${d.loaded
         ? copy.cutUpdate : 'The last load was cut short. Download finishes it.'}</div>` : ''}
-      ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
+      ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update && !d.stopped ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
       <div class="btn-row${d.loaded || cut ? '' : ' single'}">
         <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
-        ${d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
+        ${keptAlone ? `<button class="btn btn-secondary" data-action="${family}-kept-delete">Delete download</button>`
+          : d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
       </div>`;
     return `<section class="settings-group">
       <div class="profile-group-label">${copy.label}</div>
@@ -23296,8 +23322,9 @@
         <div class="mb-pitch">${copy.pitch(d)}</div>
         <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
         <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}`
-          : cut ? `Cut short · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
+          : cut ? `${d.stopped ? 'Stopped' : 'Cut short'} · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
+        ${d.loaded && d.kept_bytes ? `<div class="form-row"><span class="form-label">Kept download</span><span class="form-value">${escapeProfileHtml(fmtBytes(d.kept_bytes))} · <button class="btn-link" data-action="${family}-kept-delete">Delete</button></span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div data-${family}-check data-drawn="${escapeProfileHtml(_dumpCheckHTML(d, w))}">${_dumpCheckHTML(d, w)}</div>
@@ -23312,25 +23339,23 @@
     onA(`[data-action="${family}-update"]`, async () => {
       // Button → progress UI in place; SSE animates from here. No render().
       await drawnAhead(drawProgress(root.querySelector(`[data-${family}-actions]`),
-        `<div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
+        `<div data-${family}-cancel></div><div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
         () => fetch(`${base}/update`, { method: 'POST' }), { key: 'dump.update', title: 'Could not start' });
     });
-    onA(`[data-action="${family}-delete"]`, (e) => onceInFlight(e.currentTarget, async () => {
-      const ok = await window.confirmDestructive({
-        title: copy.deleteTitle,
-        message: copy.deleteMessage,
-        confirmText: 'Delete',
-      });
-      if (!ok) return;
-      const r = await fetch(`${base}/delete`, { method: 'POST' });
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'dump.delete', title: 'Not deleted',
-                        text: escapeProfileHtml(d.detail || 'Unknown error') });
-        return;
-      }
-      render();
+    // Drawn anew as the phase changes: heard on what holds it
+    root.querySelector(`[data-${family}-actions]`).addEventListener('click', async e => {
+      const cancel = e.target.closest(`[data-action="${family}-cancel"]`);
+      // 409: it ended as they pressed, and its own end draws the block again
+      if (cancel) await drawnAhead(drawLabel(cancel, 'Cancelling…'), () => fetch(`${base}/cancel`, { method: 'POST' }),
+                                   { key: 'dump.cancel', title: 'Not cancelled', shown: [409] });
+    });
+    const deletes = (action, path, title, message) => onA(`[data-action="${action}"]`, (e) => onceInFlight(e.currentTarget, async () => {
+      const ok = await window.confirmDestructive({ title, message, confirmText: 'Delete' });
+      if (ok && await takenOrSaid(await fetch(base + path, { method: 'POST' }), 'dump.delete', 'Not deleted')) render();
     }));
+    deletes(`${family}-delete`, '/delete', copy.deleteTitle, copy.deleteMessage);
+    deletes(`${family}-kept-delete`, '/kept/delete', 'Delete the kept download?',
+            'Only the downloaded files are deleted. The next download starts from the beginning.');
     // The browser's zone rides along: a window never set is read in it
     onA(`[data-action="${family}-auto"]`, (e) => flipSwitch(e.currentTarget, `${family}.auto`, want =>
       fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want, zone: _browserZone() }) })));
@@ -23526,6 +23551,12 @@
           const fill = bar.querySelector('.fill');
           if (pct == null) { bar.classList.add('indeterminate'); if (fill) fill.style.width = ''; }
           else { bar.classList.remove('indeterminate'); if (fill) fill.style.width = pct + '%'; }
+        }
+        const cancel = root.querySelector(`[data-${family}-cancel]`);
+        const cancelHTML = _dumpCancelHTML(family, d.update || {});
+        if (cancel && cancel.dataset.drawn !== cancelHTML) {
+          cancel.innerHTML = cancelHTML;
+          cancel.dataset.drawn = cancelHTML;
         }
         // The nightly check's row follows the node's wake (a check made, the
         // next one computed, the switch turned) — only where its words moved

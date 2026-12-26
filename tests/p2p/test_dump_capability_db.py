@@ -101,6 +101,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     def stream_load(archive, version, cb, **kw):
         if archive == archives[0]:                 # the load's COPY, once for all its archives
             _fill(conn)
+    monkeypatch.setattr(mb_dump_load, "_look", lambda *a: None)
     monkeypatch.setattr(mb_dump_load, "stream_load", stream_load)
     monkeypatch.setattr(mb_dump_load, "load_genre_list", lambda cb: 0)
     monkeypatch.setattr(genres, "refresh_album_mb_genres", lambda cb: None)

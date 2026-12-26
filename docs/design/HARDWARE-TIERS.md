@@ -1144,7 +1144,7 @@ failed. A download a person asked for, in the setup or at the button, is another
 road (since 2026-12-26, DUMP-ROOM-3): the job may wait for the music, the quiet
 hours or the network for hours, and the wish was over once it was queued. The
 node keeps it (`<family>.dump_wished`, `DumpJob._wished`) until the job begins
-to download or to load, ends, or is refused, or until Delete or a restore; the
+to download or to load, ends, or is refused, or until a Cancel, Delete or a restore; the
 next start queues it again, asks the disk first, and says a refusal in the row
 once. A load cut under 0.3.19 or before kept no record: where
 indexes are missing and the completion marker stands, the mending writes one of
@@ -1174,6 +1174,38 @@ database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete
 removes it. No start goes on with a download by itself: until its load begins
 there is no record of it.
+
+**A person's Cancel cuts a job as the machine's end does, and puts it right at
+once** (since 2026-12-26, DUMP-CANCEL-1; `DumpJob.cancel`; until then nothing
+stopped a download of 25 GB but the node's own end). There is no second way to
+stop: what the loads already leave for a cut — the record, the archives, the
+saved definitions of the indexes — is what a Cancel leaves, and the same
+`mend` drops the working tables and builds the lost indexes, there and then
+and not at a next start that may be weeks away. The word reaches the job where
+it stands (`dump_common.Hold`): in the line, in a wait for the music or for the
+mirror, at the next chunk of a download, block of a checksum or batch of rows;
+a transfer that stalls is hung up, and a statement in the server, or a wait
+there for a backup or for the load's lock, ends with its session, as a node's
+end ends the waiting ones (`ended_by`, `db_pool.end_session`). Such a
+statement works on tables nobody reads yet. The plain indexes of a table that
+is in use already are built to the last, minutes for the largest. After the
+last table, or the statistics' swap, a Cancel is not taken and the row offers
+none (`Hold.finishing`). It belongs to one job (`dump_job._Load`): pressed as
+that job ends it is refused, and it never reaches the next.
+
+What it leaves is said as it is. No table is half made: MusicBrainz's change
+place one by one, so its catalogue may hold two versions, each table whole and
+with its indexes, under the record as after any cut; where none had changed
+place yet the record goes, for a person may leave it at that for weeks, and
+the version held is whole and served on. ListenBrainz's change
+place both at once, so the older ones answer. **It is the person's word**
+(`<family>.dump_stopped`, written before anything ends): no start and no
+night's check takes the download or the load up again, and the check does not
+ask the mirror, until Download or Update is pressed. It outlasts Delete, for
+the one who stopped a download and deleted it wants it no more than before; a
+restore drops it with the wish. What a stopped or a cut download keeps beside
+a database that is loaded is said with its size and deleted without the
+database (`DumpJob.delete_kept`); an update of 8 or 25 GB lay there unsaid.
 
 **A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
 `dump_common.disk_budget`): the archive's on the disk of the nearest folder
@@ -1233,6 +1265,14 @@ MusicBrainz changed its schema, and the versions after it have them so
 (`dump_common.NewerFormat`). Nothing is removed and nothing fetched, by the
 night's check, a start or an Update, until another Sautium runs: that one finds
 the archive on the disk. The row says "The newest one needs a newer Sautium".
+It is seen before the first table changes place (since 2026-12-26,
+DUMP-CANCEL-1, B-669; `mb_dump_load._look`): seen as the table it is in was
+copied, the ones before it were of the new version already, and the node
+served no slice of its catalogue until that other Sautium came. An archive
+names its schema at its start (`SCHEMA_SEQUENCE`): under the number our columns
+were taken from the load begins at once, under another or none the archive is
+read through first, its rows measured against the tables, a second unpacking
+that one load pays. A table missing from it is found there too.
 Of a partial another process began
 the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
 `dump_common._TAIL`): a power cut leaves a file its length and not its last

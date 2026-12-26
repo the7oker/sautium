@@ -22,6 +22,13 @@ switch, QUIET-PI-1's second reason), so on a node that keeps them a job begins
 only outside them; where the person never set the window it opens at their
 end (``NightlyCheck.window``).
 
+A person's Cancel (``DumpJob.cancel``) makes the cut the node's end would:
+the loader is left at the next boundary it asks its hold at, or its session is
+ended in the server as the node's stop ends one, and what the cut leaves is put
+right at once by what the next start would do it with (``mend``). It is their
+word on the family until they press Download or Update: neither the night's
+check nor a start takes the download up again.
+
 Settings access and the wake are injected (``read``/``write``/``notify``)
 because this module is imported by routers/settings, which owns them.
 """
@@ -31,6 +38,7 @@ import logging
 import queue
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
@@ -56,6 +64,13 @@ _ONE_NIGHT_S = 12 * 3600.0
 
 class DumpBusy(RuntimeError):
     """A job of this family is already queued or running."""
+
+
+class StillCancelling(RuntimeError):
+    """A download asked for while the last one's Cancel is being done."""
+
+    def __init__(self):
+        super().__init__("The last one is still being cancelled. Try again in a moment.")
 
 
 class InsufficientDisk(RuntimeError):
@@ -103,11 +118,14 @@ _worker: Optional[threading.Thread] = None
 
 def _drain() -> None:
     while True:
-        job, force = _queue.get()
+        job, force, load = _queue.get()
         try:
-            job.run(force)
+            if job.begins(load):            # else a Cancel took it out of the line
+                try:
+                    job.run(force)
+                finally:
+                    _line.remove(job)
         finally:
-            _line.remove(job)
             _queue.task_done()
 
 
@@ -119,22 +137,66 @@ def _ensure_worker() -> None:
             _worker.start()
 
 
+class _Load:
+    """One job from the queue to its end. A Cancel is of the one in hand, so
+    none that comes late reaches the next."""
+
+    def __init__(self):
+        self.begun = False                  # the worker has it
+        self.cancelled = False
+        self.over = False                   # it ends well, whatever is asked (Hold.finishing)
+        self.end: Optional[Callable[[], None]] = None   # Hold.ended_by's, under `ending`
+        self.ending = threading.Lock()
+
+
 class Music(dump_common.Hold):
     """A job's hold on the music and the quiet hours: HQPlayer playing here,
     or the hours beginning (load_meter.listening, `quiet`), holds the load at
-    its next item boundary, and the job's row says so."""
+    its next item boundary, and the job's row says so. A person's Cancel ends
+    the load there, and a wait there too."""
 
     def __init__(self, job: "DumpJob"):
         self._job = job
 
     def due(self) -> bool:
         from desktop.p2p import load_meter
+        self.cancelled()
         return load_meter.listening.holds(quiet=True)
 
     def __call__(self) -> bool:
         from desktop.p2p import load_meter
-        return load_meter.listening.hold(on_wait=self._job._paused, on_line=self._job._said,
-                                         quiet=True)
+        self.cancelled()
+        waited = load_meter.listening.hold(stop=lambda: self._job.in_hand.cancelled, on_wait=self._job._paused,
+                                           on_line=self._job._said, quiet=True)
+        self.cancelled()
+        return waited
+
+    def cancelled(self) -> None:
+        if self._job.in_hand.cancelled:
+            raise dump_common.Cancelled()
+
+    def finishing(self) -> None:
+        with self._job.lock:
+            self.cancelled()
+            self._job.in_hand.over = True
+        self._job._notify()                 # the row's button goes
+
+    @contextmanager
+    def ended_by(self, end: Callable[[], None]):
+        load = self._job.in_hand
+        with load.ending:
+            load.end = end
+        try:
+            self.cancelled()                # taken before `end` was there to be called
+            yield
+            self.cancelled()                # ended, perhaps, behind the block's last word
+        except Exception as e:
+            if load.cancelled and not isinstance(e, dump_common.Cancelled):
+                raise dump_common.Cancelled() from e
+            raise
+        finally:
+            with load.ending:               # `end` is not called for what comes after the block
+                load.end = None
 
     def offline(self, seconds: float) -> bool:
         return self._job._offline(seconds)
@@ -144,10 +206,14 @@ class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
     ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget(*ahead)``,
     ``to_write()``, ``cut_bytes(stats)``, ``cut_short()``, ``cut_on_disk()``, ``to_mend()``, ``mend(progress_cb)``,
-    ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
+    ``delete_kept()``, ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
     loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
+    _TABLE_PHASES: FrozenSet[str] = frozenset({"loading", "aggregating", "indexing", "analyzing"})
+    # What a job that ended with nothing to say leaves in `state`
+    _ENDED = {"running": False, "phase": "", "progress": "", "pct": None, "waiting": False,
+              "finishes_cut": False, "cancelling": False}
 
     def __init__(self, family: str, loader_module: str, settings_prefix: str, *,
                  read: Callable[[str], Any], write: Callable[[str, Any], None],
@@ -168,14 +234,17 @@ class DumpJob:
         self._from_disk = False
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
                                       "pct": None, "error": None, "waiting": False,
-                                      "finishes_cut": False}
+                                      "finishes_cut": False, "cancelling": False}
         self.lock = threading.Lock()
         # A person's wish for a download, stored until the job begins one
         # (_wished): a node that restarts before that asks for it again
         # (finish_cut). `_begun`: the job in hand has
         self._wish_key = f"{settings_prefix}.dump_wished"
         self._begun = True
-        self._wish_lock = threading.Lock()
+        # The opposite wish: a person cancelled the last one (cancel)
+        self._stop_key = f"{settings_prefix}.dump_stopped"
+        self._wish_lock = threading.RLock()
+        self.in_hand = _Load()
         self.music = Music(self)
         self._resume_text = ""
 
@@ -223,7 +292,7 @@ class DumpJob:
                     f"({update.get('downloaded_mb', 0)}/{update.get('total_mb', 0)} MB)")
         elif phase == "verifying":
             pct = update.get("pct")
-            text = f"Verifying the download… {pct or 0}%"
+            text = "Verifying the download…" if pct is None else f"Verifying the download… {pct}%"
         elif phase == "loading":
             pct = update.get("pct", 0)
             text = f"Loading database… {pct}%{suffix}"
@@ -264,8 +333,12 @@ class DumpJob:
         the end of the night's window a nightly check queued it in — it begins
         only before then (a person's Update has none, and lifts that of the
         night's job it finds waiting). A job of the start's not come to its
-        load becomes the one asked for here, and downloads what that takes."""
+        load becomes the one asked for here, and downloads what that takes.
+        One being cancelled is not the one asked for, nor can another begin
+        before it has ended."""
         with self.lock:
+            if self.state["cancelling"]:
+                raise StillCancelling()
             running, taken = self.state["running"], self._from_disk and not force
             if until is None:
                 self._until = None
@@ -288,9 +361,10 @@ class DumpJob:
             except dump_common.NoDatabase as e:
                 refusal = e
             if refusal is None or self.loader.to_mend():
-                self._enqueue(force, until)
-                if until is None:
-                    self._wished(True)
+                with self._wish_lock:               # a Cancel comes after both
+                    self._enqueue(force, until)
+                    if until is None:
+                        self._wished(True)
                 return
         with self.lock:
             self._refuse_if_running()
@@ -314,9 +388,15 @@ class DumpJob:
         bad = self._read(f"{self.prefix}.dump_refused")
         return bool(bad and bad.get("newer_than") == dump_common.SAUTIUM)
 
+    def stopped(self) -> bool:
+        """Whether a person cancelled the family's last download or load, and
+        has asked for none since."""
+        return bool(self._read(self._stop_key))
+
     def _on_disk(self) -> bool:
-        """Whether a load that was cut can be finished with nothing fetched."""
-        return self.loader.cut_on_disk() is not None and not self._needs_newer()
+        """Whether a load that was cut can be finished with nothing fetched,
+        and nobody cancelled it."""
+        return self.loader.cut_on_disk() is not None and not self._needs_newer() and not self.stopped()
 
     def finish_cut(self) -> None:
         """At the backend's start: what a load that the last one's end cut —
@@ -348,12 +428,78 @@ class DumpJob:
         with self.lock:
             self._refuse_if_running()
             self._until, self._from_disk, self._begun = until, from_disk, False
+            self.in_hand = load = _Load()
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
-        _line.append(self)
-        _queue.put((self, bool(force)))
+            _line.append(self)
+        _queue.put((self, bool(force), load))
         _ensure_worker()
         self._notify()
+
+    def begins(self, load: _Load) -> bool:
+        """Whether `load`, come to its turn, is run: not one cancelled in the line."""
+        with self.lock:
+            load.begun = not load.cancelled
+            return load.begun
+
+    def _stops(self) -> Optional[str]:
+        """What a Cancel would stop now, a "download" or a "loading"; under
+        `lock`. Nothing where one is being done, where the load is past it
+        (Hold.finishing), and of the start's job that only puts right what a
+        cut load left."""
+        if not self.state["running"] or self.in_hand.cancelled or self.in_hand.over:
+            return None
+        if self._from_disk and not self.state["finishes_cut"]:
+            return None
+        return "loading" if self.state["finishes_cut"] or self.state["phase"] in self._TABLE_PHASES else "download"
+
+    def cancel(self) -> bool:
+        """A person's Cancel. False where nothing runs that it would stop: a
+        load that came to its end as they pressed is loaded. Their word is
+        stored before anything ends, so a node that goes off meanwhile takes
+        nothing up at its next start. One in the line leaves it here, or stays
+        as a start's job where a cut load's tables wait to be put right; one
+        that runs ends itself (Music, run)."""
+        with self._wish_lock:
+            with self.lock:
+                load = self.in_hand
+                if self._stops() is None:
+                    return self.state["cancelling"]
+            mends = not load.begun and self.loader.to_mend()
+            self._keep(self._stop_key, True)
+            self._keep(self._wish_key, False)
+            with self.lock:
+                late = load.over
+                if load.begun and not late:
+                    load.cancelled = True
+                    self.state["cancelling"] = self.state["running"] and self.in_hand is load
+                elif mends:
+                    self._from_disk, self.state["finishes_cut"] = True, False
+                elif not load.begun:
+                    load.cancelled, self._from_disk = True, False
+                    self.state.update(self._ENDED)
+                    _line.remove(self)
+            if late:
+                self._keep(self._stop_key, False)
+                return False
+        if load.cancelled and load.begun:
+            from desktop.p2p import load_meter
+            load_meter.listening.interrupt()
+            _word.set()
+            with load.ending:
+                if load.end:
+                    load.end()
+        self._notify()
+        return True
+
+    def _loaded(self) -> None:
+        """The loader is done. One that found nothing to do never came to
+        where a Cancel is no longer taken: there it stopped nothing."""
+        with self._wish_lock:
+            with self.lock:
+                self.in_hand.over, self.in_hand.cancelled = True, False
+                self.state["cancelling"] = False
+            self._keep(self._stop_key, False)
 
     def _leaves(self, loads: bool = False) -> bool:
         """Whether the start's job ends here, nothing on the disk to finish
@@ -365,7 +511,7 @@ class DumpJob:
         with self.lock:
             leaves = self._from_disk and not on_disk
             if leaves:
-                self.state.update(running=False, phase="", progress="", pct=None, finishes_cut=False)
+                self.state.update(self._ENDED)
             if leaves or loads:
                 self._from_disk = False
             return leaves
@@ -384,6 +530,7 @@ class DumpJob:
             loader = self.loader
             if loader.cut_short():
                 loader.mend(self.progress)
+                self.music.cancelled()
                 left = self._leaves()
                 if left:
                     return logger.info("%s: what the cut load left is put right", self.family)
@@ -398,14 +545,15 @@ class DumpJob:
             # check queued (NightlyCheck interrupts the switch there), and
             # such a job begins only inside it
             from desktop.p2p import load_meter
-            load_meter.listening.hold(stop=lambda: _past(self._until), on_wait=self._waiting,
-                                      on_line=self._said, quiet=True)
+            load_meter.listening.hold(stop=lambda: self.in_hand.cancelled or _past(self._until),
+                                      on_wait=self._waiting, on_line=self._said, quiet=True)
+            self.music.cancelled()
             with self.lock:
                 # Decided and left in one: a person's Update finds the job and
                 # lifts its end, or finds none and queues its own
                 left = _past(self._until)
                 if left:
-                    self.state.update(running=False, phase="", progress="", pct=None)
+                    self.state.update(self._ENDED)
             if left:
                 logger.info("%s update not begun: the night's window ended first — "
                             "the next window's check queues it again", self.family)
@@ -415,6 +563,7 @@ class DumpJob:
             if left:
                 return
             result = loader.download_and_load(self.progress, force=force, hold=self.music)
+            self._loaded()
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())
             logger.info("%s dump loaded: %s", self.family, result)
             if self._post_load:
@@ -422,11 +571,18 @@ class DumpJob:
             self.progress({"phase": "done"})
         except Exception as e:
             # Another night's: its check says it, and the row has not failed
-            left = _past(self._until) and dump_common.silent(e)
+            cancelled = self.in_hand.cancelled
+            left = not cancelled and _past(self._until) and dump_common.silent(e)
             with self.lock:
-                self.state.update({"running": False, "phase": "", "progress": "", "pct": None} if left
-                                  else {"error": str(e), "progress": f"Failed: {e}"})
-            if left:
+                if not cancelled:
+                    self.state.update(self._ENDED if left else {"error": str(e), "progress": f"Failed: {e}"})
+            if cancelled:
+                # Cancelled, or what broke as it was: its session was ended under it
+                meant = isinstance(e, dump_common.Cancelled)
+                logger.log(logging.INFO if meant else logging.WARNING, "%s: cancelled by a person%s", self.family,
+                           "" if meant else f", and the load ended with: {e}")
+                self._put_right()
+            elif left:
                 self._note_check("unreachable")
             else:
                 logger.error("%s update failed: %s", self.family, e, exc_info=True)
@@ -438,8 +594,23 @@ class DumpJob:
                     logger.error("%s: the download asked for could not be marked as over, the next start "
                                  "asks for it again: %s", self.family, e)
                 with self.lock:
-                    self.state["running"] = self._from_disk = False
+                    self.state["running"] = self.state["cancelling"] = self._from_disk = False
             self._notify()
+
+    def _put_right(self) -> None:
+        """What a cancelled load left in the database, as the next start puts
+        right what a cut one did: that start is days away, and a table may
+        stand without its indexes."""
+        said = {**self._ENDED, "running": True, "cancelling": True}        # run's own last word ends both
+        try:
+            if self.loader.cut_short():
+                self.loader.mend(self.progress)
+        except Exception as e:
+            logger.error("%s: what the cancelled load left is put right at the next start: %s",
+                         self.family, e, exc_info=True)
+            said["error"] = str(e)
+        with self.lock:
+            self.state.update(said)
 
     def _wished(self, wished: bool) -> None:
         """A person's wish is stored while the job in hand has not begun to
@@ -447,11 +618,16 @@ class DumpJob:
         a cut is the row's to say, and no start downloads gigabytes by
         itself."""
         with self._wish_lock:
+            if wished:
+                self._keep(self._stop_key, False)
             if self._begun:
                 return
             self._begun = not wished
-            if bool(self._read(self._wish_key)) != wished:
-                self._write(self._wish_key, wished)
+            self._keep(self._wish_key, wished)
+
+    def _keep(self, key: str, value: bool) -> None:
+        if bool(self._read(key)) != value:
+            self._write(key, value)
 
     def _waiting(self, held: bool) -> None:
         """Waiting for the music or the hours' end is queued, not loading:
@@ -500,6 +676,7 @@ class DumpJob:
         _word.clear()
         with self.lock:
             self.state.update(phase=phase, progress=progress, waiting=False)
+        self.music.cancelled()
         self._ask_room()
         return True
 
@@ -510,11 +687,23 @@ class DumpJob:
         self._notify()
 
     def delete(self) -> Dict:
+        """The database and what a download left, gone. A Cancel stands past
+        it: the automatic update fetches nothing they stopped."""
         with self.lock:
             if self.state["running"]:
                 raise DumpBusy(f"{self.family} update running")
         self._write(self._wish_key, False)
         return self.loader.delete_dump()
+
+    def delete_kept(self) -> int:
+        """What a download brought and no load has taken, without the database
+        beside it; under the lock, so that none begins on it meanwhile."""
+        with self.lock:
+            if self.state["running"]:
+                raise DumpBusy(f"{self.family} update running")
+            freed = self.loader.delete_kept()
+        self._notify()
+        return freed
 
     # ── reads ────────────────────────────────────────────────────────────────
 
@@ -526,7 +715,8 @@ class DumpJob:
             logger.warning("%s stats failed: %s", self.family, e)
             st = {"loaded": False, "version": None, "total_records": 0, "size_bytes": 0}
         with self.lock:
-            update = dict(self.state)
+            # What a Cancel would stop now, for the words on its button
+            update = {**self.state, "stops": self._stops()}
         # The last load was cut before its end and nothing finishes it now
         cut = bool(st.get("cut")) and not update["running"]
         return {
@@ -538,6 +728,13 @@ class DumpJob:
             # just those (mb_dump_load.download_and_load). Empty for LB.
             "missing_tables":  st.get("missing_tables") or [],
             "cut":             cut,
+            # ...in its tables, not on its way to them
+            "load_cut":        bool(st.get("load_cut")) and not update["running"],
+            # The last one ended by a person's Cancel: no start and no night
+            # goes on with it (cancel)
+            "stopped":         self.stopped() and not update["running"],
+            # The archives on the disk while nothing uses them
+            "kept_bytes":      0 if update["running"] else st.get("kept_bytes", 0),
             # What a cut first load has on the disk; an update's row says what is in use
             "cut_bytes":       self.loader.cut_bytes(st) if cut and not st.get("loaded") else None,
             "needs_newer":     self._needs_newer(),
@@ -555,8 +752,12 @@ class DumpJob:
         """Ask the mirror once and queue a newer dump (or the first one) to
         begin before ``until``, the window's end; the answer is the row's
         "last checked". True when it queued one. Called on the nightly
-        check's thread."""
+        check's thread. Nothing is asked for a family whose last download a
+        person cancelled: the row says it waits for them."""
         try:
+            if self.stopped():
+                logger.info("%s nightly check: none, the last download was cancelled", self.family)
+                return False
             if self._needs_newer():
                 self._record_check("needs_newer")
                 return False

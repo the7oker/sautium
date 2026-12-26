@@ -642,9 +642,10 @@ from the sketch above, each for a reason found while building:
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
     `listenbrainz.db_version`) is removed, the record of a load that was
-    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, and the
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, the
     version whose archive was no good on that machine
-    (`node_backup.DUMP_REFUSED`), with
+    (`node_backup.DUMP_REFUSED`) and the word that a person stopped a download
+    there (`node_backup.DUMP_STOPPED`, since 2026-12-26), with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that
