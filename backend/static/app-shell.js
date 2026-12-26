@@ -7942,9 +7942,9 @@
     await loadAndRender();
   }
 
-  // Release-group screen — the intermediate page for an album that exists in
-  // several editions (distinct tracklists sharing one MusicBrainz release
-  // group). Mirrors renderAlbum's hero + meta, then an "Editions" shelf reusing
+  // Release-group screen — the intermediate page for a record that is here in
+  // several editions (distinct tracklists; release_groups.py says what one
+  // record is). Mirrors renderAlbum's hero + meta, then an "Editions" shelf reusing
   // renderAlbumRow with the track count as each card's subline.
   async function renderReleaseGroup(root, groupId) {
     const screen = document.createElement('div');
@@ -7961,6 +7961,14 @@
       return;
     }
 
+    const editions = d.editions || [];
+    // An address kept from when more stood behind this tile: what is left is
+    // an album alone, which has its own page
+    if (editions.length === 1) {
+      await renderAlbum(root, editions[0].album_id);
+      return;
+    }
+
     const c = coverPlaceholderColors(d.name || d.id);
     const heroUrl = coverUrl(d.cover || {});
     const heroImg = heroUrl
@@ -7968,7 +7976,6 @@
       : `<div class="album-hero-fallback"
             style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
 
-    const editions = d.editions || [];
     // Reuse the artist discography's album-tile (104×104) so the Editions shelf
     // matches that screen exactly — both render under .detail-screen .h-scroll.
     const editionsHtml = editions.map(e => {

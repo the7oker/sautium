@@ -2400,9 +2400,9 @@ def test_a_folder_the_system_refuses_is_no_disk_to_connect_on_a_tile_a_row_or_at
     assert set(_tiles(node).values()) == {"disk"}
     assert [r["why"] for r in player._file_rows(node["files"])] == ["disk", "refused"]
     assert _refusals(node, play)[0][1]["why"] == "disk"
-    rows = [{"id": i, "title": "Night Walks", "mbid": None, "not_here": why}
+    rows = [{"id": i, "title": "Night Walks", "mbid": str(uuid.UUID(int=1)), "not_here": why}
             for i, why in (("a", "away"), ("b", "refused"))]
-    assert [r["not_here"] for r in collapse_to_groups(rows, "his")] == ["refused"]
+    assert [r["not_here"] for r in collapse_to_groups(rows)] == ["refused"]
 
 
 # -- the threat (§3.5): his own album through the demo channel --------------------
