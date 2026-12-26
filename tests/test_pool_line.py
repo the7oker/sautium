@@ -320,11 +320,13 @@ def test_a_database_that_restarts_ends_nobodys_wait(pool):
 
 
 def _end_the_others(dsn):
-    """What a restart does to every connection that stands."""
+    """What a restart does to every connection that stands. Whose it ended,
+    by pid: the server's own worker, or the end of the test before, may stand
+    among them."""
     with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
-        cur.execute("SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
+        cur.execute("SELECT pid, pg_terminate_backend(pid, 5000) FROM pg_stat_activity "
                     "WHERE datname = current_database() AND pid <> pg_backend_pid()")
-        return cur.rowcount
+        return {pid for pid, _ in cur.fetchall()}
 
 
 @pytest.mark.parametrize("made", ["WaitedPool", "LivePool"])
@@ -334,7 +336,8 @@ def test_after_a_restart_the_next_read_answers_not_the_ninth(scratch_dsn, monkey
     pool = getattr(db_pool, made)(8, 12, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     try:
-        assert _end_the_others(scratch_dsn) == 8 == len(pool._pool)
+        resting = {c.info.backend_pid for c in pool._pool}
+        assert len(resting) == 8 and resting <= _end_the_others(scratch_dsn)
         assert db_pool.db_query_one("SELECT 1 AS n") == {"n": 1}
         assert len(pool._pool) == 1             # the one just made; the dead are gone
         assert db_pool.db_query_one("SELECT 2 AS n") == {"n": 2} and len(pool._pool) == 1
@@ -376,9 +379,10 @@ def test_sqlalchemys_pool_gives_out_no_dead_one_either(scratch_dsn):
     assert database.engine.pool._pre_ping
     engine = database.make_engine(scratch_dsn, pool_pre_ping=True, pool_size=4)
     connections = [engine.connect() for _ in range(4)]
+    resting = {c.connection.dbapi_connection.info.backend_pid for c in connections}
     for c in connections:
         c.close()
-    assert _end_the_others(scratch_dsn) == 4
+    assert len(resting) == 4 and resting <= _end_the_others(scratch_dsn)
     for _ in range(2):
         with engine.connect() as c:
             assert c.execute(text("SELECT 1")).scalar() == 1
