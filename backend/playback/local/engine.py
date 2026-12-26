@@ -381,6 +381,7 @@ class Engine:
             self._emit_status()
         elif cmd.kind == "resync":
             self._resync_index()
+            self._emit_status()     # by the slots as they are now, moved by this look or by one before it
         elif cmd.kind == "stream_over":
             if (cmd.run == self._run and self._state == "playing"
                     and self._ring is not None and not self._ring.ended):
@@ -809,7 +810,6 @@ class Engine:
         where it was not."""
         if self._current is None:
             return
-        was = self._index
         self._renumber()
         if self._ring is not None:
             self._walk_boundaries()     # the card may have gone on since the last tick
@@ -825,8 +825,6 @@ class Engine:
                     self._set_state("stopped")
                 return
             self._index = located
-            if located != was:
-                self._emit_status()
             if self._ring is None:
                 return
             place = self._overtaken()
@@ -838,7 +836,6 @@ class Engine:
             # playing track, and the queue is looked at from there. Each look
             # is at a shorter list than the last, so there is a last one
             self._walk_boundaries(place)
-            was = self._index
         # End-of-queue reached but items were appended behind it (radio
         # refill, queue-tracks): reopen the tail while the stream is alive, a
         # paused one too: its Play goes on with what the ring holds.

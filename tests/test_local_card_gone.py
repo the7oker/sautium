@@ -791,6 +791,96 @@ def test_a_tapped_track_is_the_one_that_plays_however_long_the_loop_was_busy(rig
     assert _on(rig) == ("playing", 2, "T3", 1.0)           # it was taken out of the queue: what plays plays on
 
 
+def _pressed(rig, kind, **kw):
+    rig.play(slot=3, seconds=1)
+    return lambda: rig.e.post(kind, **kw)
+
+
+def _tapped(rig):
+    rig.play(slot=2, seconds=1)
+    return lambda: rig.b.select(3)
+
+
+def _ends_before_another_rate(rig):
+    rig.lengths["/music/2.flac"] = 2
+    rig.rates["/music/3.flac"] = 2 * RATE
+    rig.play(slot=2, seconds=1)
+    return lambda: rig.stream.ask(1.0)
+
+
+def _ends_as_one_is_queued(rig):
+    _tail(rig)
+    for _ in range(5):
+        rig.stream.ask(0.25)
+    rig.mgr.queue.append([_item(5)])
+    return lambda: rig.e._handle(engine_mod.Command("resync"))      # ahead of the ended stream's word
+
+
+def _removed_as_it_plays(rig):
+    rig.play(slot=3, seconds=1)
+    rig.mgr.queue.remove(3)
+    return lambda: rig.e.post("resync")
+
+
+@pytest.mark.parametrize("begins, stands", [
+    (_tapped, (2, "T3", 0.0)), (lambda rig: _pressed(rig, "seek", seconds=90.0), (2, "T3", 90.0)),
+    (_ends_before_another_rate, (2, "T3", 0.0)), (_ends_as_one_is_queued, (4, "T5", 0.0)),
+    (_removed_as_it_plays, (2, "T4", 0.0))],
+    ids=["a tap", "a seek", "at another rate", "queued as the stream ended", "in a removed one's place"])
+def test_an_edit_between_a_starts_look_and_its_opening_leaves_it_its_track(rig, begins, stands):
+    """The start had found its slot; a row above it went before it read what
+    stands there."""
+    go = begins(rig)
+    down = rig.e._teardown_pipeline
+
+    def taken_down():
+        rig.e._teardown_pipeline = down
+        rig.mgr.queue.remove(1)
+        down()
+    rig.e._teardown_pipeline = taken_down
+    go()
+    rig.tick()
+    assert _on(rig) == ("playing", *stands)
+    rig.e.post("resync")
+    rig.tick()
+    assert _on(rig) == ("playing", *stands)
+
+
+def test_no_edit_lands_while_the_loop_reads_what_starts_at_another_rate(rig, monkeypatch):
+    """Two reads, the slot by its number and the queue it is a number of."""
+    go, read = _ends_before_another_rate(rig), rig.e._renumber
+
+    def edited_behind_it():
+        read()
+
+        def edit():
+            if rig.mgr.queue.reading().acquire(blocking=False):
+                rig.mgr.queue.remove(1)
+                rig.mgr.queue.reading().release()
+        other = threading.Thread(target=edit)
+        other.start()
+        other.join()
+    monkeypatch.setattr(rig.e, "_renumber", edited_behind_it)
+    go()
+    rig.tick()
+    assert _on(rig) == ("playing", 3, "T3", 0.0)
+
+
+def test_a_stream_that_lands_elsewhere_leaves_a_start_waiting_as_it_was(rig, monkeypatch):
+    """The start walked past a track to come to the wait, and says so while it
+    waits: made again at every landing, it said so no more."""
+    told = _told(rig, monkeypatch, 2)
+    for it in rig.items[2:]:
+        it.play = {"kind": "pending"}
+    rig.play(slot=2, seconds=0)
+    assert _on(rig)[:3] == ("loading", 3, "T3") and list(told.values()) == ["“T2” doesn't play here — skipped"]
+    said, stands = len(rig.said), rig.st["skipped"]
+    rig.items[3].play = None
+    rig.mgr._slot_ready(rig.items[3])
+    rig.tick(2)
+    assert len(rig.said) == said and rig.st["skipped"] == stands
+
+
 def test_a_second_said_before_an_edit_is_heard_of_is_of_the_track_that_sounds(rig, settle):
     """The status is said each second, and named the slot: one said between an
     edit and its word was of the next track, and the listen was cut in two."""
@@ -801,6 +891,22 @@ def test_a_second_said_before_an_edit_is_heard_of_is_of_the_track_that_sounds(ri
     rig.e.post("resync")
     rig.tick(8, plays=0.25)
     assert settle() == []
+
+
+def test_a_slot_said_before_an_edit_is_heard_of_is_said_again_after_the_next(rig):
+    """A row put in above and one removed, a Pause between the two: the number
+    was the first one's again at the edits' words, and the page kept the one
+    said with the Pause."""
+    rig.play(slot=3, seconds=1)
+    rig.mgr.queue.insert_after(0, [_item(5)])
+    rig.e.post("pause")
+    rig.tick()
+    assert _on(rig) == ("paused", 4, "T3", 1.0)
+    rig.mgr.queue.remove(1)
+    for _ in range(2):
+        rig.e.post("resync")
+    rig.tick()
+    assert _on(rig) == ("paused", 3, "T3", 1.0)
 
 
 @HELD
