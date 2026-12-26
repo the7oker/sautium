@@ -1200,7 +1200,8 @@ What it leaves is said as it is. No table is half made: MusicBrainz's change
 place one by one, so its catalogue may hold two versions, each table whole and
 with its indexes, under the record as after any cut; where none had changed
 place yet the record goes, for a person may leave it at that for weeks, and
-the version held is whole and served on. ListenBrainz's change
+the version held is whole and served on; `NOTIFY sautium_mb_dump` tells who
+read meanwhile that there was none to offer. ListenBrainz's change
 place both at once, so the older ones answer. **It is the person's word**
 (`<family>.dump_stopped`, written before anything ends): no start and no
 night's check takes the download or the load up again, and the check does not

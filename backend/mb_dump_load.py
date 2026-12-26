@@ -1014,9 +1014,11 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
         hold.finishing()
     except dump_common.Cancelled:
         # No table had changed place: the version held is whole, and this node
-        # serves it on, however long the person leaves the load at that
+        # serves it on, however long the person leaves the load at that. Who
+        # read of it meanwhile found a cut one, and hears it as of a load's end
         if not again:
             db_execute("DELETE FROM user_settings WHERE key = %(k)s AND value -> 'changed' IS NULL", {"k": LOADING_KEY})
+            db_execute("NOTIFY sautium_mb_dump")
         raise
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync, under the vocabulary held (asked

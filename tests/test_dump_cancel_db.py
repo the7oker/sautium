@@ -237,6 +237,23 @@ def test_the_lock_of_a_load_goes_with_it_though_the_cancel_did_not_end_its_sessi
     assert not made.ended and job.section()["stopped"] and mb.missing_tables() == ["mb_tag"]
 
 
+def test_who_offers_the_catalogue_hears_that_it_is_whole_again(node, job, monkeypatch):  # noqa: F811
+    """The peers' surface and the DHT keep what they read as the load ran, that there is none to offer."""
+    from desktop.p2p import mb_slice_queries
+    monkeypatch.setattr(mb_slice_queries, "_WIRE_TABLES_POPULATED_SQL", "SELECT true")
+    _mirror(monkeypatch, NEW, node.publish(NEW))
+    made, offered = Statements(job, monkeypatch), []
+    monkeypatch.setattr(job, "_notify", lambda: offered.append(mb_slice_queries.local_dump_available(node.conn)))
+    node.cur.execute("LISTEN sautium_mb_dump")
+    made.begin("COPY mb_area_loading FROM STDIN WITH (FREEZE)")
+    job.start()
+    assert _ended(job) and _old_stands(node) and job.section()["stopped"]
+    assert None in offered                                          # read by who was told of nothing after it
+    node.conn.poll()
+    assert [n.channel for n in node.conn.notifies] == ["sautium_mb_dump"]
+    assert mb_slice_queries.local_dump_available(node.conn) == OLD
+
+
 @pytest.mark.parametrize("waits", ["a backup", "another load", "a reader of the table"])
 @FAMILIES
 def test_a_cancel_ends_a_wait_in_the_server_and_nothing_changes_place(load, waits, scratch_dsn):  # noqa: F811
