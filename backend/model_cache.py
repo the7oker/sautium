@@ -211,9 +211,9 @@ def _ask_commit(megabytes: float, what: str) -> None:
 # its file, and on a card they are the card's. Measured 2026-12-23 in the
 # release image on a CPU: 53 for CLAP and 302 for BGE-M3 at their loads' peaks;
 # the tagger's is what a node's peak rose by with it (analysis_pace.
-# MODEL_RAM_GB), the translator's its peak through its first queries, 2940, its
-# weights unpacked (translation.py, 2026-12-26; packed, 5300).
-LOAD_ROOM_MB = {"clap": 60, "text": 320, "tagger": 1000, "translate": 3000}
+# MODEL_RAM_GB), the translator's its peak over the asking, its weights unpacked
+# (translation.py): 3084 at the load, 3154 with its first queries (2026-12-26).
+LOAD_ROOM_MB = {"clap": 60, "text": 320, "tagger": 1000, "translate": 3200}
 
 
 def ask_room(model: str) -> None:
