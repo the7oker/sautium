@@ -731,7 +731,7 @@ def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_p
 
     listed, none = got["notAnalysed"]
     assert (got["sameDrawnOnce"], got["reads"]) == (1, 3)
-    assert "Not found · 5" in listed and "remove it under Away" in listed and "<li>01 old.flac</li>" in listed
+    assert "Not found · 5" in listed and "remove it on the Library page" in listed and "<li>01 old.flac</li>" in listed
     assert "Shorter than 10 seconds · 1" in listed and "Nothing is wrong with the file." in listed
     assert "Every file here is analysed, or will be." in none
 

@@ -17264,12 +17264,12 @@
   };
   // Said where one of the sheets opens (`empty`): only the owner settles that
   const LEFT_OUT_EMPTY_SHEET = 'Rescan asks about a sheet that opens and names no track.';
-  // The files of the library that have no analysis and get none
+  // The files of the library that cannot be analysed now
   // (backend/not_analysed.py): the row in Settings › Library and its page
   const NOT_ANALYSED = {
     gone: { label: 'Not found', said: n => `${n === 1 ? 'was' : 'were'} not found`,
-      why: 'The file was deleted, moved or renamed. It stays in your library until you remove it under Away, and '
-        + 'comes back by itself when a scan finds it.' },
+      why: 'The file was deleted, moved or renamed. It stays in your library until you remove it on the Library '
+        + 'page, and comes back by itself when a scan finds it.' },
     changed: { label: 'Changed since the last scan', said: () => 'changed since the last scan',
       why: 'Tap Scan for new, and Sautium reads it again.' },
     short: { label: 'Ends too early', said: n => `${n === 1 ? 'ends' : 'end'} too early`,
@@ -25766,13 +25766,13 @@
   }
 
   /* Files not analysed — #more/files-not-analysed: the files of the library
-     that have no analysis and get none. Read again at the Library's word. */
+     that cannot be analysed now. Read again at the Library's word. */
   async function renderFilesNotAnalysed(root) {
     const { subs, read } = filesByReason(root, {
       hash: 'files-not-analysed', title: 'Files not analysed', url: '/api/settings/library/not-analysed',
       reasons: NOT_ANALYSED,
-      lead: 'These files are in your library, but Sautium has no analysis of them and does not count them under '
-        + 'Enrichment. Put right what is said here, and the next scan reads them again.',
+      lead: 'These files are in your library, but Sautium cannot analyse them now, so it leaves them out of the '
+        + 'counts under Enrichment. Put right what is said here, and the next scan reads them again.',
       none: 'Every file here is analysed, or will be.',
     });
     subs.add(libraryWake.on(subs.live(read)));
