@@ -353,13 +353,13 @@ def test_similar_albums_off_are_his_albums_alone(node):
     ids = node.ids
     titles = {v: k for k, v in ids.items() if isinstance(v, str)}
     similar = lambda: {titles[r["album_id"]] for r in albums.get_similar_albums(
-        ids["Mine LP"], limit=10, min_similarity=0.0, exclude_same_artist=False)["results"]}
+        ids["Mine LP"], limit=10, min_similarity=0.0)["results"]}
     assert similar() == {"Mine Two LP", "Their LP", "Their Two LP", "Mine Rarities"}
     _off(node, "similar_albums")
     assert similar() == {"Mine Two LP"}
     # a page of an album he does not own: its neighbours follow the switch too
     assert {titles[r["album_id"]] for r in albums.get_similar_albums(
-        ids["Their LP"], limit=10, min_similarity=0.0, exclude_same_artist=False)["results"]} \
+        ids["Their LP"], limit=10, min_similarity=0.0)["results"]} \
         == {"Mine LP", "Mine Two LP"}
 
 

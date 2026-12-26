@@ -35,9 +35,10 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from db_pool import Listener, db_query, db_query_one, db_query_with_ef_search
+from entity_hydration import album_headers
 from playback import substitute
 from playback.queue import reach_params
-from sql_queries import ARTIST_LATIN, album_away, loose_artist, not_here_why, track_files
+from sql_queries import ARTIST_LATIN, album_artist, album_away, loose_artist, not_here_why, track_files
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +107,9 @@ FAVOURITE_WINDOW_DAYS = 730
 # contract: {is_owned, artist, cover_url, cover_id, media_file_id, not_here,
 # loose_artist_id}. `loose_artist_id`: the artist whose loose tracks the
 # album is (sql_queries.loose_artist), whose photo the tile wears.
-# A phantom album has no files, so the artist falls back to the album credit
-# and its art is the CAA cover_url (the frontend's coverUrl() prefers it).
+# `artist`: whom the album's page names (sql_queries.album_artist). A phantom
+# album has no files: its art is the CAA cover_url (the frontend's coverUrl()
+# prefers it).
 # `is_owned`: a file of it is the owner's (owned_files: here or in an
 # HQPlayer's library) — false draws the tile dimmed as a phantom (B-416).
 # `not_here`: why none of the owner's files of the album opens here now, the
@@ -119,24 +121,7 @@ _ALBUM_TILE_SUBQUERIES = f"""
               JOIN owned_files fo ON fo.album_variant_id = avo.id
              WHERE avo.album_id = al.id) AS is_owned,
     {album_away('al.id')} AS not_here,
-    COALESCE(
-        (SELECT a.name
-         FROM artists a
-         JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-         JOIN tracks t ON t.id = ta.track_id
-         JOIN owned_files mf2 ON mf2.track_id = t.id
-         JOIN album_variants av2 ON av2.id = mf2.album_variant_id
-         WHERE av2.album_id = al.id
-         GROUP BY a.id, a.name
-         ORDER BY COUNT(*) DESC
-         LIMIT 1),
-        (SELECT a.name
-         FROM artists a
-         JOIN album_artists aa ON aa.artist_id = a.id AND aa.role = 'primary'
-         WHERE aa.album_id = al.id
-         ORDER BY a.name
-         LIMIT 1)
-    ) AS artist,
+    {album_artist('al')} AS artist,
     al.cover_url,
     (SELECT mf3.cover_id::text
      FROM media_files mf3
@@ -357,23 +342,7 @@ def get_new_in_library(
                ak.location,
                ak.not_here,
                ak.album_id AS _album_uuid,
-               COALESCE(
-                (SELECT a.name
-                 FROM artists a
-                 JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                 JOIN tracks t ON t.id = ta.track_id
-                 JOIN owned_files f2 ON f2.track_id = t.id
-                 JOIN album_variants av2 ON av2.id = f2.album_variant_id
-                 WHERE av2.album_id = ak.album_id
-                 GROUP BY a.id, a.name
-                 ORDER BY COUNT(*) DESC
-                 LIMIT 1),
-                (SELECT a.name
-                 FROM artists a
-                 JOIN album_artists aa ON aa.artist_id = a.id AND aa.role = 'primary'
-                 WHERE aa.album_id = ak.album_id
-                 ORDER BY a.name
-                 LIMIT 1)) AS artist,
+               {album_artist('al')} AS artist,
                -- the external cover only where no file here carries one
                (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mfc
                                              JOIN album_variants avc ON avc.id = mfc.album_variant_id
@@ -805,6 +774,17 @@ def _rank_recommendations(phantoms: bool) -> list[str] | None:
     return [r["id"] for r in rows]
 
 
+def _card_line(session: str) -> str:
+    """SQL expression: the line under the card of a listening_sessions row
+    aliased `session`. An album's names whom the album's page does, read now:
+    MusicBrainz's credit may come after the listen. The stored line
+    (playback.sessions._compute_session_card) is every other card's, and that
+    of an album that is gone."""
+    return f"""COALESCE((SELECT {album_artist('cal')} FROM albums cal
+                          WHERE {session}.origin = 'album' AND cal.id = {session}.origin_album_id),
+                        {session}.subtitle)"""
+
+
 @router.get("/listening-history")
 def get_listening_history(
     limit: int = Query(20, ge=1, le=50),
@@ -829,8 +809,8 @@ def get_listening_history(
     stays there while it plays (its slots are those it had; the queue joins
     them at its archive). A list started now has no slots before its archive
     — it lives in Now Playing / Queue, not here. The card (title, subtitle,
-    cover) is denormalised onto the
-    session row; the live facts are counted over the slots (a PK-prefix scan
+    cover) is denormalised onto the session row, but for whom an album is by
+    (_card_line); the live facts are counted over the slots (a PK-prefix scan
     per card): album_count flags a snapshot that spans several albums, and
     the content key — the ordered track ids — is what makes two sessions
     "the same queue", so a run of consecutive ones collapses into its newest
@@ -907,7 +887,7 @@ def get_listening_history(
         )
         SELECT s.id::text AS id,
                s.title,
-               s.subtitle,
+               {_card_line('s')} AS subtitle,
                s.cover_id::text AS cover_id,
                s.cover_url,
                s.origin,
@@ -950,25 +930,26 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
     The context is derived from the CONTENT, not the origin: `artists` is
     every primary artist in the snapshot by share (the screen links each),
     and every slot names the album it was queued from, which is what groups
-    the tracklist and links a single-album session to its album. Per-slot
+    the tracklist and links a single-album session to its album; `credits`
+    says whom each of those albums is by, as its page's header does. Per-slot
     duration and art prefer that album's listing over any other edition.
     Each slot names its `position` (what a replay's start names) and the
     session its `stop` — where its listen stopped."""
 
-    session = db_query_one("""
-        SELECT id::text AS id,
-               title,
-               subtitle,
-               cover_id::text AS cover_id,
-               cover_url,
-               origin,
-               origin_album_id::text AS origin_album_id,
-               source,
-               track_count,
-               started_at,
-               ended_at
-        FROM listening_sessions
-        WHERE id = %(id)s::uuid
+    session = db_query_one(f"""
+        SELECT ls.id::text AS id,
+               ls.title,
+               {_card_line('ls')} AS subtitle,
+               ls.cover_id::text AS cover_id,
+               ls.cover_url,
+               ls.origin,
+               ls.origin_album_id::text AS origin_album_id,
+               ls.source,
+               ls.track_count,
+               ls.started_at,
+               ls.ended_at
+        FROM listening_sessions ls
+        WHERE ls.id = %(id)s::uuid
     """, {"id": session_id})
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -1043,6 +1024,10 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
         ORDER BY st.position
     """, {"id": session_id, **reach_params()})
     session["streams"] = substitute.streams()
+
+    # Whom each album its slots were queued from is by, as its page says: the
+    # header over that album's run of rows
+    session["credits"] = album_headers(sorted({t["album_id"] for t in session["tracks"] if t["album_id"]}))
 
     session["total_duration"] = sum(
         t["duration_seconds"] or 0 for t in session["tracks"]

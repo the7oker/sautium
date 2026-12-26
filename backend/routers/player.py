@@ -45,8 +45,8 @@ from playback.queue import resolved_artwork as _resolved_artwork
 from playback.queue import resolved_durations as _resolved_durations
 from playback.sessions import _SESSION_ORIGINS
 from serving import EventStream
-from sql_queries import (ALBUM_FILES, HERE, TAG_WEIGHT, TRACK_FILES, best_rip_order, here, not_here_why, owned_rank,
-                         rip_quality, song_order, song_place, track_out)
+from sql_queries import (ALBUM_FILES, HERE, TAG_WEIGHT, TRACK_FILES, album_artist, best_rip_order, here, not_here_why,
+                         owned_rank, rip_quality, song_order, song_place, track_out)
 
 logger = logging.getLogger(__name__)
 
@@ -2709,6 +2709,12 @@ def play_album(req: PlayAlbumRequest):
     return _play_album_rows(best_album)
 
 
+def _album_by(album_id: str) -> str:
+    """Whom an album that plays is by, as its page and its tiles say."""
+    return _db_query_one(f"SELECT {album_artist('al')} AS artist FROM albums al WHERE al.id = %(id)s::uuid",
+                         {"id": album_id})["artist"]
+
+
 def _play_album_rows(best_album: dict):
     """Replace the queue with one album's tracks and play: each track its
     best copy that opens here now, else its stream (_reach_segments); an
@@ -2739,7 +2745,7 @@ def _play_album_rows(best_album: dict):
         rows = [r for r in rows if r["track_id"] not in gone]
         return {
             "ok": True,
-            "artist": rows[0]["artist"],
+            "artist": _album_by(album_id),
             "album": rows[0]["album"],
             "track_count": len(rows),
             "tracks": [
@@ -3574,7 +3580,7 @@ def play_phantom_album(req: PlayPhantomAlbumRequest):
     if not items:
         # Nothing on it streams here, as the node already knows: the queue
         # as it was; the page says so before Play
-        return _tapped(queries, items, left, album=queries[0].album, artist=queries[0].artist)
+        return _tapped(queries, items, left, album=queries[0].album, artist=_album_by(req.album_id))
     head = _start_item(items, tids, at) if at is not None else items[0]
     if head is None:
         raise HTTPException(status_code=404, detail=_NOTHING_FROM_HERE)
@@ -3591,7 +3597,7 @@ def play_phantom_album(req: PlayPhantomAlbumRequest):
                 seed_track_id=head.track_id))
     except Exception as e:
         raise _output_error(e)
-    return _tapped(queries, items[:added], left, album=queries[0].album, artist=queries[0].artist)
+    return _tapped(queries, items[:added], left, album=queries[0].album, artist=_album_by(req.album_id))
 
 
 class PlayPhantomTrackRequest(BaseModel):

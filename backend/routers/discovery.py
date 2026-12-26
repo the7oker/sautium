@@ -28,7 +28,7 @@ from database import search_session
 from db_pool import Listener, db_query
 from discovery_engine import RETRIEVE_K
 from playback.queue import reach_params
-from sql_queries import SearchTooLong, album_away, loose_artist
+from sql_queries import SearchTooLong, album_artist, album_away, loose_artist
 
 logger = logging.getLogger(__name__)
 
@@ -145,16 +145,7 @@ def shuffle_albums(
                al.title,
                al.release_year AS year,
                al.cover_url,
-               (SELECT a.name
-                FROM artists a
-                JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                JOIN tracks t ON t.id = ta.track_id
-                JOIN owned_files mf2 ON mf2.track_id = t.id
-                JOIN album_variants av2 ON av2.id = mf2.album_variant_id
-                WHERE av2.album_id = al.id
-                GROUP BY a.id, a.name
-                ORDER BY COUNT(*) DESC
-                LIMIT 1) AS artist,
+               {album_artist('al')} AS artist,
                (SELECT mf3.cover_id::text
                 FROM media_files mf3
                 JOIN album_variants av3 ON av3.id = mf3.album_variant_id

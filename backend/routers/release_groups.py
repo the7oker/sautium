@@ -3,7 +3,7 @@
 A logical album (a MusicBrainz release group) is spread across several `albums`
 rows — one per *edition* (a distinct tracklist: Standard / Deluxe / box set /
 orchestral re-recording). This serves the intermediate screen that lists those
-editions when there is more than one: a cover, the group name + artist, and a
+editions when there is more than one: a cover, the group name + credit, and a
 horizontal shelf of editions, each labelled with the part of its title that
 distinguishes it and its track count. Grouping + name simplification live in
 ``backend/release_groups.py``; the group id is the primary edition's album id.
@@ -12,6 +12,7 @@ distinguishes it and its track count. Grouping + name simplification live in
 from fastapi import APIRouter, HTTPException
 
 from db_pool import db_query, db_query_one
+from entity_hydration import album_headers
 from playback.queue import reach_params
 from release_groups import release_group_cluster, simplify_edition_name
 from sql_queries import album_away, rip_quality, song_count
@@ -66,16 +67,8 @@ def get_release_group(group_id: str) -> dict:
         rg_name = nm["name"] if nm else None
     rg_name = rg_name or primary["title"]
 
-    artist = db_query_one("""
-        SELECT a.id::text AS id, a.name
-        FROM artists a
-        JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-        JOIN owned_files mf ON mf.track_id = ta.track_id
-        JOIN album_variants av ON av.id = mf.album_variant_id
-        WHERE av.album_id = %(id)s::uuid
-        GROUP BY a.id, a.name
-        ORDER BY COUNT(*) DESC LIMIT 1
-    """, {"id": primary["album_id"]})
+    # Whom the group is by: its primary edition's header, as that album's page
+    credit = album_headers([primary["album_id"]])[primary["album_id"]]
 
     editions = []
     for r in rows:
@@ -100,7 +93,7 @@ def get_release_group(group_id: str) -> dict:
     return {
         "id": primary["album_id"],
         "name": rg_name,
-        "artist": artist,
+        "credit": credit,
         "cover": {"cover_id": primary["cover_id"],
                   "media_file_id": primary["media_file_id"],
                   "cover_url": primary["cover_url"]},

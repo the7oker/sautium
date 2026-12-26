@@ -33,7 +33,8 @@ import track_similarity
 import zero_shot
 from desktop.machine_tier import usable_cores
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_LATIN, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
-                         TypedAlbum, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
+                         TypedAlbum, album_artist, best_rip_order, loose_artist, owned_rank, quality_params,
+                         year_params)
 from uuid_utils import artist_uuid
 
 _VA_ID = str(artist_uuid("Various Artists"))
@@ -69,8 +70,7 @@ ENTITIES: dict[str, EntityDef] = {
     "album":  EntityDef("album", "al.id", "al.title", "albums al",
                         "al.release_year DESC NULLS LAST, al.title",
                         surface=", al.release_year AS year, al.cover_url, "
-                        "(SELECT a.name FROM album_artists aa JOIN artists a ON a.id=aa.artist_id "
-                        "WHERE aa.album_id=al.id AND aa.role='primary' LIMIT 1) AS artist, "
+                        f"{album_artist('al')} AS artist, "
                         "EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id=al.id) AS is_owned, "
                         "(SELECT mf.cover_id::text FROM album_variants av JOIN media_files mf "
                         "ON mf.album_variant_id=av.id WHERE av.album_id=al.id AND mf.cover_id IS NOT NULL "
