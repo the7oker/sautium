@@ -1362,6 +1362,18 @@ def test_a_cut_move_that_cannot_be_finished_is_undone(cut):
     cut.whole(cut.new, "new")
 
 
+def test_a_move_undone_deletes_nothing_a_link_leads_to(cut, monkeypatch):
+    theirs, real = cut.world.tmp / "theirs", updater._files_between
+    theirs.mkdir()
+    (theirs / "keep.txt").write_text("a person's\n")
+    cut.killed()
+    cut.do("refuse-new")
+    (cut.tree / "lent").symlink_to(theirs)
+    monkeypatch.setattr(updater, "_files_between", lambda *a: [*real(*a), "lent/keep.txt"])    # added by the release
+    assert updater.settle() == cut.old
+    assert not (cut.tree / "added.txt").exists() and (theirs / "keep.txt").exists()
+
+
 def test_a_cut_move_that_can_be_neither_keeps_its_mark_for_the_next_try(cut):
     cut.killed()
     cut.do("refuse")

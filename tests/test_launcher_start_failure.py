@@ -269,6 +269,8 @@ def half_laid(tmp_path, monkeypatch):
     git("commit", "-qm", "the release before")
     lay(__main__=(REPO_ROOT / "desktop" / "__main__.py").read_text(),
         launcher="from desktop import proxies\nfrom desktop.utils import OLD\n", proxies="", new_step="")
+    (desktop / "lent").mkdir()
+    (desktop / "lent" / "keep.txt").write_text("the release's\n")
     git("add", ".")
     git("commit", "-qm", "this release")
     git("update-ref", "refs/sautium/releases/v0.3.22", "HEAD")
@@ -276,13 +278,15 @@ def half_laid(tmp_path, monkeypatch):
     git("reset", "-q", "HEAD~1")
     (desktop / "proxies.py").unlink()
     (desktop / "mine.py").write_text("the owner's\n")
+    theirs = (desktop / "lent").rename(tmp_path / "theirs")
+    (desktop / "lent").symlink_to(theirs)
     (app / ".git" / "index.lock").write_text("")
 
     def start():
         ran = subprocess.run([sys.executable, "-m", "desktop"], cwd=app, capture_output=True, text=True, timeout=60)
         return ran.stdout.strip()
     return types.SimpleNamespace(app=app, git=git, start=start, lock=app / ".git" / "index.lock",
-                                 kept=app.parent / "local-edits",
+                                 kept=app.parent / "local-edits", theirs=theirs / "keep.txt",
                                  mixed=lambda: "proxies" in (desktop / "launcher.py").read_text())
 
 
@@ -300,6 +304,7 @@ def test_a_half_laid_tree_starts_as_the_version_it_was(half_laid, also):
     assert half_laid.git("status", "--porcelain", "--untracked-files=no") == "" and not half_laid.lock.exists()
     assert not list(git_dir.glob("index.*"))
     assert half_laid.git("ls-files", "--others", "--", "desktop/*.py") == "desktop/mine.py"
+    assert half_laid.theirs.exists()                # a link's: not laid here
     if also != "the index damaged":
         [patch] = half_laid.kept.iterdir()
         assert "+from desktop import proxies" in patch.read_text()
