@@ -2725,7 +2725,14 @@ what HQPlayer's meter stream showed meanwhile
 (the start signal, below), what the media
 proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
-expected entry is in it and whose entry it plays. A stop, a pause, a DSP change
+expected entry is in it and whose entry it plays. A start HQPlayer never
+answered — the wait ran out, or its connection ended — is over at its first
+answer after, where that finds it stopped, or playing on what it played, with
+the take not moved (since 2026-12-26, B-678: until then it stood for under way
+up to the minute, and a Play or a tap on that very track did nothing). It is
+said unreachable then, the spot stays at its track, and what the person
+presses next goes; HQPlayer building it all the same is left to it, as past any
+window (`Attempt._unanswered`). A stop, a pause, a DSP change
 or a replaced playlist sent through the HQPlayer's link (the
 Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's
 — but a DSP change made before its start went, whose build that start waits

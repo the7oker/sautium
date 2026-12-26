@@ -415,16 +415,17 @@ class Attempt:
         window — an advance's deadline — and past it a start HQPlayer is
         still making (see START_LIMIT_S) — judged before the audio leaves, a
         play that initialises for seven seconds read as nothing explaining
-        it."""
+        it. Before either, one HQPlayer never answered (_unanswered)."""
         with _lock:
             if self.end is not None:
                 return self.end
             if self.t0 is None:
                 return None
-            if now < (self.advance["deadline"] if self.advance else self.t0 + OBSERVE_S):
-                return None
-            if now < self.t0 + START_LIMIT_S and self._starting():
-                return None
+            if not self._unanswered():
+                if now < (self.advance["deadline"] if self.advance else self.t0 + OBSERVE_S):
+                    return None
+                if now < self.t0 + START_LIMIT_S and self._starting():
+                    return None
             self.end = "window"
             return self.end
 
@@ -435,10 +436,13 @@ class Attempt:
         it plays, or a state its SDK does not name (Embedded said 5 while it
         started a play), or it has yet to take the start (_yet_to_take: a
         build it answers through). Refused or closed is HQPlayer away, judged
-        at the window. Called under _lock."""
-        if started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks):
+        at the window; an entry it left still named by then, a start it never
+        made. Called under _lock."""
+        ticks = self._of_its_own()
+        if (started(ticks, self._serial(), self.meter, self.take, self.seeks)
+                or (self.ticks and (not ticks or ticks[-1] is not self.ticks[-1]))):
             return False
-        last_tick = self.ticks[-1] if self.ticks else None
+        last_tick = ticks[-1] if ticks else None
         last_miss = self.misses[-1] if self.misses else None
         if last_miss is not None and (last_tick is None or last_miss["ts"] > last_tick["ts"]):
             return last_miss.get("silent", False)
@@ -447,6 +451,21 @@ class Attempt:
             return True
         return last_tick is not None and (last_tick["state"] in ("playing", "unknown")
                                           or self._yet_to_take())
+
+    def _unanswered(self) -> bool:
+        """HQPlayer never answered this start's last command — the wait ran
+        out, or its connection ended — and answers again: stopped, or playing
+        on what it played, nothing of the start played and its take not
+        moved. No answer is to come, so no press waits for this start any
+        more: the next one makes it anew. HQPlayer may build it all the same,
+        which is what any start whose window ran out leaves
+        (HqpBackend._unheard). Called under _lock."""
+        sent = [s for s in self.steps if s["command"] in TRANSPORT]
+        last, own = self.ticks[-1] if self.ticks else None, self._of_its_own()
+        return (bool(sent) and sent[-1]["result"] == "lost" and last is not None
+                and last["ts"] >= sent[-1]["ts"] and last["state"] in ("stopped", "playing")
+                and last.get("serial") == self.serial_before
+                and not any(t["state"] == "playing" for t in own))
 
     def _yet_to_take(self) -> bool:
         """Has HQPlayer yet to take this play's start — one it was sent as a
@@ -461,7 +480,7 @@ class Attempt:
         last = self.ticks[-1] if self.ticks else None
         return (self.advance is None and last is not None and last["state"] == "stopped"
                 and self.serial_before is not None and last.get("serial") == self.serial_before
-                and not any(t["state"] == "playing" for t in self.ticks)
+                and not any(t["state"] == "playing" for t in self._of_its_own())
                 and any(s["command"] in ("Play", "SelectTrack") for s in self.steps))
 
     def _stopped_after_take(self) -> bool:
@@ -544,7 +563,8 @@ class Attempt:
         jumped = self.from_playing and any(s["command"] == "SelectTrack" for s in self.steps)
         if not jumped or self.serial_before is None:
             return self.ticks
-        return [t for t in self.ticks if t["state"] != "playing" or t.get("serial") != self.serial_before]
+        return [t for t in self.ticks if t["state"] != "playing" or t["track"] == self.slot
+                or t.get("serial") != self.serial_before]
 
     def _serial(self) -> Optional[int]:
         """An advance's take; None for a play. Called under _lock."""

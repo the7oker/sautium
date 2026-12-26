@@ -20,7 +20,7 @@ if str(BACKEND) not in sys.path:
 import pytest  # noqa: E402
 
 from config import settings  # noqa: E402
-from hqplayer_client import HQPlayerClient, redact_path, redact_uri  # noqa: E402
+from hqplayer_client import CommandOutcome, HQPlayerClient, redact_path, redact_uri  # noqa: E402
 from playback import hqp_diagnostics as diag  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -522,6 +522,19 @@ def test_a_status_of_the_track_a_jump_left_is_no_start_of_the_new_one():
     assert att.under_way() and not att.moved()
     att.tick(playing(5, 2, 1.5), "playing", 12.2)
     assert att.moved() and not att.under_way()
+    # HQPlayer plays on what it played and never took the jump: over at the window, as before
+    never = diag.Attempt(intent="select", slot=2)
+    never.tick(playing(4, 1, 120.0), "playing", 9.0)
+    never.record(CommandOutcome(10.0, "h", 1, "SelectTrack", {"index": "2"}, "OK", sent=9.9, at=10.0))
+    never.tick(playing(4, 1, 131.0), "playing", 20.1)
+    assert never.due(20.1) == "window"
+    # ...and at its first answer, where it never answered the jump
+    lost = diag.Attempt(intent="select", slot=2)
+    lost.tick(playing(4, 1, 120.0), "playing", 9.0)
+    lost.record(CommandOutcome(10.0, "h", 1, "SelectTrack", {"index": "2"}, "lost", "no answer", sent=9.9, at=10.0))
+    assert lost.due(10.1) is None
+    lost.tick(playing(4, 1, 121.0), "playing", 10.2)
+    assert lost.due(10.2) == "window"
     # a Play that resumes a paused track moves no take: its status is the start's
     resumed = diag.Attempt(intent="play", slot=1)
     resumed.tick(playing(4, 1, 120.0), "paused", 9.0)
@@ -678,7 +691,6 @@ def test_the_tail_after_hqplayers_own_advance_is_no_start_and_what_follows_its_g
 
 
 def test_an_attempt_takes_its_entry_when_its_first_transport_command_went():
-    from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1, started=999.5)
     att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", sent=999.6, at=1_800_000_000.0))
     assert (att.t0, att.take) == (1000.0, 999.6)
@@ -703,7 +715,6 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
     HQPlayer playing what it played — keeps its serial as the one from
     before, but the start goes to a stopped HQPlayer (review round 2 of
     HQP-POLLER-1: a tick's hand-over had it playing again)."""
-    from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="replace", slot=1)
     att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8, at=1000.0))
     att.asked_before(_stopped_status(serial=7), "playing", 999.7)
@@ -713,7 +724,6 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
 
 
 def test_a_status_asked_for_before_the_transport_command_is_no_tick_of_the_attempt():
-    from hqplayer_client import CommandOutcome
     att = diag.Attempt(intent="play", slot=1)
     att.record(CommandOutcome(1000.0, "h", 1, "Play", {}, "OK", at=1000.0))
     # asked for before the Play went: what HQPlayer held then, stopped at 0 after a replace's Stop
@@ -1009,7 +1019,6 @@ def test_the_attempt_ring_keeps_the_last_20(fresh):
 
 
 def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
-    from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="play")
     out = lambda result, msg="": CommandOutcome(1.0, "h", 1, "Play", {}, result, msg, at=1.0)  # noqa: E731
     a.record(out("Error", "not yet"))
@@ -1023,7 +1032,6 @@ def test_a_final_refusal_settles_the_attempt_but_a_retried_one_does_not():
 
 
 def test_a_select_moves_the_expected_slot():
-    from hqplayer_client import CommandOutcome
     a = diag.Attempt(intent="replace", slot=1)
     a.record(CommandOutcome(1.0, "h", 1, "SelectTrack", {"index": "2"}, "OK", at=1.0))
     assert a.slot == 2

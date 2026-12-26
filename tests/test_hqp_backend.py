@@ -19246,6 +19246,58 @@ def test_a_start_given_up_and_taken_is_judged_on_a_tick_that_names_its_slot(
         b.shutdown()
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("again", ["Play", "the same tap", "Next"])
+@pytest.mark.parametrize("ended", ["the wait ran out", "its connection ended", "it ended at once"])
+def test_a_press_after_a_start_hqplayer_never_answered_is_a_start_of_its_own(
+        fake, output, monkeypatch, ended, again, protocol):
+    """HQPlayer falls silent in a tap's start, never answers it, and is back
+    stopped, the track not taken: the start is over with that answer, and what
+    the person presses next goes. Till 2026-12-26 it was taken for under way
+    still — a minute on HQPlayer 6, ten seconds on 5 — and a Play or a tap on
+    that very track did nothing."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    b.stop()
+    _stopped(mgr, fake)
+    real = fake._dispatch
+
+    def unmade(cmd, attrs):
+        if cmd not in ("SelectTrack", "Play"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+        return f'<{cmd} result="OK"/>'
+    fake._dispatch = unmade
+    fake.build("SelectTrack", 2.0 if ended == "the wait ran out" else 60.0, answer="last")
+    if ended == "the wait ran out":
+        _limit(monkeypatch, 1.0)
+        assert not b.select(2, "track-2")
+    else:
+        tap = threading.Thread(target=lambda: b.select(2, "track-2"), daemon=True)
+        tap.start()
+        assert _wait(lambda: _link().build.state is not None if ended == "its connection ended"
+                     else "SelectTrack" in [c for _, c in fake.arrivals])
+        fake.drop()
+        fake.end_silence()
+        tap.join(10)
+    assert _wait(lambda: _link().build.state is None and fake.commands[-1][0] == "Status")
+    fake._dispatch = real
+    assert fake.state == int(PlaybackState.STOPPED)
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "stopped", limit=3), mgr._latest_status
+    _polls(fake, 1)
+    assert not mgr._latest_status.get("starting"), mgr._latest_status
+    n = len(fake.commands)
+    assert b.play() if again == "Play" else b.next() if again == "Next" else b.select(2, "track-2")
+    _settled(fake)
+    if again == "Next":
+        assert b.play()
+        _settled(fake)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 3 if again == "Next" else 2), (
+        fake.commands[n:], mgr._latest_status)
+
+
 def test_a_file_once_handed_and_played_by_another_controller_is_not_stopped_at_a_switch(
         fake, output, monkeypatch):
     """The queue was album A, then album B; another controller plays A/02 —

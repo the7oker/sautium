@@ -6038,7 +6038,8 @@ class HqpBackend(PlayerBackend):
             _notify_notices()
         if v["code"] == "other_stopped":
             self._stopped_event = (att.id, new_id())
-        if v["code"] in ("not_played", "rate_refused", "other_stopped"):
+        if (v["code"] in ("not_played", "rate_refused", "other_stopped")
+                or (v["code"] == "unreachable" and att.end == "window")):
             self._rests_on_its_start(att)
         if v["code"] not in ("played", "interrupted", "unreachable"):
             # A verdict the status says (_diagnosis, the other app's stop as
@@ -6056,16 +6057,16 @@ class HqpBackend(PlayerBackend):
 
     def _rests_on_its_start(self, att: diag.Attempt) -> None:
         """A start of the node's own HQPlayer stopped on by itself — a rate
-        it refused, an entry it opened and dropped (the attempt's verdict) —
-        or HQPlayer's own advance onto an entry of ours stopped on the same
-        way: an album boundary into a rate the output family refuses is the
-        commonest road there; or a take-back the controller it took HQPlayer
-        from stopped (other_stopped: Roon's own Stop after its Pause, ROON-COEX
-        §6.2 P6), which Play resumes at its second. Desktop's own stop rests
-        on no entry: Now Playing fell back to the queue's head and Play
-        started HQPlayer's first entry, not the track that failed (live,
-        2026-10-31). The spot
-        stays at the start's slot, at the second it went to — an advance's
+        it refused, an entry it opened and dropped (the attempt's verdict),
+        one it never answered (unreachable, its window closed:
+        Attempt._unanswered) — or HQPlayer's own advance onto an entry of
+        ours stopped on the same way: an album boundary into a rate the
+        output family refuses is the commonest road there; or a take-back the
+        controller it took HQPlayer from stopped (other_stopped: Roon's own
+        Stop after its Pause, ROON-COEX §6.2 P6), which Play resumes at its
+        second. Desktop's own stop rests on no entry: Now Playing fell back
+        to the queue's head and Play started HQPlayer's first entry, not the
+        track that failed (live, 2026-10-31). The spot stays at the start's slot, at the second it went to — an advance's
         target, the entry the mirror holds next, at 0: Now Playing names that
         track with its diagnosis, Play starts it, Next and Previous move from
         it — erased as any spot is, with its item or once a start from it is
