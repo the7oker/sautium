@@ -2677,7 +2677,9 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
     and every recovery starts that count anew. So every table with no
     analysis on record is analyzed — PostgreSQL's remedy for lost counters,
     which also re-estimates the dead rows and so puts the vacuum backlog in
-    front of autovacuum; a table nothing has analyzed yet is one too. Then,
+    front of autovacuum; a table nothing has analyzed yet is one too, but
+    for another session's temporary ones (the canon's, kept by a pooled
+    session): the launcher's role is no superuser and is refused them. Then,
     when the statistics were lost (stats_lost), each churned table with no
     vacuum on record since is vacuumed and analyzed, smallest first (the
     analysis leaves them to it): the visibility map the heavy reads lean on
@@ -2732,6 +2734,7 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                       ("analyzed", "ANALYZE (SKIP_LOCKED) {}", """
                           SELECT relid, schemaname, relname FROM pg_stat_user_tables
                           WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
+                            AND NOT starts_with(schemaname, 'pg_temp_')
                             AND NOT (schemaname = 'public' AND relname = ANY(%(churned)s)
                                      AND last_vacuum IS NULL AND last_autovacuum IS NULL)
                             AND relid <> ALL(%(tried)s::oid[])

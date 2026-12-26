@@ -224,6 +224,37 @@ def test_every_table_without_an_analysis_on_record_is_analyzed_once(dsn, monkeyp
     conn.close()
 
 
+def test_another_sessions_temporary_table_is_not_the_passes_to_analyze(dsn, monkeypatch):
+    """The launcher's role is no superuser: PostgreSQL refuses it the schema of
+    another session's temporary tables, its own role's too, and the refusal
+    ended the pass and its listener until a restart — at the first start of
+    0.3.22 on a launcher's node, by the tables misnamed_albums_v1 left in a
+    pooled session."""
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: False)
+    db_migrate.recover_maintenance(dsn)
+    role = "sautium_maintenance_test"
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    with admin.cursor() as cur:
+        cur.execute(f"DROP ROLE IF EXISTS {role}")
+        cur.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD %s", (PG["password"],))
+        try:
+            cur.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role}")
+            cur.execute(f"GRANT TEMP ON DATABASE {DBNAME} TO {role}")
+            own = f"postgresql://{role}:{PG['password']}@{PG['host']}:{PG['port']}/{DBNAME}"
+            pooled = psycopg2.connect(own)
+            pooled.autocommit = True
+            with pooled.cursor() as canon:
+                canon.execute("CREATE TEMP TABLE _recs AS SELECT 1 AS n")
+            assert _until(lambda: _unanalyzed(cur) == 1)
+            assert db_migrate.recover_maintenance(own) == NONE
+            pooled.close()
+        finally:
+            cur.execute(f"DROP OWNED BY {role}")
+            cur.execute(f"DROP ROLE {role}")
+    admin.close()
+
+
 def test_after_lost_statistics_each_churned_table_unvacuumed_since_is_vacuumed_once(dsn, monkeypatch):
     """A backend started again during a pass, or after autovacuum came first,
     goes on with the tables left; a pass after the last has nothing to do —
