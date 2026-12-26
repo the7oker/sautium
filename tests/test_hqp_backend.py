@@ -19751,8 +19751,8 @@ def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_st
 @pytest.mark.parametrize("word", ["Play", "a tap on its row"])
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
 def test_a_word_held_by_an_edit_is_kept_with_the_step_it_is_taken_for(fake, output, step, slot, word):
-    """Paused on track 2, a Next HQPlayer takes and does not move at; a track
-    is being added, and Play, or a tap on the Next's row, is held till that
+    """Paused on track 2, a Next HQPlayer takes and does not move at; a row
+    is being removed, and Play, or a tap on the Next's row, is held till that
     is done. Taken for the Next then, it goes once HQPlayer says it is
     paused still."""
     mgr, b = output
@@ -19768,13 +19768,14 @@ def test_a_word_held_by_an_edit_is_kept_with_the_step_it_is_taken_for(fake, outp
         return f'<{cmd} result="OK"/>'
     fake._dispatch = stays
     assert getattr(b, step)()
-    go, came = fake.hold("PlaylistAdd"), len(fake.arrivals)
-    adding = threading.Thread(target=lambda: mgr.append([_item("E:/Music/A/07.flac", 7)]), daemon=True)
-    adding.start()
-    assert _wait(lambda: "PlaylistAdd" in [c for _, c in fake.arrivals[came:]], timeout=5)
+    go, came = fake.hold("PlaylistRemove"), len(fake.arrivals)
+    editing = threading.Thread(target=lambda: mgr.remove(4, "track-4"), daemon=True)
+    editing.start()
+    assert _wait(lambda: "PlaylistRemove" in [c for _, c in fake.arrivals[came:]], timeout=5)
+    assert b._inflight is not None
     assert b.play() if word == "Play" else b.select(slot, f"track-{slot}")
     go()
-    adding.join(10)
+    editing.join(10)
     _settled(fake)
     assert _read_on(fake, lambda: (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot), limit=12), (
         fake.state, fake.track)
