@@ -7500,6 +7500,35 @@
   function albumCreditText(credit) {
     return (credit || []).map(c => c.name + (c.join || '')).join('').trim();
   }
+  // What the album is called in his files, where the page calls it otherwise
+  // (albums.py files_name): of the copy that shows, as the tracklist is
+  function filesNameHtml(name) {
+    return !name ? '' : `<div class="album-files-name">In your files: <bdi>${escapeHtml(name)}</bdi>
+      <button class="acl-name" type="button" data-action="wrong-name">Wrong name?</button></div>`;
+  }
+  // "Wrong name?": the words for Support, his to read, finish and send. They
+  // stand in the field of Support's chat, under what he had typed there, and
+  // the chat says when a message goes. A node with no such contact — no
+  // account yet, or he deleted it — gives them to copy.
+  async function sayWrongName(album) {
+    const facts = [`In Sautium: ${album.title} — ${albumCreditText(album.credit)}`,
+                   `In my files: ${album.files_name}`,
+                   album.release_group && `MusicBrainz: https://musicbrainz.org/release-group/${album.release_group}`]
+      .filter(Boolean).join('\n');
+    const words = `This album has the wrong name. It should be: \n\n${facts}`;
+    const support = await findFriend(f => f.source === 'master');
+    if (!support) {
+      await notifyDialog({ title: 'Tell us about the name', message:
+        `There is no chat with Support here. Copy these words and post them on ${
+          outAnchor('https://github.com/the7oker/sautium/issues', 'GitHub', 'btn-link')}.`
+        + `<span class="words-to-copy">${escapeHtml(words)}</span>${
+          copyButtonHtml(`data-copy-text="${escapeHtml(words)}"`, 'Copy')}` });
+      return;
+    }
+    const key = `chat:${support.id}`, typed = (typedHere.get(key) || '').trim();
+    if (!typed.includes(facts)) typedHere.hold(key, typed ? `${typed}\n\n${words}` : words);
+    navigate('friends/chat/' + friendUrlKey(support));
+  }
   // A row's own artists, where they are not the header's: "X feat. Y, Z",
   // several primary artists joined by " & ". Plain text: the row plays.
   function trackArtistsLine(t) {
@@ -7839,6 +7868,7 @@
           <h1 class="album-title-line">${escapeHtml(d.title || '')}</h1>
           ${creditHtml}
           ${composerHtml}
+          ${filesNameHtml(d.files_name)}
           ${variantHtml}
           <div class="album-meta-row">
             ${d.year ? `<span class="am-year">${d.year}</span><span class="am-dot"></span>` : ''}
@@ -7896,6 +7926,9 @@
           });
         });
       }
+
+      const wrongName = screen.querySelector('[data-action="wrong-name"]');
+      if (wrongName) wrongName.addEventListener('click', () => onceInFlight(wrongName, () => sayWrongName(d)));
 
       wireProseBlock(screen, descSummary, descFull);
 

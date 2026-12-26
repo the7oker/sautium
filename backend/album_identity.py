@@ -35,13 +35,18 @@ deluxe editions with continuous cross-disc numbering classify as a fold —
 acceptable for recovery, and canon re-derives real titles downstream. Read by
 the scanner, for every folder it imports, and by the canon (``dir_disc``,
 ``group_key``).
+
+``files_name`` is the album page's: what the files call an album MusicBrainz
+calls otherwise. Nothing is stored or grouped by it.
 """
 
 import os
 import re
 from collections import Counter, defaultdict
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from difflib import SequenceMatcher
+from typing import Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from compare_key import fold
 from discography import release_match_key
 from uuid_utils import normalize
 
@@ -283,6 +288,93 @@ def _album_key(title: Optional[str]) -> str:
     t = _DVD_TAIL_RE.sub("", t)
     t = _DISC_TAIL_RE.sub("", t)
     return release_match_key(t)
+
+
+# How a person reads two names of an album (files_name). A name's parts: what
+# its brackets, a colon, a dash between spaces or a slash hold apart
+_PART_CUT_RE = re.compile(r"[\[\](){}（）［］…]|[.:|;,?!]+(?=\s|$)|\s+[-–—]+\s+|\s*/\s*")
+_IN_BRACKETS_RE = re.compile(r"[\[(（［{].*?(?:[\])）］}]|$)")
+_NUMERALS = {word: str(n)
+             for words in ("i ii iii iv v vi vii viii ix x", "one two three four five six seven eight nine ten")
+             for n, word in enumerate(words.split(), 1)}
+_NUMBER_WORD_RE = re.compile(
+    r"\b(?:volume|vol|part|pt|no|том|часть|частина)\b\.?\s*(?=(?:\d+|%s)\b)" % "|".join(_NUMERALS), re.IGNORECASE)
+_FORMAT_WORDS = frozenset(
+    "ep lp cd dvd sacd vinyl single maxi promo album original motion picture soundtrack ost score "
+    "remaster remastered deluxe expanded anniversary edition version".split())
+_JOINING_WORDS = frozenset("the a an and of by with s".split())
+
+
+def _parts(name: str, off: FrozenSet[str], ends: FrozenSet[str]) -> List[str]:
+    """A name's parts as same_name compares them, each its letters run
+    together, less the words `off` and, at its two ends, the words `ends`. A
+    year alone is a part only of a name that has no other: it is the
+    reissue's."""
+    parts = []
+    for part in _PART_CUT_RE.split(_NUMBER_WORD_RE.sub("", name)):
+        words = [_NUMERALS.get(w, w) for w in fold(re.sub("[&+]", " and ", part)).split() if w not in off]
+        first = next((i for i, w in enumerate(words) if w not in ends), None)
+        if first is not None:
+            last = next(i for i in range(len(words), 0, -1) if words[i - 1] not in ends)
+            words = words[first:last]
+        if words:
+            parts.append("".join(words))
+    return [p for p in parts if not (p.isdigit() and len(p) > 2)] or parts
+
+
+def _names_more(parts: List[str], whole: str) -> bool:
+    """The name of these parts is ``whole`` and more said beside it — but no
+    number: "Harbour, Vol. 2" is no "Harbour"."""
+    return any("".join(parts[i:j]) == whole and not any(p.isdigit() for p in parts[:i] + parts[j:])
+               for i in range(len(parts)) for j in range(i + 1, len(parts) + 1))
+
+
+def same_name(one: str, other: str, artists: List[str]) -> bool:
+    """Two names a person takes for one album's: they differ in case, spaces,
+    punctuation, accents or a misspelt letter; by a disc's mark, a format's
+    word or the artist's own name; or one is the other with more said beside it
+    ("Harbour (2011, Japan)", "Harbour: The Sessions"). A number tells two
+    names apart, and so does any other word within a part ("The Legendary
+    Harbour")."""
+    if "".join(fold(one).split()) == "".join(fold(other).split()):
+        return True
+    ends = _JOINING_WORDS.union(*(fold(a).split() for a in artists))
+    one, other = (_unmarked(t).before or t for t in (one, other))
+    for off, bracketed in ((frozenset(), True), (_FORMAT_WORDS, True), (_FORMAT_WORDS, False)):
+        p, q = (_parts(t if bracketed else _IN_BRACKETS_RE.sub(" ", t), off, ends)
+                for t in (one, other))
+        if not p or not q:
+            continue
+        a, b = "".join(p), "".join(q)
+        if a == b or set(p) == set(q):
+            return True
+        if (min(len(a), len(b)) > 4 and re.findall(r"\d", a) == re.findall(r"\d", b)
+                and SequenceMatcher(None, a, b).ratio() >= 0.9):
+            return True
+        if _names_more(p, b) or _names_more(q, a):
+            return True
+    return False
+
+
+def files_name(tags: List[str], title: str, artists: List[str]) -> Optional[str]:
+    """What the files call an album the page calls ``title``, where a person
+    would take the two for different names; None where he would not. ``tags``:
+    the album tag of each file that has one. One file named as the page is says
+    that nothing was renamed. Discs of one album are named by what their tags
+    share (shared_title); files that agree on no name have none to tell: a pile
+    titled by its folder, or discs each named its own way, which their headers
+    say. So has a tag that names no album ("CD1")."""
+    names = Counter(tags)
+    if not names or any(same_name(t, title, artists) for t in names):
+        return None
+    name = shared_title(names)
+    if name is None:
+        name = max(sorted(names), key=names.__getitem__)
+        if not all(same_name(t, name, artists) for t in names):
+            return None
+    if not _album_key(name) or normalize(name) == _NO_ALBUM or same_name(name, title, artists):
+        return None
+    return name
 
 
 def folder_album_artist(artist_keys: List[Optional[str]]) -> str:
