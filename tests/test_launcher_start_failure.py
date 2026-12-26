@@ -268,7 +268,14 @@ def half_laid(tmp_path, monkeypatch):
     git("add", ".")
     git("commit", "-qm", "the release before")
     lay(__main__=(REPO_ROOT / "desktop" / "__main__.py").read_text(),
-        launcher="from desktop import proxies\nfrom desktop.utils import OLD\n")
+        launcher="from desktop import proxies\nfrom desktop.utils import OLD\n", proxies="", new_step="")
+    git("add", ".")
+    git("commit", "-qm", "this release")
+    git("update-ref", "refs/sautium/releases/v0.3.22", "HEAD")
+    git("update-ref", "refs/sautium/releases/v0.3.9", "HEAD~1")
+    git("reset", "-q", "HEAD~1")
+    (desktop / "proxies.py").unlink()
+    (desktop / "mine.py").write_text("the owner's\n")
     (app / ".git" / "index.lock").write_text("")
 
     def start():
@@ -292,6 +299,7 @@ def test_a_half_laid_tree_starts_as_the_version_it_was(half_laid, also):
     assert half_laid.start() == "the old launcher starts"
     assert half_laid.git("status", "--porcelain", "--untracked-files=no") == "" and not half_laid.lock.exists()
     assert not list(git_dir.glob("index.*"))
+    assert half_laid.git("ls-files", "--others", "--", "desktop/*.py") == "desktop/mine.py"
     if also != "the index damaged":
         [patch] = half_laid.kept.iterdir()
         assert "+from desktop import proxies" in patch.read_text()

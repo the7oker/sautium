@@ -56,6 +56,13 @@ def back_to_one_version() -> None:
     put = git("reset", "--hard", "HEAD", GIT_INDEX_FILE=str(index))
     if put.returncode != 0:
         raise RuntimeError(f"an update was cut short, and its files could not be put back: {put.stderr.strip()}")
+    # What it had laid that this version has not would run beside it: a
+    # migration, say. The newest release fetched is the one it was laying.
+    coming = git("for-each-ref", "--count=1", "--sort=-v:refname", "--format=%(refname)", "refs/sautium/releases")
+    laid = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", coming.stdout.strip())
+    for file in (tree / name for name in laid.stdout.split("\0") if name):
+        if file.parent.resolve().is_relative_to(tree):
+            file.unlink(missing_ok=True)
     os.replace(index, tree / ".git" / "index")
     lock.unlink()
 

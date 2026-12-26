@@ -442,10 +442,15 @@ def _clear_the_copy(tree: Path) -> None:
     logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
     for name in left:
         try:
-            if (tree / name).parent.resolve().is_relative_to(tree):
-                (tree / name).unlink()
+            _unlink_ours(tree, name)
         except OSError as exc:
             logger.warning(f"{name} stays: {exc}")
+
+
+def _unlink_ours(tree: Path, name: str) -> None:
+    """A file git listed goes, unless a link on its way leads out of the tree."""
+    if (tree / name).parent.resolve().is_relative_to(tree):
+        (tree / name).unlink(missing_ok=True)
 
 
 def _part_junctions(commit: str, cwd: Optional[str]) -> None:
@@ -562,7 +567,7 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
                     # git does not know them at this version, and they would
                     # run beside it: a migration, say
                     for name in _files_between(commit, move["to"], cwd, "--diff-filter=A"):
-                        (tree / name).unlink(missing_ok=True)
+                        _unlink_ours(tree, name)
                 _strike_off(mark, cwd)
                 logger.info(f"a move of the tree that was cut is settled: the tree is at {commit[:12]}")
                 return commit
