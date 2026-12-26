@@ -82,7 +82,7 @@ def test_a_track_that_ends_before_the_next_ones_stream_has_landed_waits_for_it(m
     engine._advance()
     assert (said[-1].state, said[-1].queue_index) == ("loading", 2) and not opened
     slots[1].play = {"kind": "file", "path": "/music/2.flac"}
-    engine._handle(engine_mod.Command("slot_ready", index=2))
+    engine._handle(engine_mod.Command("slot_ready", item=slots[1]))
     assert opened == [settings.translate_to_local_path("/music/2.flac")]
     assert (said[-1].state, said[-1].queue_index) == ("playing", 2)
 
@@ -116,14 +116,14 @@ def _engine(monkeypatch, opens: list):
 def test_a_queue_that_opens_nowhere_says_so(monkeypatch, bad):
     """Fewer than five files that do not open ended in a plain stop (B-599)."""
     engine, _queue, said, opened = _engine(monkeypatch, [False] * bad)
-    engine._handle(engine_mod.Command("select", index=1))
+    engine._handle(engine_mod.Command("select", item=_queue.item_at(1)))
     assert (said[-1].state, _skip(said[-1])) == ("stopped", _WORD[bad])
     assert not opened
 
 
 def test_tracks_walked_past_on_the_way_to_one_that_opens_are_said(monkeypatch):
     engine, _queue, said, opened = _engine(monkeypatch, [False, False, True])
-    engine._handle(engine_mod.Command("select", index=1))
+    engine._handle(engine_mod.Command("select", item=_queue.item_at(1)))
     assert (said[-1].state, said[-1].queue_index, _skip(said[-1])) == ("playing", 3, _WORD[2])
     assert opened == [3]
 
@@ -177,7 +177,7 @@ class Deck:
                             (rates.get(int(Path(src).stem), RATE), 2, 2.0))
         monkeypatch.setattr(self.e, "_open_stream", self._open)
         monkeypatch.setattr(self.e, "_spawn_ffmpeg", self._decode)
-        self.e._handle(engine_mod.Command("select", index=2))
+        self.e._handle(engine_mod.Command("select", item=self.slots[1]))
         self.hears(1000)
         self.ends()
 
@@ -311,10 +311,12 @@ def test_a_step_counts_from_the_track_that_plays_where_it_sits_now(monkeypatch):
     deck = Deck(monkeypatch)
     b = LocalBackend(lambda s: None, deck.queue, None, exclusive=False)
     b._engine, asked = deck.e, []
-    monkeypatch.setattr(deck.e, "post", lambda kind, **kw: asked.append((kind, kw.get("index"))))
+    monkeypatch.setattr(deck.e, "post", lambda kind, **kw: asked.append((kind, kw["item"])))
     deck.queue.remove(1)
     assert b.next() and b.previous()
-    assert asked == [("select", 2), ("select", 1)]
+    assert asked == [("select", deck.slots[2]), ("select", deck.slots[1])]
+    deck.queue.replace([])
+    assert b.next() is None and b.previous() is None        # nothing to go to, and nothing refused
 
 
 def test_the_queue_ends_where_the_tracks_after_the_playing_one_are_removed(monkeypatch):
@@ -348,7 +350,7 @@ def _cut_short(monkeypatch):
     """The third track sounds; the file before it opened and held no sound,
     lined up with it behind the first."""
     deck = Deck(monkeypatch, silent=(2,))
-    deck.e._handle(engine_mod.Command("select", index=1))
+    deck.e._handle(engine_mod.Command("select", item=deck.slots[0]))
     deck.ends()
     deck.ends()
     deck.ends()

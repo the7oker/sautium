@@ -113,7 +113,12 @@ class Audio extends EventTarget {
       res();
     }, 3)));
   }
-  pause() { if (this.paused) return; this.paused = true; setTimeout(() => this.dispatchEvent(new Event('pause')), 0); }
+  pause() {                            // a load drops the events still queued
+    if (this.paused) return;
+    this.paused = true;
+    const gen = this._gen;
+    setTimeout(() => { if (gen === this._gen) this.dispatchEvent(new Event('pause')); }, 0);
+  }
   runTo(s) { this.currentTime = s; if (!this.paused) this.dispatchEvent(new Event('timeupdate')); }
   finish() { this.currentTime = this.duration; this.paused = true; this.ended = true;
              this.dispatchEvent(new Event('pause')); this.dispatchEvent(new Event('ended')); }
@@ -526,6 +531,101 @@ const scenarios = {
     push({ ...TRACK, state: 'paused', track_index: 4, song: 'Four' }); await sleep(60);
     g.togglePlayPause(); await sleep(20);
     out.plays = !audio.paused;
+    // Another page's Pause, on the channel ahead of the answer that brings the start it was said over; and a Play since
+    let n = 20;
+    for (const since of ['', 'a Play', 'their own Play']) {
+      tell({ cmd: 'load', ...entry(3), play: true, position: 0, epoch: n, n, queue: [entry(3)] }); await sleep(20);
+      answer = { directive: { cmd: 'load', ...entry(4), play: true, position: 0, epoch: n + 1, n, queue: [entry(4)] } };
+      audio.finish(); await sleep(3);
+      tell({ cmd: 'pause', n: n + 1 }); await sleep(3);
+      if (since === 'a Play') tell({ cmd: 'play', n: n + 2 });
+      if (since === 'their own Play') g.browserRenderer.resumeLocal();
+      await sleep(60);
+      out['Pause, ' + since] = [audio.src, audio.paused];
+      n += 5;
+    }
+  },
+  // Another page's words, told on the channel and in the answers both, whichever comes first
+  async told_twice() {
+    const plays_on = () => audio.dispatchEvent(new Event('playing'));       // as after every rebuffering
+    const last = () => { const b = since(0, '/api/player/browser/event').pop().body; return [b.event, b.said, b.took]; };
+    // The node owes a word until an event says the tab has come to it, or brings the person's own, which is newer
+    const owes = word => { node.event = b => {
+      if (!word || b.took >= word.n) return null;
+      if (b.said === 'play' || (b.said === 'pause' && word.cmd !== 'stop')) { const { n } = word; word = null; return { n }; }
+      return { directive: word };
+    }; };
+    const pause = n => ({ cmd: 'pause', n });
+    owes(pause(10)); plays_on(); await sleep(40);
+    out.answered = [audio.paused, last()];
+    tell(pause(11)); await sleep(20);                       // a second, to a tab paused already: no event of it
+    owes(pause(11)); g.browserRenderer.resumeLocal(); await sleep(40);
+    out.own_play = [audio.paused, last()];
+    tell(pause(10)); tell(pause(11)); await sleep(20);      // the first late: its channel was slow, not dead
+    out.late = audio.paused;
+    owes(pause(12)); plays_on(); await sleep(3); owes({ cmd: 'play', n: 13 }); await sleep(60);     // a Play as the Pause takes hold
+    out.play = [audio.paused, last()];
+    node.slow = 20;
+    owes(pause(14)); plays_on(); g.browserRenderer.pauseLocal(); await sleep(5); g.browserRenderer.resumeLocal(); await sleep(100);
+    out.pressed_since = audio.paused;
+    tell(pause(14)); await sleep(20);
+    out.over = audio.paused;
+    owes({ cmd: 'stop', n: 15 }); plays_on(); g.browserRenderer.pauseLocal(); await sleep(120);
+    out.stopped = [audio.src, audio.paused];
+    tell({ cmd: 'load', ...entry(3), play: true, position: 0, epoch: 8, n: 14, queue: [entry(3)] }); await sleep(20);      // slow too
+    out.stays = audio.src;
+    const again = { cmd: 'load', ...entry(3), position: 0, queue: [entry(3)] };
+    tell({ ...again, play: true, epoch: 9, n: 15 }); await sleep(20); audio.runTo(9);
+    tell({ ...again, play: false, epoch: 10, n: 16 }); await sleep(20);     // a Stop, a Play and a Pause, in the one load
+    out.held = [audio.src, audio.paused, audio.currentTime];
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.claim = new URLSearchParams(since(0, '/api/player/browser/channel').pop().query).get('took');
+  },
+  // One start, by the answer to a tick posted before it and by the channel, in either order, and what the person
+  // presses in the tab between the two
+  async start_twice() {
+    const r = g.browserRenderer, last = () => { const b = since(0, '/api/player/browser/event').pop().body; return [b.event, b.said, b.epoch]; };
+    const presses = { nothing: () => {}, pause: () => r.pauseLocal(), seek: () => r.seekLocal(30),
+                      next: load => tell({ ...load, ...entry(4), epoch: load.epoch + 1, queue: [entry(4)] }) };
+    let epoch = 20;
+    const both = async (first, press, slot) => {
+      tell({ cmd: 'load', ...entry(2), play: true, position: 40, epoch, n: epoch, queue: [entry(2)] }); await sleep(20);
+      audio.runTo(41); await sleep(10);
+      const load = { cmd: 'load', ...slot, play: true, position: 0, epoch: epoch + 1, n: epoch, queue: [slot] };
+      const older = { ...load, ...entry(5), epoch };
+      const from = asked.length;
+      node.slow = first === 'answer' ? 2 : 40;
+      node.event = b => b.epoch < load.epoch ? { directive: load } : null;
+      audio.dispatchEvent(new Event('playing'));
+      if (first === 'channel') tell(load);
+      await sleep(15);
+      if (!slot.coming) audio.runTo(9);
+      presses[press](load);
+      await sleep(5);
+      if (first === 'answer') { tell(load); tell(older); } else { await sleep(60); tell(older); }
+      await sleep(20);
+      const stood = [audio.src, audio.paused, slot.coming && r.coming ? r.coming.at : audio.currentTime, asked.length - from];
+      if (slot.coming && held.has(slot.url)) { arrives(slot.url); await sleep(20); stood.push(audio.paused, audio.currentTime); }
+      node.slow = 2; await sleep(50);
+      epoch += 5;
+      return stood;
+    };
+    for (const first of ['answer', 'channel']) {
+      for (const press of Object.keys(presses)) {
+        out[first + ', ' + press] = await both(first, press, entry(3));
+        out[first + ', ' + press + ', its stream to come'] = await both(first, press, toCome(3));
+      }
+    }
+    // their Pause as the start is on its way: in the answer to the tick before it, or to that Pause
+    for (const ticks of [1, 0]) {
+      tell({ cmd: 'load', ...entry(2), play: true, position: 40, epoch, n: epoch, queue: [entry(2)] }); await sleep(20);
+      const load = { cmd: 'load', ...entry(3), play: true, position: 0, epoch: epoch + 1, n: epoch, queue: [entry(3)] };
+      node.event = b => b.epoch < load.epoch ? { directive: load } : null;
+      if (ticks) audio.dispatchEvent(new Event('playing'));
+      r.pauseLocal(); await sleep(40); tell(load); await sleep(20);
+      out['paused after ' + ticks] = [audio.src, audio.paused, ...last(), epoch];
+      epoch += 5;
+    }
   },
   // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
   async claims() {
@@ -679,7 +779,7 @@ def test_the_node_back_from_a_restart_hears_the_tab_at_once():
     (after, query), = out["channel"]
     assert after < 50 and out["events"] == 1, out
     assert _says(query) == {"event": "timeupdate", "position": "47", "duration": "200", "queue_index": "2",
-                            "epoch": "7", "media": "f2"}
+                            "epoch": "7", "media": "f2", "took": "0"}
     assert out["shown"][:3] == ["playing", 2, "Two"] and out["flicker"] == 0
     assert out["floor"], "what the new connection calls old news"
     assert out["paused"] == [True, "paused"] and out["sent"] == [0, 0]
@@ -834,6 +934,43 @@ def test_an_answer_starts_nothing_over_a_newer_stop_or_pause():
     assert (src, paused) == ("/m/4", True)
     assert events[-1] == ["paused", 10, "pause"]            # the node hears of it, in the load's own epoch
     assert out["plays"] is True
+    assert out["Pause, "] == ["/m/4", True]
+    assert out["Pause, a Play"] == ["/m/4", False] == out["Pause, their own Play"]
+
+
+def test_a_word_of_another_page_takes_hold_once_and_never_over_a_newer_one():
+    """A Pause told on a dead channel came in no answer; then it came in one, and
+    once more as a slow channel caught up, over the Play since; and a Play said
+    as it took hold was lost (OUTPUT-LOWS-1). Each has a number, which the tab
+    passes over once it has come to it, and says with its every event."""
+    out = _run("told_twice")
+    assert out["answered"] == [True, ["paused", None, 10]]
+    assert out["own_play"] == [False, ["playing", "play", 11]]
+    assert out["late"] is False
+    assert out["play"] == [False, ["playing", None, 13]]
+    assert out["pressed_since"] is False and out["over"] is False
+    assert out["stopped"] == ["", True] == [out["stays"], True]
+    assert out["held"] == ["/m/3", True, 0] and out["claim"] == "16"
+
+
+def test_a_start_told_twice_is_made_once():
+    """A tick of the track before, posted just before a tap on another page, is
+    answered with the start (it may have been told on a dead channel), and a
+    live channel brings it as well: whichever comes second is passed over, and
+    so is an older one."""
+    out = _run("start_twice")
+    for first in ("answer", "channel"):
+        assert out[f"{first}, nothing"] == ["/m/3", False, 9, 1]
+        assert out[f"{first}, pause"] == ["/m/3", True, 9, 1]
+        assert out[f"{first}, seek"] == ["/m/3", False, 30, 1]
+        assert out[f"{first}, next"] == ["/m/4", False, 0, 2]           # the start of that Next, once
+        coming = {press: out[f"{first}, {press}, its stream to come"] for press in ("nothing", "pause", "seek", "next")}
+        assert coming == {"nothing": ["/m/queued/t3", False, 0, 1, False, 0], "pause": ["/m/queued/t3", True, 0, 1, True, 0],
+                          "seek": ["/m/queued/t3", False, 30, 1, False, 30], "next": ["/m/4", False, 0, 2, False, 0]}
+    # pressed as the start was on its way: held by it, and the node is told so, in the start's own epoch
+    for ticks in (0, 1):
+        *stands, before = out[f"paused after {ticks}"]
+        assert stands == ["/m/3", True, "paused", "pause", before + 1]
 
 
 def test_only_a_persons_pick_claims_the_output():

@@ -586,9 +586,17 @@
     claims: false,
     // Its channel failed, and the node has not been heard on it since
     adrift: false,
-    // This tab's count of events as a Pause, and a Stop, last took hold here: an
-    // answer to an event before them starts nothing over them
-    pausedAt: 0,
+    // The number of the node's last Play, Pause or Stop this tab has come to: each
+    // is told on the channel and in the answers until an event here says so; and
+    // of the last Stop, and the Pause that stands (0: none), among them: a load made
+    // before one, which comes after it, starts nothing over it
+    took: 0,
+    stoppedBy: 0,
+    heldBy: 0,
+    // This tab's count of events as the person last pressed Pause or Play in it,
+    // newer than the word an answer to an event before that brings; and as the node
+    // had it let go of its track: such an answer starts nothing over it
+    pressedAt: 0,
     stoppedAt: 0,
     unlocked: false,
     ctrl: null,
@@ -701,7 +709,7 @@
       const said = this.standing()
         ? { event: this._stands(), said: this.halted ? 'pause' : null, waits: this.waits || null,
             ...this._where() } : {};
-      const q = new URLSearchParams({ tab: this.tab, volume: Math.round(this.audio.volume * 100) });
+      const q = new URLSearchParams({ tab: this.tab, volume: Math.round(this.audio.volume * 100), took: this.took });
       if (this.claims) q.set('claims', '1');
       this.claims = false;
       for (const [k, v] of Object.entries(said)) if (v !== null && v !== undefined) q.set(k, v);
@@ -723,7 +731,7 @@
       if (!this.standing() || this.audio.paused) return false;
       this.word = 'pause';
       this.halted = true;
-      this.pausedAt = ++this.seq;
+      this.pressedAt = ++this.seq;
       this.audio.pause();
       return true;
     },
@@ -816,6 +824,8 @@
       }
       this.word = 'play';
       this.halted = false;
+      this.pressedAt = ++this.seq;
+      this.heldBy = 0;
       this.playedHere();
       if (this.coming) {                // no event of the element's comes until it plays
         this._post(this._stands());
@@ -843,7 +853,7 @@
       fetch('/api/player/browser/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tab: this.tab, event, said, ...where }),
+        body: JSON.stringify({ tab: this.tab, event, said, took: this.took, ...where }),
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((resp) => {
@@ -859,18 +869,27 @@
             this.left = null;
           }
           if (resp.directive && where.seq > this.stoppedAt) this._answered(resp.directive, where.seq);
+          if (resp.n) this.took = Math.max(this.took, resp.n);      // what this tab's own word is newer than
         })
         .catch(() => {});
     },
 
-    // The load an answer brings: made over a Pause that came after the event it
-    // answers, it is held paused, and the node is told so
+    // Told on the channel and in an answer both, or late, by a channel that was dead
+    // or slow for a while: this tab has come to it, or past it
+    _knows(d) {
+      if (d.cmd !== 'load') return d.n <= this.took;
+      return d.n < this.stoppedBy || (d.epoch <= this.epoch && this.queueIndex !== null);
+    },
+
+    // What an answer to this tab's event `seq` brings. A load over the person's own
+    // Pause here is held paused, and the node is told so
     _answered(d, seq) {
-      if (seq > this.pausedAt) { this._onDirective(d); return; }
-      const mine = this.halted;
-      this._onDirective({ ...d, play: false });
-      this.halted = mine;
-      if (mine) this.word = 'pause';
+      if (this._knows(d) || (d.cmd !== 'load' && seq <= this.pressedAt)) return;
+      const held = d.cmd === 'load' && this.halted;
+      this._onDirective(held ? { ...d, play: false } : d);
+      if (!held) return;
+      this.halted = true;
+      this.word = 'pause';
       this._post('paused');
     },
 
@@ -1178,28 +1197,17 @@
 
     _onDirective(d) {
       const a = this.audio;
+      if (this._knows(d)) return;
+      if (d.n) this.took = Math.max(this.took, d.n);
       switch (d.cmd) {
         case 'load':
-          // Told on the channel and in an answer both, or late, by a channel
-          // that was dead for a while: the newest this tab has stands
-          if (d.play && d.epoch <= this.epoch && this.queueIndex !== null) break;
+          if (d.n < this.heldBy) d.play = false;
           if (d.epoch !== undefined) this.epoch = d.epoch;
           this.playlist = d.queue || [];
           this._anew();
           // A name with no token is good within the list it came in alone: a
           // new queue's track of that name is another stream, or none
           for (const [i, b] of [...this.blobs]) if (b.id[0] === 'q' && a.src !== b.u) this._dropBlob(i);
-          if (!d.play && d.queue_index !== undefined
-              && d.queue_index === this.queueIndex
-              && d.media === this.currentMediaId && a.src && !a.error) {
-            // Channel reconnect re-prime of the SAME track we already hold
-            // (index + media identity — an index alone can point at a
-            // different track after a replace) — reloading the src would
-            // cut playback / lose the position.
-            this._mediaSession(d.meta || {});
-            this._prefetchNext();
-            break;
-          }
           this.queueIndex = (d.queue_index !== undefined) ? d.queue_index : null;
           this.currentMediaId = (d.media !== undefined) ? d.media : null;
           this._startCurrent(d.url, !!d.play, d.position || 0, !!d.coming);
@@ -1210,12 +1218,13 @@
           this._prefetchNext();
           break;
         case 'waits':  this.waits = d.id; this.halted = false; break;
-        case 'play':   this.halted = false; this._tryPlay(); break;
-        case 'pause':  this.pausedAt = ++this.seq; a.pause(); break;
+        case 'play':   this.halted = false; this.heldBy = 0; this._tryPlay(); break;
+        case 'pause':  this.heldBy = d.n || 0; a.pause(); break;
         case 'seek':   this._seek(d.position || 0); break;
         case 'volume': a.volume = Math.max(0, Math.min(1, (d.level || 0) / 100)); break;
         case 'stop':
-          this.stoppedAt = ++this.seq;
+          if (d.n) this.stoppedBy = d.n;
+          else this.stoppedAt = ++this.seq;
           a.pause();
           a.removeAttribute('src');
           a.load();

@@ -1631,6 +1631,9 @@ class BrowserEventRequest(BaseModel):
     seq: Optional[int] = None         # the page's count of its events: the later one stands
     media: Optional[str] = None       # the track's identity: an edit renumbers the slots under a tab
     said: Optional[str] = None        # the person's word in the tab it is of: pause|play|seek
+    # The number of the last Play, Pause or Stop the tab has come to; none from
+    # a page loaded before they had numbers
+    took: Optional[int] = None
 
 
 def _browser_backend():
@@ -1661,9 +1664,9 @@ async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     channel: asyncio.Queue = asyncio.Queue()
     tab = query.tab
     await asyncio.to_thread(backend.attach_tab, tab, channel, loop,
-                            holds=(query.model_dump(exclude={"tab", "claims", "volume"})
+                            holds=(query.model_dump(exclude={"tab", "claims", "volume", "took"})
                                    if query.event is not None else None),
-                            claims=query.claims, volume=query.volume)
+                            claims=query.claims, volume=query.volume, took=query.took)
 
     async def event_generator():
         try:

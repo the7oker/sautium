@@ -4999,6 +4999,24 @@ def test_p11_the_slot_play_loads_at_no_slot_follows_its_track_through_a_queue_ed
     assert "Track 2" in r.meta and n.last.queue_index == 2, "Play loaded the inserted track's slot"
 
 
+def test_p11_the_slot_play_loads_at_no_slot_removed_leaves_play_what_the_queue_has_there(tmp_path, proxy, renderers,
+                                                                                       nodes, quality):
+    """...and with its track gone from the queue too, the last one, Play loads
+    the last there is — its number lay past the queue's end, and Play did
+    nothing — while what sounds at no slot keeps its second and its length."""
+    r, n, q = _removed_tracks_uri_played_again(tmp_path, renderers, nodes, slot=2)
+    plays_until(r, lambda: n.last.extra.get("source") != "external" and n.last.state == "playing"
+                and n.last.queue_index == 0 and n.last.position >= 12, seconds=8, what="ours at no slot")
+    was = n.last
+    q.remove(2)
+    n.backend.queue_changed("remove")
+    assert n.last.state == "playing" and n.last.queue_index == 0
+    assert n.last.position >= was.position and n.last.length == was.length
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1, seconds=10, what="a slot loaded")
+    assert "Track 1" in r.meta
+
+
 def test_b_another_nodes_stream_on_this_host_is_no_uri_of_ours(tmp_path, proxy, renderers, nodes, quality):
     """Round 3's H6 reads a URI of ours by this node's own media address —
     host and port: another node's stream on the same host (the launcher's
