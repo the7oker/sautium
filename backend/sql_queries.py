@@ -128,6 +128,18 @@ def loose_artist(album: str) -> str:
 # credit: the one primary artist of its tracks, or of several the one on more
 # than half of them; else Various Artists, who is no artist row. An album is
 # owned here as its page decides it: it has a copy.
+#
+# A load of the dump puts a new mb_release_group in the old one's place and
+# builds this index after it (mb_dump_load._load_table), so for that long a
+# group's credit would cost a scan of the table for every album of a shelf not
+# owned. The table is not read then: the album's own primary artist
+# (album_artists, minted from that credit) stands for it, the first by name —
+# the credit's own line for 70 % of the albums not owned on a copy of the
+# master's library, where its tracks' rule gives 67 % and takes a sampler from
+# Various Artists. The rest the header reads by a primary key, which a load
+# builds before the change of place.
+RELEASE_GROUP_INDEX = "uq_mb_release_group_gid"
+
 
 def album_header(album: str) -> str:
     """SELECT of that header for the albums row aliased `album`: (position,
@@ -136,11 +148,13 @@ def album_header(album: str) -> str:
     `artist_id` is NULL for a name that opens no artist. A phantom's is the row
     bound to his MBID or of his name; its page reads the tracklist's spelling of
     him too (credits.album_credit_live)."""
+    nobody = ", ".join(f"'{m}'" for m in SPECIAL_PURPOSE_MBIDS)
+
     def his(mbid: str, name: str) -> str:
-        nobody = ", ".join(f"'{m}'" for m in SPECIAL_PURPOSE_MBIDS)
         return (f"CASE WHEN {mbid} NOT IN ({nobody}) THEN "
                 f"COALESCE((SELECT hm.artist_id FROM artist_mbids hm WHERE hm.mbid = {mbid}), "
                 f"(SELECT hn.id FROM artists hn WHERE hn.name = {name})) END")
+    indexed = f"to_regclass('{RELEASE_GROUP_INDEX}') IS NOT NULL"
     return f"""
         WITH own AS MATERIALIZED (
             SELECT EXISTS (SELECT 1 FROM album_variants hv WHERE hv.album_id = {album}.id) AS held),
@@ -155,6 +169,7 @@ def album_header(album: str) -> str:
               JOIN mb_artist_credit_name cn ON cn.artist_credit = cg.artist_credit
               JOIN mb_artist cm ON cm.id = cn.artist
              WHERE cg.gid = {album}.musicbrainz_id AND NOT (SELECT held FROM own) AND EXISTS ({DUMP_HELD_SQL})
+               AND {indexed}
             UNION ALL
             SELECT wc.position, wc.credited_as, wc.join_phrase, {his('wc.artist', 'wc.artist_name')}
               FROM mbws_answers wa
@@ -180,8 +195,16 @@ def album_header(album: str) -> str:
                                          WHERE hp.artist_id = cr.artist_id)))
         SELECT hd.position, hd.name, hd.join_phrase, hd.artist_id FROM hd
         UNION ALL
-        SELECT NULL, COALESCE(most.name, 'Various Artists'), '', most.id
+        SELECT NULL, COALESCE(minted.name, most.name, 'Various Artists'), '',
+               CASE WHEN minted.name IS NULL THEN most.id ELSE minted.id END
           FROM (VALUES (1)) one
+          LEFT JOIN LATERAL (
+               SELECT ha.name, CASE WHEN hk.mbid NOT IN ({nobody}) THEN ha.id END AS id
+                 FROM album_artists hk JOIN artists ha ON ha.id = hk.artist_id
+                WHERE hk.album_id = {album}.id AND hk.role = 'primary' AND NOT (SELECT held FROM own)
+                  AND EXISTS ({DUMP_HELD_SQL}) AND NOT ({indexed})
+                ORDER BY ha.name
+                LIMIT 1) minted ON TRUE
           LEFT JOIN LATERAL (
                SELECT ha.id, ha.name
                  FROM (SELECT hp.artist_id, count(*) AS n, count(*) OVER () AS several

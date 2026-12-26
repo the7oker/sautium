@@ -218,6 +218,68 @@ def test_a_place_names_whom_the_albums_page_does(shelf, place, names):
     assert {t: _header(_page(shelf.ids[t])) for t in names} == names
 
 
+# ─── while the dump is loaded anew ───────────────────────────────────────
+
+def _group_scans(shelf) -> list:
+    """How often each node that reads mb_release_group ran, the names of
+    every album asked for at once."""
+    from sql_queries import album_artist
+    shelf.cur.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) SELECT {album_artist('al')} FROM albums al")
+    found, nodes = [], [shelf.cur.fetchone()[0][0]["Plan"]]
+    while nodes:
+        n = nodes.pop()
+        nodes += n.get("Plans", [])
+        if n.get("Relation Name") == "mb_release_group":
+            found.append(n["Actual Loops"])
+    assert found                                         # the plan names the table, run or not
+    return found
+
+
+@pytest.mark.parametrize("shelf", ["dump"], indirect=True)
+def test_no_name_scans_the_groups_while_their_index_is_built(shelf):
+    """A load puts a new mb_release_group in place and builds its index on
+    gid after: an album not owned is by its own primary artist meanwhile, on
+    its page as on every tile, and by the credit again once the index is
+    there. An owned album's credit is its own."""
+    from sql_queries import RELEASE_GROUP_INDEX
+    for title, name, mbid in (("Harbour afar two", "Vela Strand", STRAND), ("Harbour afar two", "Kael Morrow", MORROW),
+                              ("Harbour afar sampler", "Various Artists", VA)):
+        shelf.cur.execute("INSERT INTO album_artists (album_id, artist_id, role, mbid) VALUES (%s, %s, 'primary', %s)",
+                          (shelf.ids[title], shelf.node.artist(name), mbid))
+    shelf.cur.execute("SELECT indexdef FROM pg_indexes WHERE tablename = 'mb_release_group' AND indexname = %s",
+                      (RELEASE_GROUP_INDEX,))
+    [index] = shelf.cur.fetchone()
+    assert index.endswith("USING btree (gid)")
+    assert min(_group_scans(shelf)) > 0
+    shelf.cur.execute(f"DROP INDEX {RELEASE_GROUP_INDEX}")
+    try:
+        assert set(_group_scans(shelf)) == {0}
+        meanwhile = {**NAMES, "Harbour afar two": "Kael Morrow"}
+        assert _similar_albums_and_the_assistants_cards(shelf) == meanwhile
+        pages = {t: _page(a) for t, a in shelf.ids.items()}
+        assert {t: _header(p) for t, p in pages.items()} == meanwhile
+        assert pages["Harbour afar two"]["credit"][0]["id"] == shelf.node.artist("Kael Morrow")
+        assert pages["Harbour afar sampler"]["credit"][0]["id"] is None
+    finally:
+        shelf.cur.execute(index)
+    assert _similar_albums_and_the_assistants_cards(shelf) == NAMES
+    assert {t: _header(_page(a)) for t, a in shelf.ids.items()} == NAMES
+
+
+def test_the_header_reads_the_rest_of_the_dump_by_keys_a_load_builds_first(shelf):
+    """mb_artist_credit_name by its credit and mb_artist by its id: a
+    constraint's index stands on the new table before it takes the old one's
+    place (dump_common.is_key), so neither is ever read without it."""
+    import db_pool
+    import dump_common
+    with db_pool.get_conn() as conn:
+        ddl = dump_common.live_index_ddl(conn, ["mb_artist_credit_name", "mb_artist", "mb_release_group"])
+    keys = {(t, d.split("(", 1)[1].split(")", 1)[0]) for t, by in ddl.items() for d in by.values()
+            if dump_common.is_key(d)}
+    assert {("mb_artist_credit_name", "artist_credit, \"position\""), ("mb_artist", "id")} <= keys
+    assert ("mb_release_group", "gid") not in keys       # else the index would need no asking for
+
+
 # ─── whom a name opens ───────────────────────────────────────────────────
 
 def test_a_name_opens_its_artist_and_nobody_opens_nothing(shelf):

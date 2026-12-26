@@ -863,6 +863,9 @@ says whom an album is by on its page, its editions' page, every tile, a
 Listening-history card and its page's album headers (TILE-NAME-1, B-674:
 tiles had named the artist on most tracks, so a compilation stood under
 whoever had two of them). A track keeps its own artists everywhere.
+While a load of the dump builds `uq_mb_release_group_gid` on its new
+`mb_release_group`, an album not owned is by its own primary artist
+(`album_artists`): the credit would cost a scan of the table an album.
 It is no identity: nothing it does writes `track_artists`, a track's id or
 a binding. A name resolves to the artist its MBID is bound to, else a
 performer of the album whose name it is (the credited spelling or

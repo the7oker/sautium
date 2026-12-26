@@ -3234,7 +3234,13 @@ a.am-kind { text-decoration: none; }
   white-space: nowrap;
 }
 .album-tracklist .session-album-header .sah-title { color: var(--color-text); }
-.album-tracklist .session-album-header .sah-artist { flex-shrink: 3; }
+/* The title keeps its own width; the names take what is left and are cut, and
+ * a title longer than about two thirds of the line leaves them the rest of it
+ * (or all they need, where that is less). */
+.album-tracklist .session-album-header .sah-artist {
+  flex: 1 0 30%;
+  max-width: max-content;
+}
 .album-tracklist .session-album-header .sah-artist::before { content: '· '; }
 .album-tracklist .session-album-header .sah-chevron {
   margin-left: auto;
