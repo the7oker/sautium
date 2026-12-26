@@ -1787,7 +1787,10 @@ The short version of the hard-learned lessons:
   window says so with Try Again. The files are on the disk before the record
   is struck off, and an index the power damaged is made again from HEAD: git
   sees to neither. The update button over such a tree finishes the cut move
-  and comes back as a new process, as a start does. The host agent's update
+  and comes back as a new process, as a start does. Where the installed
+  bootstrap is older than all this, `desktop/__main__.py` puts the files back
+  at HEAD's version before it imports the launcher, with git alone (since
+  2026-12-26): each start ended in "cannot import name 'proxies'" until then. The host agent's update
   does the same with its own record (NODE-RUNTIME § the host agent), and puts
   nothing back where the files never moved.
 - **What is laid by copying is whole or not there.** The macOS runtime and
