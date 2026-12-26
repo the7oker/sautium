@@ -273,8 +273,15 @@ def test_an_evening_goes_with_a_song_that_is_the_second_of_its_title_now(shelf):
         s.node.bring(s.band, tag, songs, folder=f"Lighthouse/CD{1 + (songs is not NIGHT)}")
         s.card(tag, tag, box)
         s.live(tag)
+    s.cur.execute("""INSERT INTO listening_sessions (origin, title, origin_album_id, seed_track_id, seed_media_file_id, ended_at)
+                     SELECT 'track', 'from it on', v.album_id, f.track_id, f.id, now()
+                       FROM media_files f JOIN album_variants v ON v.id = f.album_variant_id WHERE f.duration_seconds = 300""")
     s.step()
     assert s.album("Lighthouse") == s.album("Lighthouse (Sunrise)")
+    s.cur.execute("""SELECT s.seed_track_id = f.track_id AND s.origin_album_id = v.album_id AS follows
+                       FROM listening_sessions s JOIN media_files f ON f.id = s.seed_media_file_id
+                       JOIN album_variants v ON v.id = f.album_variant_id""")
+    assert [r["follows"] for r in s.cur.fetchall()] == [True]
     s.cur.execute("SELECT count(DISTINCT track_id) AS n FROM media_files WHERE raw_artist = %s", (s.band,))
     assert s.cur.fetchone()["n"] == len(NIGHT) + len(DAWN) + 1
     assert s.astray() == []
@@ -480,7 +487,6 @@ def test_an_album_has_its_group_s_name_in_the_pass_that_gives_it_the_group(shelf
     s.cur.execute("""UPDATE album_variants SET positional_bound = true,
                             release_mbid = (SELECT gid FROM mb_release WHERE name = %s)""", (f"{BAND} in Stereo",))
     s.step()
-    s.node.whole_pass()
     assert s.names() == {"Tidewater (24 BIT Remastered)": ("Tidewater", "Tidewater")}
     s.stays()
 
@@ -566,6 +572,21 @@ def test_a_row_known_elsewhere_keeps_the_name_it_has(shelf):
     s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (row,))
     s.step()
     assert s.titles() == {"Tidewater": "Tidewater (Remaster)"} and s.album("Tidewater") == row
+    s.stays()
+
+
+def test_a_row_known_elsewhere_is_of_its_group_with_no_copy_too(shelf):
+    """The one copy on it has another record's songs: it leaves, and the row
+    is the listed record it stands for elsewhere."""
+    s = shelf
+    tide = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Kitchen Tapes", DEMOS, "Tidewater", tide, tier=None)
+    row = s.album("Kitchen Tapes")
+    s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (row,))
+    s.step()
+    assert s.names() == {"Kitchen Tapes": ("Kitchen Tapes", None)}
+    s.cur.execute("SELECT id::text AS id, title, musicbrainz_id::text AS grp FROM albums WHERE id = (SELECT album_id FROM seed_picks)")
+    assert dict(s.cur.fetchone()) == {"id": row, "title": "Tidewater", "grp": tide}
     s.stays()
 
 

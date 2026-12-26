@@ -381,8 +381,14 @@ def test_two_discs_of_one_copy_are_two_whatever_is_on_them(shelf):
     """An album and its instrumentals under the same titles, and a bonus disc
     that has a song of it."""
     a = shelf.own("Tidewater", {1: SONGS, 2: SONGS}, card="card", folder="/m/Tidewater")
-    b = shelf.own("Tidewater", OTHERS + SONGS[:1], card="card", folder="/m/Tidewater Bonus")
+    b = shelf.own("Tidewater", OTHERS + SONGS[:1], card="card", folder="/m/Bonus")
     assert discs_of(shelf.copies["card"], None, shelf.weights()) == {(a, 1): 1, (a, 2): 2, b: 3}
+
+
+def test_a_disc_whose_number_is_free_keeps_it(shelf):
+    a, b, c = (shelf.own("Tidewater", titles, card="card", disc=disc, folder=f"/m/{disc} {titles[0]}")
+               for titles, disc in ((SONGS, 1), (OTHERS + SONGS[:1], 1), (MORE, 2)))
+    assert discs_of(shelf.copies["card"], None, shelf.weights()) == {a: 1, b: 3, c: 2}
 
 
 def test_a_copy_whose_discs_are_one_to_another_s_keeps_its_numbers(shelf):
