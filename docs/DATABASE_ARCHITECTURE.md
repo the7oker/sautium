@@ -1230,6 +1230,57 @@ A path that is no Unicode is
 kept with each such byte as `//xE9`. The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
+### What cannot be analysed as it is
+
+Since 2026-12-26 (UNREAD-FILES-1, migration 147; `backend/not_analysed.py`) a
+file of the library this node cannot analyse as it is says why, is in no queue
+and in no count, and is listed in Library › Files not analysed. Until then a file
+that was gone, or failed the same way each time, was tried at every run and
+"could not be read" stood for ever.
+
+**Gone**: `media_files.absent_since`, a file a walk did not find while its
+copy has others here; a copy none of whose files was found keeps its own mark
+(`album_variants.absent_since`), and its files carry none. Both are set by one
+rule (`scanner._set_aside`: "Scan for new" and a Rescan alike), only of what
+the walk looked at — a folder that does not answer, one refused, one the walk
+could not read, a scan cancelled or cut at a number of files mark nothing —
+and only of what is missing still when the disk is asked again, right before
+the mark (`_looked_again`; the Removal's own look, `_DiskNow`): a tagger may
+write a file anew while the walk goes on. Both go when a walk meets the file.
+A file is here where neither is set: each reader asks for both in one term.
+Its removal is the Away question's.
+
+**Renamed**: a file under a new name in the same folder keeps its row
+(`scanner._follow_renames`), so its listens, its sessions, a queue's slot and
+its analysis stay its own. It is the same where the folder is the same,
+neither is a slice, format, rate, depth, channels and length agree, title and
+artist agree, and no second candidate stands on either side. A file retitled
+as well is told by its disc and track number and its fingerprint, which must
+be that of the row's analysis (`material.same_material`): a place alone is any
+song's that is put there. With no analysis, no print or another one, the old
+file is gone and the new one is new. A row the walk was the first to miss goes
+before one that is away already. Cancel is asked between the prints; the names
+it leaves undecided wait for the next scan.
+
+**Cannot be read**: `media_files.unread` (`changed`, `short`, `no_decode`,
+`no_address`), written by the pass that could not read it
+(`audio_analysis.refuse`) with the reader's number (`unread_rev`). All but
+`changed` are written only where the file failed the same way twice, and
+nothing else was at fault in between (`audio_analysis.file_at_fault`: its stat
+is the recorded one, it reads to its end, and the same tools read the shipped
+probe now); a second try that succeeds is used, and a disk that stumbled, a
+missing tool, a kill, a stop (ffmpeg's exit 255), a deadline, no memory or a
+disk that is out leaves the file in the queue. A re-read of the file clears
+the mark. A release that reads what an earlier one could not raises
+`not_analysed.READER_REV`, and every file an older reader marked is asked
+again, with no migration.
+
+**Too short**: under one grid window, read off the duration; no mark.
+
+None of these is a track's analysis source while the track has another file.
+A mark set or cleared elects the source of that file's track alone, and moves
+no `content_at`: no artist falls due to the canon for it.
+
 A tag is read by its container's names, from one table (`scanner.TAG_NAMES`,
 since 2026-12-24, SCAN-MORE-1): until then an APEv2 was asked for the Vorbis
 names, and no APE or WavPack file had a track, a disc or a date, which the
@@ -1378,10 +1429,10 @@ is (since 2026-12-19, B-488): where it analyses (`local_analysis`), the
 tracks that will be analysed again on this machine; on Nano or with the AI
 models off, the tracks whose analysis came from a different file, which only
 other nodes can replace. What a pass can analyse at all is one fragment too,
-`provenance.analysable_file_sql` (the analysis source, its copy here, its
-decode not refused, at least one grid window long): the queues, the trail and
-the rows' denominator read it, so a file whose decode was refused is neither
-pending nor counted. Before it the rows counted any record: a moved library's
+`provenance.analysable_file_sql` (the analysis source, it and its copy here,
+not marked as one this node cannot read, at least one grid window long): the
+queues, the trail and the rows' denominator read it, so a file that gets no
+analysis is neither pending nor counted ("What cannot be analysed as it is" above). Before it the rows counted any record: a moved library's
 read 13 874 / 13 874 while the sonic pass worked on 884 tracks.
 
 ### A lyric vector is keyed by its text's hash, never its text
@@ -1790,15 +1841,16 @@ HQPlayer's copy, else a lazily fetched stream) — `source` is the origin,
 which no switch touches; since 2026-09-30 it changes only when its file
 leaves the library (the `media_files` delete trigger wakes
 `PlaybackManager.rebind_files`: a live copy of the track, else the track
-itself, streamed) and, since 2026-11-09, when its file's copy is away
-while a copy of the track is here (it moves to that copy). Since
+itself, streamed) and, since 2026-11-09, when its file's copy is away — or,
+since 2026-12-26, the file by itself — while a copy of the track is here (it
+moves to that copy). Since
 2026-11-24 a slot's way in is also read again when the folder its file
 lies in stops or starts answering (`scanner.gone_prefixes`, the process's
 recorded observation — one look a folder of the library since
 2026-11-26, LIBRARY-FOLDERS-1; its change is the queue's event,
 `PlaybackManager.reach_changed` — the slot the output sounds is read when
 the output leaves it), and a file that does not open here now — its
-folder not answering, its copy away, or the file itself not found by the
+folder not answering, it or its copy away, or the file itself not found by the
 one look a start takes at the file it would open (`substitute.observe`:
 the latest look's observation, never a second definition of "here") — is
 never a way in: the slot keeps

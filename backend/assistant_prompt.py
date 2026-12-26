@@ -203,8 +203,11 @@ streamer, the box in the living room; the same library at a new address keeps it
 
 **media_files** (id SERIAL, track_id UUID, album_variant_id INT, file_path, file_format, \
 is_lossless BOOLEAN, sample_rate, bit_depth, bitrate, channels, duration_seconds, \
-track_number, disc_number, is_analysis_source BOOLEAN, play_count)
-  - A physical audio file on THIS node's disk. `id` is the id of the FILE — never a playback id.
+track_number, disc_number, is_analysis_source BOOLEAN, play_count, absent_since, unread)
+  - A physical audio file on THIS node's disk. `id` is the id of the FILE — never a playback id. \
+`absent_since`: a scan did not find it while its album has other files here. `unread`: why it can get \
+no analysis (changed, short, no_decode, no_address); the user sees both in More › Library › Files not \
+analysed.
 
 **library_left_out** (folder, name, reason, since)
   - A file the scans met in the user's music folders and did NOT add, and why: no_title, no_artist, \

@@ -895,7 +895,7 @@ def test_the_coverage_rows_follow_the_queue_whatever_the_library_holds(cur, monk
                 _instruments(cur, track, sid)
         tracks.append(track)
     refused = _track(cur)
-    cur.execute("UPDATE media_files SET decode_refused = true WHERE id = %s",
+    cur.execute("UPDATE media_files SET unread = 'short', unread_rev = 1 WHERE id = %s",
                 (_file(cur, refused, "/music/refused.flac"),))
     _sonic(cur, refused, _source(cur, refused, OTHER, duration=200))      # in no queue, in neither side
     away = _track(cur)

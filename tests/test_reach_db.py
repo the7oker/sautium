@@ -219,6 +219,36 @@ def node(scratch_dsn, monkeypatch, tmp_path):
 # -- the fact and the way in (§3.2) --------------------------------------------
 
 
+@pytest.mark.parametrize("mark", ["copy", "file"])
+def test_a_similar_track_and_a_kept_session_name_the_file_that_is_here(node, mark):
+    """One file stands for a track in a similarity list and in a session's
+    slots: the better rip, unless it is away with its copy or by itself."""
+    from db_pool import db_query
+    from sql_queries import embedding_similarity_from
+    from playback import sessions
+    import db_pool
+    cur, track = node["cur"], node["tracks"][0]
+    better = node["copy"](0, "HI/01.flac", sample_rate=96000)
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'reach test', 512) "
+                "ON CONFLICT (name) DO UPDATE SET dimension = 512 RETURNING id", (str(uuid.uuid4()),))
+    cur.execute("INSERT INTO embeddings (vector, model_id, track_id) VALUES (%s::vector, %s, %s)",
+                ("[" + ",".join(["0.1"] * 512) + "]", cur.fetchone()[0], track))
+
+    def shown():
+        return [r["id"] for r in db_query(f"SELECT mf_rep.id {embedding_similarity_from('')} WHERE t.id = %s", (track,))]
+    assert shown() == [better]
+    table, of = ("album_variants", "(SELECT album_variant_id FROM media_files WHERE id = %s)") if mark == "copy" \
+        else ("media_files", "%s")
+    cur.execute(f"UPDATE {table} SET absent_since = now() WHERE id = {of}", (better,))
+    assert shown() == [node["files"][0]]
+
+    cur.execute(f"UPDATE {table} SET absent_since = NULL")
+    cur.execute(f"UPDATE {table} SET absent_since = now() WHERE id = {of}", (node["files"][0],))
+    with db_pool.transaction(psycopg2.extras.RealDictCursor) as tx:
+        slots = sessions._snapshot_slots_for(tx, {"origin": "album", "origin_album_id": node["owned"]}, [])
+    assert (track, better, node["owned"]) in slots
+
+
 def test_the_gone_prefixes_are_the_recorded_answer_never_a_look_at_the_disk(node, monkeypatch):
     import os
     import scanner
@@ -1095,15 +1125,19 @@ def _held(node, name: str, track: int) -> tuple:
     return ep, cur.fetchone()[0]
 
 
-def test_with_every_folder_answering_the_copies_rank_as_before(node):
+@pytest.mark.parametrize("mark", ["copy", "file"])
+def test_with_every_folder_answering_the_copies_rank_as_before(node, mark):
     """owned_rank with an empty array is the order it had: the copy at the
     HQPlayer that is the output, the local rips best first, a copy at
     another HQPlayer, a copy that is away last."""
     cd = node["files"][0]
     hires = node["copy"](0, "hi/01.flac", sample_rate=96000)
     away = node["copy"](0, "gone/01.flac", sample_rate=192000)
-    node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = "
-                        "(SELECT album_variant_id FROM media_files WHERE id = %s)", (away,))
+    if mark == "copy":
+        node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = "
+                            "(SELECT album_variant_id FROM media_files WHERE id = %s)", (away,))
+    else:
+        node["cur"].execute("UPDATE media_files SET absent_since = now() WHERE id = %s", (away,))
     ep, held = _held(node, "box", 0)
     other, held_elsewhere = _held(node, "second", 0)
     assert _ranked(node, 0, ep, []) == [("hqplayer", held), ("local", hires), ("local", cd),
@@ -1140,7 +1174,8 @@ def test_with_no_folder_gone_a_copy_query_plans_as_it_did(node):
 
     assert HERE in substitute._COPIES_SQL
     with_here = nodes(substitute._COPIES_SQL)
-    as_it_was = nodes(substitute._COPIES_SQL.replace(HERE, "(av.absent_since IS NULL)"))
+    as_it_was = nodes(substitute._COPIES_SQL.replace(
+        HERE, "(av.absent_since IS NULL AND mf.absent_since IS NULL)"))
     assert with_here == as_it_was
 
 
@@ -1752,6 +1787,55 @@ def test_a_copy_set_away_streams_its_queued_slot_and_is_its_file_again_when_back
     assert out.changed == ["rebind", "rebind"]
 
 
+def _file_away(node, n: int, away=True) -> None:
+    """File n away by itself, its copy here: a scan did not find it."""
+    node["cur"].execute(f"UPDATE media_files SET absent_since = {'now()' if away else 'NULL'} WHERE id = %s",
+                        (node["files"][n],))
+
+
+def test_a_file_gone_while_it_plays_keeps_its_place_in_the_queue_as_an_away_copys_does(node):
+    """UNREAD-FILES-1: one file of an album, the one that plays, is not found
+    by a scan. Its slot stays where it is, on its file, and streams; the
+    album's other file is untouched; the file back, the slot is it again."""
+    mgr, out = node["mgr"], node["out"]
+    first, second = _queue(node, play=True)
+    out.changed.clear()
+    _file_away(node, 0)
+    mgr.rebind_files()                              # as the scan's notify does
+    assert mgr.queue.snapshot() == [first, second]
+    assert _streams(first) and second.play is None
+    assert (first.media_file_id, first.source["kind"], out.changed) == (node["files"][0], "file", ["rebind"])
+    _file_away(node, 0, away=False)
+    mgr.rebind_files()
+    assert first.play is None and mgr.queue.snapshot() == [first, second]
+
+
+def test_where_nothing_streams_a_file_gone_alone_says_not_here(node):
+    """The queue's row, the album's row and a tap on it all say `away`, as for
+    a copy that is away whole; the file beside it plays."""
+    mgr, player = node["mgr"], node["player"]
+    node["monkeypatch"].setattr(node["streaming"], "is_enabled", lambda: False)
+    _queue(node)
+    _file_away(node, 0)
+    mgr.rebind_files()
+    assert _wait(lambda: [r for r in _rows(mgr) if r[1] == "failed"] == [(1, "failed", "not_here", "away")]), _rows(mgr)
+    assert [(r["id"], r["why"]) for r in player._album_rows(node["owned"])] == [
+        (None, "away"), (node["files"][1], None)]
+    (status, detail), = _refusals(node, [
+        lambda: player.play_track(player.PlayTrackRequest(track_id=node["files"][0]))])
+    assert (status, detail["reason"], detail["why"]) == (409, "not_here", "away")
+
+
+def test_a_slot_on_a_file_gone_alone_moves_to_another_copy_that_is_here(node):
+    mgr = node["mgr"]
+    first, second = _queue(node)
+    other = node["copy"](0, "NW/01.flac")
+    _file_away(node, 0)
+    mgr.rebind_files()
+    assert first.media_file_id == other and first.play is None
+    assert second.media_file_id == node["files"][1] and second.play is None
+
+
 def test_a_slot_back_on_its_file_shows_the_files_length_not_the_streams(node):
     """A stream's landing writes its own length on the slot (the catalog's,
     or what the resolve recovered): the file back, the slot shows the
@@ -1997,10 +2081,14 @@ def test_no_route_queues_a_file_that_is_not_here(node):
     assert _kinds(mgr) == [("file", "Owned 1"), ("file", "Owned 2")]
 
 
-def test_an_away_copy_is_read_by_the_routes_as_a_copy_on_a_disk_that_is_out(node):
+@pytest.mark.parametrize("mark", ["copy", "files"])
+def test_an_away_copy_is_read_by_the_routes_as_a_copy_on_a_disk_that_is_out(node, mark):
     player, mgr = node["player"], node["mgr"]
-    node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = %s",
-                        (node["variant"],))
+    if mark == "copy":
+        node["cur"].execute("UPDATE album_variants SET absent_since = now() WHERE id = %s", (node["variant"],))
+    else:
+        _file_away(node, 0)
+        _file_away(node, 1)
     assert [(r["id"], r["why"]) for r in player._album_rows(node["owned"])] == [(None, "away")] * 2
     player.play_tracks(player.PlayTracksRequest(track_ids=node["files"]))
     assert _kinds(mgr) == [("track", "Owned 1"), ("track", "Owned 2")]
@@ -2261,6 +2349,13 @@ def test_a_tile_says_of_an_album_that_is_out_what_its_page_says(node):
     node["gone"](False)
     cur.execute("UPDATE album_variants SET absent_since = now() WHERE album_id = %s", (node["owned"],))
     assert _tiles(node) == {k: "away" for k in everywhere} and _page_says(node) == "away"
+
+    # its files away each by itself (UNREAD-FILES-1), and then all but one
+    cur.execute("UPDATE album_variants SET absent_since = NULL WHERE album_id = %s", (node["owned"],))
+    cur.execute("UPDATE media_files SET absent_since = now()")
+    assert _tiles(node) == {k: "away" for k in everywhere} and _page_says(node) == "away"
+    _file_away(node, 1, away=False)
+    assert _tiles(node) == everywhere and _page_says(node) is None
 
     # an album he does not own is not "away"
     assert db_query_one(f"SELECT {album_away('%(id)s::uuid')} AS why",

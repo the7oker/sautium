@@ -34,8 +34,8 @@ def best_rip_order(alias: str) -> str:
             f"{alias}.bit_depth DESC NULLS LAST, {alias}.id")
 
 
-# A local file opens now when its copy is not away (album_variants.
-# absent_since: a Rescan found none of its files) and its path lies under no
+# A local file opens now when neither it nor its copy is away (absent_since:
+# a scan did not find the file, or any of the copy's) and its path lies under no
 # folder the node knows unreachable (param `gone`: scanner.gone_prefixes(),
 # the process's recorded observation — an empty array where every folder
 # answers, and the query then plans as it did without it). A file in an
@@ -46,8 +46,8 @@ def best_rip_order(alias: str) -> str:
 def here(mf: str = "mf", av: str = "av") -> str:
     """The expression, for a media_files row aliased `mf` joined to its
     album_variants row `av`."""
-    return (f"({av}.absent_since IS NULL AND NOT EXISTS (SELECT 1 FROM unnest(%(gone)s::text[]) g "
-            f"WHERE starts_with({mf}.file_path, g)))")
+    return (f"({av}.absent_since IS NULL AND {mf}.absent_since IS NULL "
+            f"AND NOT EXISTS (SELECT 1 FROM unnest(%(gone)s::text[]) g WHERE starts_with({mf}.file_path, g)))")
 
 
 HERE = here()
@@ -56,7 +56,7 @@ HERE = here()
 # Why a file does not open here now, of several copies the first of these that
 # holds of one: 'disk' — its folder does not answer —, 'refused' — its folder is
 # there and the system does not let this node read it (param `refused`, beside
-# `gone`: playback.queue.reach_params) —, 'away' — a Rescan set its copy aside
+# `gone`: playback.queue.reach_params) —, 'away' — a scan did not find it
 NOT_HERE = ("disk", "refused", "away")
 
 
@@ -80,7 +80,7 @@ def track_out(track: str) -> str:
     return f"""(SELECT CASE WHEN bool_or(NOT {_refused('m3.file_path')}) THEN 'disk'
                         WHEN count(*) > 0 THEN 'refused' ELSE 'away' END
                  FROM media_files m3 JOIN album_variants v3 ON v3.id = m3.album_variant_id
-                WHERE m3.track_id = {track} AND v3.absent_since IS NULL)"""
+                WHERE m3.track_id = {track} AND v3.absent_since IS NULL AND m3.absent_since IS NULL)"""
 
 
 def album_away(album: str, variant: str = "NULL") -> str:
@@ -96,7 +96,7 @@ def album_away(album: str, variant: str = "NULL") -> str:
     return f"""(SELECT CASE WHEN count(*) = 0 OR bool_or(x.here) THEN NULL
                         WHEN bool_or(NOT x.absent AND NOT x.refused) THEN 'disk'
                         WHEN bool_or(NOT x.absent) THEN 'refused' ELSE 'away' END
-                 FROM (SELECT {here('xm', 'xv')} AS here, xv.absent_since IS NOT NULL AS absent,
+                 FROM (SELECT {here('xm', 'xv')} AS here, COALESCE(xm.absent_since, xv.absent_since) IS NOT NULL AS absent,
                               {_refused('xm.file_path')} AS refused
                          FROM media_files xm JOIN album_variants xv ON xv.id = xm.album_variant_id
                         WHERE xv.album_id = {album} AND {copy}
@@ -342,8 +342,8 @@ QUALITY_GATE = (
 # by the param %(tid)s, for a play/queue by track uuid.
 def track_files(track: str) -> str:
     return f"""
-    SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
-           mf.is_lossless, mf.sample_rate, mf.bit_depth, mf.file_path AS path
+    SELECT mf.id, av.location, av.hqp_endpoint_id, COALESCE(mf.absent_since, av.absent_since) AS absent_since,
+           {HERE} AS here, mf.is_lossless, mf.sample_rate, mf.bit_depth, mf.file_path AS path
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     WHERE mf.track_id = {track}
@@ -364,8 +364,8 @@ TRACK_FILES = track_files("%(tid)s::uuid")
 # picker can rank copies with owned_rank + best_rip_order. `id` is the row's
 # id IN ITS TABLE; read it with `location`.
 ALBUM_FILES = f"""
-    SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
-           mf.track_id, mf.album_variant_id, mf.is_lossless, mf.sample_rate,
+    SELECT mf.id, av.location, av.hqp_endpoint_id, COALESCE(mf.absent_since, av.absent_since) AS absent_since,
+           {HERE} AS here, mf.track_id, mf.album_variant_id, mf.is_lossless, mf.sample_rate,
            mf.bit_depth, mf.duration_seconds, mf.disc, mf.disc_number, mf.track_number,
            mf.raw_album, mf.file_format, mf.file_path AS path
     FROM media_files mf
@@ -445,7 +445,7 @@ def embedding_similarity_from(file_gate: str) -> str:
         JOIN album_variants av ON mf.album_variant_id = av.id
         JOIN albums al ON av.album_id = al.id
         WHERE mf.track_id = t.id{file_gate}
-        ORDER BY (av.absent_since IS NOT NULL), {best_rip_order('mf')}
+        ORDER BY (COALESCE(mf.absent_since, av.absent_since) IS NOT NULL), {best_rip_order('mf')}
         LIMIT 1
     ) mf_rep ON true"""
 

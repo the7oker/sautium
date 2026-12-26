@@ -576,7 +576,7 @@ def get_album(
                 JOIN album_variants av2 ON av2.id = mf2.album_variant_id
                 WHERE av2.album_id = al.id
                   AND (%(vid)s::int IS NULL OR av2.id = %(vid)s::int)
-                ORDER BY (av2.absent_since IS NOT NULL), mf2.disc_number, mf2.track_number
+                ORDER BY (COALESCE(mf2.absent_since, av2.absent_since) IS NOT NULL), mf2.disc_number, mf2.track_number
                 LIMIT 1) AS media_file_id,
                -- The external cover (Cover Art Archive, by release group) only
                -- where no file here carries one: an album held only in the
@@ -692,7 +692,7 @@ def get_album(
                    {album_away('av.album_id', 'av.id')} IS NULL AS here,
                    (SELECT mf.id FROM media_files mf
                     WHERE mf.album_variant_id = av.id
-                    ORDER BY mf.disc_number, mf.track_number
+                    ORDER BY (mf.absent_since IS NOT NULL), mf.disc_number, mf.track_number
                     LIMIT 1) AS first_media_file_id,
                    COALESCE((SELECT mf.file_format::text FROM media_files mf
                              WHERE mf.album_variant_id = av.id LIMIT 1),

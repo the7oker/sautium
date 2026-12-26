@@ -1482,6 +1482,11 @@ ALTER TABLE albums  ADD COLUMN IF NOT EXISTS cover_url TEXT;
 -- cached Deezer artist id is gone; converge installs that pre-date the move.
 ALTER TABLE artists DROP COLUMN IF EXISTS deezer_id;
 
+-- Why a file of the library has no analysis (backend/not_analysed.py)
+DO $$ BEGIN
+    CREATE TYPE unread_reason AS ENUM ('changed', 'short', 'no_decode', 'no_address');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 CREATE TABLE IF NOT EXISTS media_files (
     id SERIAL PRIMARY KEY,
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -1545,10 +1550,18 @@ CREATE TABLE IF NOT EXISTS media_files (
     -- NULL = read before the stat was recorded, so read again once.
     stat_mtime_ns BIGINT,
     stat_ctime_ns BIGINT,
-    -- The analysis passes refused this file's decode (short of the length its
-    -- header declares, or changed under the decode): out of their queues until
-    -- the file is read again — every read clears it (LIBRARY-WATCH M6).
-    decode_refused BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Why no analysis is made of this file (backend/not_analysed.py): it is out of the
+    -- passes' queues and of the Library's counts until it changes, or until a
+    -- release's reader is newer than the one that said so (`unread_rev`,
+    -- not_analysed.READER_REV)
+    unread unread_reason,
+    unread_rev SMALLINT,
+    -- A file of a copy that still has others, not found where its folder was
+    -- walked (renamed by a tagger, deleted by hand): set at that walk, NULL
+    -- again when one meets it. A copy none of whose files is found is away
+    -- itself (album_variants.absent_since). The row stays, as an away copy's
+    -- do, until the owner's confirmed removal (UNREAD-FILES-1, 2026-12-26).
+    absent_since TIMESTAMPTZ,
     -- A CUE slice: the sheet's stat (size, mtime ns, ctime ns) at its last
     -- read — a sheet edited with the image untouched is read again. NULL for
     -- a plain file.
@@ -1573,7 +1586,8 @@ CREATE TABLE IF NOT EXISTS media_files (
             AND (cue_end_seconds IS NULL OR cue_end_seconds > cue_start_seconds))),
     CONSTRAINT chk_mf_file_size CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
     CONSTRAINT chk_mf_duration CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
-    CONSTRAINT chk_mf_play_count CHECK (play_count >= 0)
+    CONSTRAINT chk_mf_play_count CHECK (play_count >= 0),
+    CONSTRAINT chk_mf_unread CHECK ((unread IS NULL) = (unread_rev IS NULL))
 );
 
 -- ============================================================
@@ -3439,6 +3453,8 @@ CREATE INDEX IF NOT EXISTS idx_media_files_raw_composers ON media_files USING gi
 CREATE UNIQUE INDEX IF NOT EXISTS uq_media_files_analysis_source
     ON media_files(track_id) WHERE is_analysis_source;
 CREATE INDEX IF NOT EXISTS idx_media_files_cover_id ON media_files(cover_id);
+CREATE INDEX IF NOT EXISTS idx_media_files_absent ON media_files(album_variant_id) WHERE absent_since IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_files_unread ON media_files(id) WHERE unread IS NOT NULL;
 
 -- One definition of "this node holds the track" for the canon and the gates:
 -- a file on this node's disk or a file the HQPlayer it drives holds.

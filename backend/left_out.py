@@ -332,11 +332,18 @@ def _shown(part: str) -> str:
 
 
 def listed() -> List[Dict[str, Any]]:
-    """The list as its page shows it: by reason, by folder — the library's
-    folder it lies in (`place`) and its path there — with the names in order;
-    of a reason FOLDERS_MAX folders and of a folder NAMES_MAX names, each
-    with what it holds in all. `empty`: one of the reason's sheets opens and
-    names no track."""
+    """The list as its page shows it. `empty`: one of the reason's sheets
+    opens and names no track."""
+    return by_folder(f"""SELECT {_AS_SAID.format("lo")} AS reason, lo.reason = '{SHEET_EMPTY}' AS empty, folder, name
+                           FROM library_left_out lo""")
+
+
+def by_folder(files: str) -> List[Dict[str, Any]]:
+    """Files (SQL: `reason`, `empty`, `folder`, `name` of each) as a page of
+    them shows them: by reason, by folder — the library's folder it lies in
+    (`place`) and its path there — with the names in order; of a reason
+    FOLDERS_MAX folders and of a folder NAMES_MAX names, each with what it
+    holds in all."""
     import library_root
     places = {f["path"]: library_root.folder_name(f) for f in library_root.given()}
     groups: Dict[str, Dict[str, Any]] = {}
@@ -347,8 +354,7 @@ def listed() -> List[Dict[str, Any]]:
                    (array_agg(name ORDER BY name))[1:%(names)s] AS names,
                    sum(count(*)) OVER of_reason AS all_files, count(*) OVER of_reason AS all_folders,
                    row_number() OVER (of_reason ORDER BY folder) AS place
-              FROM (SELECT {_AS_SAID.format("lo")} AS reason, lo.reason = '{SHEET_EMPTY}' AS empty, folder, name
-                      FROM library_left_out lo) x
+              FROM ({files}) x
              GROUP BY reason, folder
             WINDOW of_reason AS (PARTITION BY reason)) g
          WHERE place <= %(folders)s ORDER BY reason, place""", {"names": NAMES_MAX, "folders": FOLDERS_MAX}):

@@ -179,7 +179,7 @@ def test_the_queue_is_the_older_records_the_files_here_can_give_anew(cur, node):
             _received(cur, "longer.flac", duration=250),         # another performance: the passes' work
             _old(cur, "stream.flac", media_file=None, provider="lossless-test")]
     refused, away = _old(cur, "refused.flac"), _old(cur, "away.flac")
-    cur.execute("UPDATE media_files SET decode_refused = true WHERE track_id = %s", (refused,))
+    cur.execute("UPDATE media_files SET unread = 'short', unread_rev = 1 WHERE track_id = %s", (refused,))
     cur.execute("UPDATE album_variants SET absent_since = now() WHERE id = "
                 "(SELECT album_variant_id FROM media_files WHERE track_id = %s)", (away,))
     before = [_state(cur, t) for t in left + [refused, away]]
@@ -269,14 +269,15 @@ def test_it_rests_with_nothing_under_way_and_goes_on(cur, node, reason):  # noqa
 
 def test_a_file_that_fails_keeps_its_record_and_the_rest_is_read(cur, node):  # noqa: F811
     bad, short, good = _old(cur, "bad.flac"), _old(cur, "short.flac"), _old(cur, "good.flac")
-    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.ShortDecode("short")}
+    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.EndsEarly("short")}
     one = node.make()
     one.begin()
     one.join()
     assert (_state(cur, bad), _state(cur, short), _state(cur, good)) == (WAS, WAS, IS)
-    assert one.state()["failed"] == 1 and _wanted(cur) is False
-    cur.execute("SELECT decode_refused FROM media_files WHERE track_id = %s", (short,))
-    assert cur.fetchone() == (True,)                            # as the other passes mark it: until it is read again
+    # the bad one's fault was not shown to be the file's: it waits, and his word stands for it
+    assert (one.state()["waiting"], one.state()["total"], one.state()["done"]) == (1, 2, 1) and _wanted(cur) is True
+    cur.execute("SELECT unread FROM media_files WHERE track_id = %s", (short,))
+    assert cur.fetchone() == ("short",)                         # as the other passes mark it: until it is read again
 
 
 def test_files_not_there_keep_his_word_until_the_library_says_they_are_back(cur, node, monkeypatch):  # noqa: F811
@@ -286,7 +287,7 @@ def test_files_not_there_keep_his_word_until_the_library_says_they_are_back(cur,
     one.begin()
     one.join()
     assert (_state(cur, gone), _state(cur, here)) == (WAS, IS)
-    assert _wanted(cur) is True and one.state()["failed"] == 1
+    assert _wanted(cur) is True and one.state()["waiting"] == 1
     cur.execute("UPDATE media_files SET file_path = '/music/back.flac' WHERE track_id = %s", (gone,))
     library_counts._heard([types.SimpleNamespace(channel="sautium_scan_done", payload="")])
     one.join()
@@ -355,7 +356,7 @@ def test_tracks_this_machine_has_no_memory_for_now_keep_his_word_and_are_said(
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 0.1)
     one.begin()
     one.join()
-    assert node.read == [] and _wanted(cur) is True and one.state()["failed"] == 2
+    assert node.read == [] and _wanted(cur) is True and one.state()["waiting"] == 2
     monkeypatch.setattr(analysis_pace, "available_memory_gb", lambda: 1.0)
     one.resume()
     one.join()
@@ -652,7 +653,7 @@ def test_a_scan_that_reads_the_file_again_at_the_save_comes_first(cur, node, bes
     beside.conn.commit()
     one.join()
     assert len(node.read) == len(node.printed) == 2
-    assert _state(cur, track) == IS and _wanted(cur) is False and one.state()["failed"] == 0
+    assert _state(cur, track) == IS and _wanted(cur) is False and one.state()["waiting"] == 0
 
 
 def test_a_peers_record_landing_at_the_save_is_left_whole(cur, node, beside):  # noqa: F811
@@ -692,7 +693,7 @@ def test_the_sonic_pass_on_the_same_track_makes_its_record_and_the_save_leaves_i
                   "analysis_source_id = %s WHERE track_id = %s", (NEW, sonic.fetchone()[0], track))
     beside.conn.commit()
     one.join()
-    assert _state(cur, track)[:3] == (66.0, "F", NEW) and one.state()["failed"] == 0
+    assert _state(cur, track)[:3] == (66.0, "F", NEW) and one.state()["waiting"] == 0
     assert _sources(cur, track)["features"] == [False, "/music/here.flac"] and _wanted(cur) is False
 
 
@@ -760,8 +761,8 @@ def test_a_file_a_scan_read_again_under_the_decode_is_no_refusal(cur, node):  # 
     one = node.make()
     one.begin()
     one.join()
-    cur.execute("SELECT decode_refused FROM media_files")
-    assert cur.fetchone() == (False,) and len(node.read) == 2
+    cur.execute("SELECT unread FROM media_files")
+    assert cur.fetchone() == (None,) and len(node.read) == 2
     assert _state(cur, track) == IS and _wanted(cur) is False
 
 
@@ -803,15 +804,35 @@ def test_a_stop_leaves_the_received_records_it_did_not_reach_as_they_came(cur, n
 
 def test_a_received_record_whose_file_fails_or_gives_no_print_stays_as_it_came(cur, node):  # noqa: F811
     bad, short, mute = (_received(cur, f"{n}.flac") for n in ("bad", "short", "mute"))
-    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.ShortDecode("short")}
+    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.EndsEarly("short")}
     node.prints["/music/mute.flac"] = None
     one = node.make()
     one.begin()
     one.join()
-    assert [_state(cur, t) for t in (bad, short, mute)] == [WAS] * 3 and one.state()["failed"] == 2
+    assert [_state(cur, t) for t in (bad, short, mute)] == [WAS] * 3 and one.state()["waiting"] == 2
     assert "mute.flac" not in node.read                         # nothing decoded that could not be saved
     cur.execute("SELECT count(*) FILTER (WHERE imported), count(*) FROM analysis_sources")
     assert cur.fetchone() == (3, 3)
+
+
+@pytest.mark.parametrize("asked_again", ["a print", "none"])
+def test_a_received_files_print_is_asked_for_again(cur, node, monkeypatch, asked_again):  # noqa: F811
+    """The first gave none: the second is used, or its word is the file's."""
+    track = _received(cur, "mute.flac")
+    node.prints["/music/mute.flac"] = None
+
+    def again(row, path):
+        if asked_again == "none":
+            raise audio_analysis.NoAddress("asked twice")
+        return FP
+    monkeypatch.setattr(audio_analysis, "print_again", again)
+    one = node.make()
+    one.begin()
+    one.join()
+    cur.execute("SELECT unread::text FROM media_files WHERE track_id = %s", (track,))
+    assert cur.fetchone() == (None if asked_again == "a print" else "no_address",)
+    assert _state(cur, track) == (IS if asked_again == "a print" else WAS)
+    assert one.state()["waiting"] == 0
 
 
 def test_with_no_fingerprinter_the_received_ones_wait_and_keep_his_word(cur, node, monkeypatch):  # noqa: F811
@@ -824,7 +845,7 @@ def test_with_no_fingerprinter_the_received_ones_wait_and_keep_his_word(cur, nod
     one.begin()
     one.join()
     assert node.read == ["mine.flac"] and (_state(cur, mine), _state(cur, theirs)) == (IS, WAS)
-    assert _wanted(cur) is True and one.state()["failed"] == 1
+    assert _wanted(cur) is True and one.state()["waiting"] == 1
     monkeypatch.setattr(provenance, "fingerprinter", works)
     one.resume()
     one.join()

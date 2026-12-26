@@ -2684,9 +2684,11 @@ def repoint_stored_queue() -> None:
 manager = PlaybackManager()
 
 # Re-binds the queue on sautium_files_removed (the media_files and
-# hqp_library_files delete triggers, a Rescan that sets a copy aside as away,
-# an import while copies are away, the canon's rewrite of a track's uuid) and on every (re)connect. A burst — a CUE reconcile commits per
-# image — folds into few passes. The manager is looked up at each call.
+# hqp_library_files delete triggers, a scan that finds a file or a whole copy
+# away, a renamed file's new path, an import while any is away, the canon's
+# rewrite of a track's uuid) and on every (re)connect. A burst — a CUE
+# reconcile commits per image — folds into few passes. The manager is looked
+# up at each call.
 def _files_changed(notifies: list) -> None:
     """The files listener's wake: the queue re-binds, with the canon's words
     among the notifications — "track <old> <new>", a track's uuid rewritten

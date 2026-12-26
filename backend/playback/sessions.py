@@ -500,7 +500,7 @@ def _snapshot_slots_for(cur, active: dict,
                        mf.disc, mf.disc_number, mf.track_number
                   FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
                  WHERE av.album_id = %(al)s::uuid
-                 ORDER BY {song_place('mf')}, (av.absent_since IS NOT NULL), mf.id) f
+                 ORDER BY {song_place('mf')}, (COALESCE(mf.absent_since, av.absent_since) IS NOT NULL), mf.id) f
              JOIN tracks t ON t.id = f.track_id::uuid
              ORDER BY {song_order('f', 't.title', '(SELECT loose FROM albums WHERE id = %(al)s::uuid)')}, track_id
             """, {"al": album_id})

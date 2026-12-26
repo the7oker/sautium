@@ -1251,7 +1251,7 @@ def fix_analysis_source(dry_run):
     """Recalculate is_analysis_source for all tracks.
 
     Sets the best quality file per track as analysis source.
-    Priority: a present copy's file, then CD (16bit lossless) > other
+    Priority: a file that is here and can be read, then CD (16bit lossless) > other
     lossless > lossy (canon.identity.ANALYSIS_SOURCE_ORDER).
     """
     with get_db_context() as db:
@@ -1363,7 +1363,7 @@ def bench(tracks):
                    mf.cue_start_seconds, mf.cue_end_seconds
             FROM media_files mf
             JOIN album_variants av ON av.id = mf.album_variant_id
-            WHERE mf.is_analysis_source = true AND av.absent_since IS NULL
+            WHERE mf.is_analysis_source = true AND av.absent_since IS NULL AND mf.absent_since IS NULL
               AND mf.duration_seconds BETWEEN 120 AND 480
             ORDER BY random()
             LIMIT :n

@@ -31,8 +31,8 @@ import analysis_pace
 import model_cache
 import provenance
 from analysis_pace import PENDING_SQL, SOURCE_FILES_SQL
-from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, decode_as_read,
-                            load_full_track_48k, refuse, still_as_read)
+from audio_analysis import (Refused, TrackTooLong, decode_as_read, load_full_track_48k, no_address,
+                            refuse, still_as_read)
 from config import settings
 from database import get_db_context
 from device import DeviceFull, ForwardCut
@@ -210,20 +210,13 @@ class AudioEmbeddingGenerator:
     def _load_audio(self, file_path: str, cue_start: Optional[float] = None,
                     cue_end: Optional[float] = None,
                     duration_seconds: Optional[float] = None,
-                    max_seconds: Optional[float] = None) -> Optional[np.ndarray]:
+                    max_seconds: Optional[float] = None) -> np.ndarray:
         """Load the WHOLE track at 48kHz mono (shared scanner decode path) —
         segments cover the full canonical grid; the track-level vector's
         middle window is sliced from the same array. For a CUE slice the
         bounded decode IS the track, so the grid stays array-relative. A
-        decode past `max_seconds` raises TrackTooLong, one short of the
-        header's length ShortDecode; any other failure is None."""
-        try:
-            return load_full_track_48k(file_path, cue_start, cue_end, duration_seconds, max_seconds)
-        except (TrackTooLong, ShortDecode):
-            raise
-        except Exception as e:
-            logger.error(f"Failed to load audio {file_path}: {e}")
-            return None
+        decode past `max_seconds` raises TrackTooLong."""
+        return load_full_track_48k(file_path, cue_start, cue_end, duration_seconds, max_seconds)
 
     def _generate_batch_embeddings(
         self, audio_arrays: List[np.ndarray]
@@ -627,8 +620,11 @@ class AudioEmbeddingGenerator:
                     logger.info(f"Sonic pass: {e}, more than its tags say and than there is memory "
                                 f"for now — left")
                     return item, TrackTooLong, None
-                except (ShortDecode, ChangedUnderDecode) as e:
+                except Refused as e:
                     return item, e, None
+                except Exception as e:
+                    logger.error(f"Failed to load audio {local_path}: {e}")
+                    return item, None, None
                 features = None
                 if abandon.is_set():
                     return item, _ABANDONED, None
@@ -937,10 +933,9 @@ class AudioEmbeddingGenerator:
     def _plan_track(self, db: Session, row, model, force: bool):
         """A queued track registered before anything is decoded or computed:
         (row, source id, make the segments, make the features), or the
-        outcome when there is nothing to make — "failed" with no fingerprint
-        (no address: nothing is saved, and the queue asks again next run, as
-        for a file that fails to decode), "skipped" when the file's material
-        group already holds both records at a rank no lower."""
+        outcome when there is nothing to make — no_address's with no
+        fingerprint, "skipped" when the file's material group already holds
+        both records at a rank no lower."""
         try:
             with db.begin_nested():
                 src_id = provenance.get_or_create_local(
@@ -948,8 +943,9 @@ class AudioEmbeddingGenerator:
                     row.sample_rate, row.bit_depth, row.is_lossless,
                     row.duration_seconds, row.cue_start_seconds, row.cue_end_seconds)
                 if src_id is None:
-                    logger.warning(f"Skipping track {row.track_id}: no content address (fingerprint)")
-                    return "failed"
+                    src_id = no_address(db, row)
+                if isinstance(src_id, str):
+                    return src_id
                 embed = force or (row.embedding_pending and not provenance.held_in_group(
                     db, src_id, "embeddings", model_id=model.id))
                 describe = force or (row.features_pending and not provenance.held_in_group(
