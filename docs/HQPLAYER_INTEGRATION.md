@@ -1034,8 +1034,10 @@ comes after the control port answers again — so neither can end the wait.
     (`_Found`, read right behind a Play that takes a pause off, else as last
     judged): however long HQPlayer was away, and cut at any step of the
     repair. Any other playlist was made since: a drifted one is left as it
-    is, a lost one gets the queue back as the node's own hand-back does,
-    nothing of another's taken out.
+    is — lost amid that repair too, unless HQPlayer was started again (since
+    2026-12-26: the queue went back over the person's edit) — a lost one gets
+    the queue back as the node's own hand-back does, nothing of another's
+    taken out.
     With the backend detached it is over.
     Lost too
     when HQPlayer refused every file of a mirror, or of a person's replace

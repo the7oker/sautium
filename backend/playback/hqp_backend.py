@@ -1557,7 +1557,8 @@ class HqpBackend(PlayerBackend):
         self._mirror = "step"
         self._lost_by: Optional[str] = None
         # What the mirror was when it was lost: only a tail mirror's playlist
-        # holds HQPlayer's own entries beside ours (_follow_queue)
+        # holds HQPlayer's own entries beside ours, and only a drift's is the
+        # person's own — till a play press takes it whole (_follow_queue)
         self._lost_from = "step"
         # HQPlayer is to get the queue back at its next answer, and as whose
         # word: "loss", the node's own, made by a loss through a silence or an
@@ -3072,8 +3073,9 @@ class HqpBackend(PlayerBackend):
                 due = "press" if "press" in (due, self._lost_by) else "loss"
             elif by != "refusal" and (state, due) != ("drift", "press"):
                 due = None
-            if state == "lost" and self._mirror != "lost":
-                self._lost_from = self._mirror
+            if state == "lost":
+                was = self._lost_from if self._mirror == "lost" else self._mirror
+                self._lost_from = "step" if (was, by) == ("drift", "press") else was
             self._mirror, self._lost_by, self._reconverge_due = state, by, due
             if by == "press":
                 self._found = _Found(self._listed, len(self._listed), [])
@@ -3256,13 +3258,18 @@ class HqpBackend(PlayerBackend):
             self._in_step()                             # it holds the queue as it is
             return
         if owed == "press" and not found.left(_uris(playlist)):
-            # Made since that Play, which is no word on it: a drift stays, and
-            # to a lost mirror the queue goes back as the node's own word
+            # Made since that Play, which is no word on it: a drift stays —
+            # lost amid the repair behind that Play, HQPlayer not restarted
+            # since, it is one again — and to any other lost mirror the queue
+            # goes back as the node's own word
             with self._mirror_lock:
                 if self._found is not found:
                     return                              # a Play since: due as its own
-                self._reconverge_due = owed = "loss" if self._mirror == "lost" else None
+                drift = self._lost_from == "drift" and self._lost_by != "restart"
+                self._reconverge_due = owed = "loss" if self._mirror == "lost" and not drift else None
             if owed is None:
+                self._drifted("HQPlayer's playlist was changed since the Play that was to mend it",
+                              only_from=("lost",))
                 return
         if status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             if self._follow_behind(status, playlist, press=owed == "press") is None:
