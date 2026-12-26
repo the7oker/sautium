@@ -113,7 +113,12 @@ class Audio extends EventTarget {
       res();
     }, 3)));
   }
-  pause() { if (this.paused) return; this.paused = true; setTimeout(() => this.dispatchEvent(new Event('pause')), 0); }
+  pause() {                            // a load drops the events still queued
+    if (this.paused) return;
+    this.paused = true;
+    const gen = this._gen;
+    setTimeout(() => { if (gen === this._gen) this.dispatchEvent(new Event('pause')); }, 0);
+  }
   runTo(s) { this.currentTime = s; if (!this.paused) this.dispatchEvent(new Event('timeupdate')); }
   finish() { this.currentTime = this.duration; this.paused = true; this.ended = true;
              this.dispatchEvent(new Event('pause')); this.dispatchEvent(new Event('ended')); }
@@ -527,24 +532,35 @@ const scenarios = {
     g.togglePlayPause(); await sleep(20);
     out.plays = !audio.paused;
   },
-  // Another page's Pause in the answer to an event of a tab that plays on, its channel dead: it takes hold here.
-  // One that comes late, over that Pause on the channel and a Play after it, or over another track's start, does not
-  async paused_elsewhere() {
-    const plays_on = async (word, meanwhile = () => {}) => {
-      node.event = () => { node.event = null; return { directive: { cmd: word } }; };
-      node.slow = 20;
-      const t = now();
-      audio.dispatchEvent(new Event('playing'));        // as after every rebuffering
-      meanwhile();
-      await sleep(80);
-      return [audio.paused, audio.src, posted(t).map(p => p[0])];
-    };
-    out.dead = await plays_on('pause');
-    tell({ cmd: 'play' }); await sleep(40);
-    out.played = await plays_on('pause', () => { tell({ cmd: 'pause' }); tell({ cmd: 'play' }); });
-    out.another = await plays_on('pause', () => tell({ cmd: 'load', ...entry(3), play: true, position: 0, epoch: 8,
-                                                       queue: [entry(3)] }));
-    out.stopped = await plays_on('stop', () => g.browserRenderer.pauseLocal());
+  // Another page's words, told on the channel and in the answers both, whichever comes first
+  async told_twice() {
+    const plays_on = () => audio.dispatchEvent(new Event('playing'));       // as after every rebuffering
+    const last = () => { const b = since(0, '/api/player/browser/event').pop().body; return [b.event, b.said, b.took]; };
+    // The node owes a word until an event says the tab has come to it, or brings the person's own, which is newer
+    const owes = word => { node.event = b => {
+      if (!word || b.took >= word.n) return null;
+      if (b.said === 'play' || (b.said === 'pause' && word.cmd !== 'stop')) { const { n } = word; word = null; return { n }; }
+      return { directive: word };
+    }; };
+    const pause = n => ({ cmd: 'pause', n });
+    owes(pause(10)); plays_on(); await sleep(40);
+    out.answered = [audio.paused, last()];
+    tell(pause(11)); await sleep(20);                       // a second, to a tab paused already: no event of it
+    owes(pause(11)); g.browserRenderer.resumeLocal(); await sleep(40);
+    out.own_play = [audio.paused, last()];
+    tell(pause(10)); tell(pause(11)); await sleep(20);      // the first late: its channel was slow, not dead
+    out.late = audio.paused;
+    owes(pause(12)); plays_on(); await sleep(3); owes({ cmd: 'play', n: 13 }); await sleep(60);     // a Play as the Pause takes hold
+    out.play = [audio.paused, last()];
+    node.slow = 20;
+    owes(pause(14)); plays_on(); g.browserRenderer.pauseLocal(); await sleep(5); g.browserRenderer.resumeLocal(); await sleep(100);
+    out.pressed_since = audio.paused;
+    tell(pause(14)); await sleep(20);
+    out.over = audio.paused;
+    owes({ cmd: 'stop', n: 15 }); plays_on(); g.browserRenderer.pauseLocal(); await sleep(120);
+    out.stopped = [audio.src, audio.paused];
+    crash(); await sleep(20); node.up = true; await sleep(1100);
+    out.claim = new URLSearchParams(since(0, '/api/player/browser/channel').pop().query).get('took');
   },
   // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
   async claims() {
@@ -698,7 +714,7 @@ def test_the_node_back_from_a_restart_hears_the_tab_at_once():
     (after, query), = out["channel"]
     assert after < 50 and out["events"] == 1, out
     assert _says(query) == {"event": "timeupdate", "position": "47", "duration": "200", "queue_index": "2",
-                            "epoch": "7", "media": "f2"}
+                            "epoch": "7", "media": "f2", "took": "0"}
     assert out["shown"][:3] == ["playing", 2, "Two"] and out["flicker"] == 0
     assert out["floor"], "what the new connection calls old news"
     assert out["paused"] == [True, "paused"] and out["sent"] == [0, 0]
@@ -855,12 +871,18 @@ def test_an_answer_starts_nothing_over_a_newer_stop_or_pause():
     assert out["plays"] is True
 
 
-def test_another_pages_pause_reaches_a_tab_whose_channel_is_dead_in_an_answer():
-    out = _run("paused_elsewhere")
-    assert out["dead"] == [True, "/m/2", ["playing", "paused"]]
-    assert out["played"][:2] == [False, "/m/2"] and out["another"][:2] == [False, "/m/3"]
-    # a Stop met by a Pause made here: nothing is said of a track the tab holds no more
-    assert out["stopped"] == [True, "", ["playing", "paused"]]
+def test_a_word_of_another_page_takes_hold_once_and_never_over_a_newer_one():
+    """A Pause told on a dead channel came in no answer; then it came in one, and
+    once more as a slow channel caught up, over the Play since; and a Play said
+    as it took hold was lost (OUTPUT-LOWS-1). Each has a number, which the tab
+    passes over once it has come to it, and says with its every event."""
+    out = _run("told_twice")
+    assert out["answered"] == [True, ["paused", None, 10]]
+    assert out["own_play"] == [False, ["playing", "play", 11]]
+    assert out["late"] is False
+    assert out["play"] == [False, ["playing", None, 13]]
+    assert out["pressed_since"] is False and out["over"] is False
+    assert out["stopped"] == ["", True] and out["claim"] == "15"
 
 
 def test_only_a_persons_pick_claims_the_output():

@@ -5133,12 +5133,18 @@ finished callback, and nothing watched the count of frames it took.
   the channel's address now says the tab's slot, second and state, and the
   node takes them over (`browser_backend.attach_tab`). A Pause, a Stop, a Seek
   or a volume said while no tab is attached is kept for the tab that comes
-  back, as a start is, a newer word voiding it. A Pause or a Stop told on a
-  channel that was dead already — a phone in a pocket — reaches the tab in the
-  answer to the next event that says it goes on, or as its channel opens again
-  (`_goes_past`; the Stop since 2026-12-22, the Pause since 2026-12-26: until
-  then the phone played on, and every page read "playing" again a second after
-  the press). The 8 s from the node's return
+  back, as a start is, a newer word voiding it. Another page's Pause was told on
+  the channel alone until 2026-12-27: a phone in a pocket, its channel dead and
+  the node not knowing, played on, and every page read "playing" again a second
+  after the press. A Play, a Pause and a Stop have a number now, larger for a
+  later one, after a restart too, and the node owes the word until the tab says
+  it has come so far (`took`, in every event and in the channel's address): it
+  goes on the channel and in the answer to every event of a tab that has not,
+  and the tab passes over a number it has come to. A flag for "a Pause not taken
+  yet" was no substitute: a Pause to a tab already paused, which says nothing of
+  it, stood over the person's next Play; one brought by the answer came again on
+  a slow channel; and a Play had no flag, so it was lost. The person's own press
+  in the tab is newer than any of these. The 8 s from the node's return
   to the tab's were the stream's own backoff (1, 2, 4, 8 s, each failed
   connect about 2 s more on Windows): the first request the node answers after
   one that did not get through is an event of its own (`sautium:reached`,

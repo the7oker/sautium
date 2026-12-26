@@ -586,8 +586,16 @@
     claims: false,
     // Its channel failed, and the node has not been heard on it since
     adrift: false,
-    // This tab's count of events as a Pause, and a Stop, last took hold here: an
-    // answer to an event before them starts nothing over them
+    // The number of the node's last Play, Pause or Stop this tab has come to: each
+    // is told on the channel and in the answers until an event here says so; and
+    // of the Pause among them that stands (0: none)
+    took: 0,
+    heldBy: 0,
+    // This tab's count of events as the person last pressed Pause or Play in it,
+    // newer than the word an answer to an event before that brings; as their Pause
+    // that stands was pressed (0: none), and as a Stop last took hold: such an
+    // answer starts nothing over them
+    pressedAt: 0,
     pausedAt: 0,
     stoppedAt: 0,
     unlocked: false,
@@ -701,7 +709,7 @@
       const said = this.standing()
         ? { event: this._stands(), said: this.halted ? 'pause' : null, waits: this.waits || null,
             ...this._where() } : {};
-      const q = new URLSearchParams({ tab: this.tab, volume: Math.round(this.audio.volume * 100) });
+      const q = new URLSearchParams({ tab: this.tab, volume: Math.round(this.audio.volume * 100), took: this.took });
       if (this.claims) q.set('claims', '1');
       this.claims = false;
       for (const [k, v] of Object.entries(said)) if (v !== null && v !== undefined) q.set(k, v);
@@ -723,7 +731,7 @@
       if (!this.standing() || this.audio.paused) return false;
       this.word = 'pause';
       this.halted = true;
-      this.pausedAt = ++this.seq;
+      this.pausedAt = this.pressedAt = ++this.seq;
       this.audio.pause();
       return true;
     },
@@ -816,6 +824,8 @@
       }
       this.word = 'play';
       this.halted = false;
+      this.pressedAt = ++this.seq;
+      this.pausedAt = this.heldBy = 0;
       this.playedHere();
       if (this.coming) {                // no event of the element's comes until it plays
         this._post(this._stands());
@@ -843,7 +853,7 @@
       fetch('/api/player/browser/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tab: this.tab, event, said, ...where }),
+        body: JSON.stringify({ tab: this.tab, event, said, took: this.took, ...where }),
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((resp) => {
@@ -858,22 +868,21 @@
             this.waits = resp.waits || 0;
             this.left = null;
           }
-          if (resp.directive && where.seq > this.stoppedAt) this._answered(resp.directive, where);
+          if (resp.directive && where.seq > this.stoppedAt) this._answered(resp.directive, where.seq);
+          if (resp.n) this.took = Math.max(this.took, resp.n);      // what this tab's own word is newer than
         })
         .catch(() => {});
     },
 
-    // The word an answer brings to a tab that goes on past another page's Pause
-    // or Stop is of the track it held then; a Pause since is that one, told on the
-    // channel too, or a newer: a Play may have followed it. A load made over such
-    // a Pause is held paused, and the node is told so
-    _answered(d, where) {
-      const since = where.seq <= this.pausedAt;
-      if (d.cmd !== 'load') {
-        if (where.epoch === this.epoch && !(since && d.cmd === 'pause')) this._onDirective(d);
-        return;
-      }
-      if (!since) { this._onDirective(d); return; }
+    // Told on the channel and in an answer both, or late, by a channel that was dead
+    // for a while: this tab has come to it, or past it
+    _knows(d) { return d.cmd === 'load' ? d.epoch <= this.epoch && this.queueIndex !== null : d.n <= this.took; },
+
+    // What an answer to this tab's event `seq` brings. A load made before a Pause
+    // that stands here now is held paused, and the node is told so
+    _answered(d, seq) {
+      if (this._knows(d) || (d.cmd !== 'load' && seq <= this.pressedAt)) return;
+      if (d.cmd !== 'load' || (seq > this.pausedAt && !(d.n < this.heldBy))) { this._onDirective(d); return; }
       const mine = this.halted;
       this._onDirective({ ...d, play: false });
       this.halted = mine;
@@ -1185,11 +1194,11 @@
 
     _onDirective(d) {
       const a = this.audio;
+      if (this._knows(d)) return;
+      if (d.n) this.took = Math.max(this.took, d.n);
       switch (d.cmd) {
         case 'load':
-          // Told on the channel and in an answer both, or late, by a channel
-          // that was dead for a while: the newest this tab has stands
-          if (d.play && d.epoch <= this.epoch && this.queueIndex !== null) break;
+          this.heldBy = 0;
           if (d.epoch !== undefined) this.epoch = d.epoch;
           this.playlist = d.queue || [];
           this._anew();
@@ -1217,8 +1226,8 @@
           this._prefetchNext();
           break;
         case 'waits':  this.waits = d.id; this.halted = false; break;
-        case 'play':   this.halted = false; this._tryPlay(); break;
-        case 'pause':  this.pausedAt = ++this.seq; a.pause(); break;
+        case 'play':   this.halted = false; this.pausedAt = this.heldBy = 0; this._tryPlay(); break;
+        case 'pause':  this.heldBy = d.n || 0; a.pause(); break;
         case 'seek':   this._seek(d.position || 0); break;
         case 'volume': a.volume = Math.max(0, Math.min(1, (d.level || 0) / 100)); break;
         case 'stop':
