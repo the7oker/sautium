@@ -699,7 +699,11 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   (disc, position, recording, length), never their tracks, which
   `slots_onto_copies` puts on a copy's (`discography._agrees`); a pick whose
   answer is still asked for keeps its rows until the answer wakes the run.
-  For a pick with a copy here the release is a fully timed one first, then
+  A pick whose manifest entry names a MusicBrainz release (`release`, since
+  2026-12-26, `seed_manifest`) takes that one, or, where it is not here as a
+  fully timed release of the pick's group, keeps its rows with an error in
+  the log and in the seed's report (`discography.named_edition`); it speaks
+  of the pick alone, never of a copy. For any other pick with a copy here the release is a fully timed one first, then
   the one holding most of the copy's files' recordings, then the modal shape
   (`_pick_order`'s `covering`): the edition whose audio the node analysed.
   A file whose recording no release of the group holds is another recording

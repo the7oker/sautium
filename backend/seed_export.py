@@ -1,11 +1,11 @@
 """Build the cold-start seed bundle from the master DB.
 
-Master-only CLI. The 52 curated picks (backend/seed/manifest_v1.json) are
-resolved to their minted rows through uuid_utils — never through SQL
-normalization, which cannot reproduce the identity rule's punctuation
-folding — and exported as <seed_dir>/seed_v{N}.json.gz for every node's
-first-start import (backend/seed_import.py). The bundle version moves with
-its content: v2 (2026-09-18) shipped seals made under audio payload v3, v3
+Master-only CLI. The curated picks (backend/seed/manifest_v1.json, read by
+seed_manifest) are resolved to their minted rows through uuid_utils — never
+through SQL normalization, which cannot reproduce the identity rule's
+punctuation folding — and exported as <seed_dir>/seed_v{N}.json.gz for every
+node's first-start import (backend/seed_import.py). The bundle version moves
+with its content: v2 (2026-09-18) shipped seals made under audio payload v3, v3
 (2026-09-19) dropped the Last.fm layer, v4 (2026-11-10) the records of a
 version per kind — features v4, the instruments a v1 record of their own —
 exported after the master's re-seal is stamped; v5 (the constant bumped
@@ -42,15 +42,22 @@ for any other.
 
 Reliability over coverage: a pick with any integrity gap — a slot without
 a catalog length, a tracklist with position gaps (a partial mint), no
-tracklist, no cover, no description, unsealed track bindings of its own
-(the notary behind), analysis unsealed, missing or
-withheld from serving (withheld_records; the coverage reads what the bundle
-would carry) — is EXCLUDED from the bundle and named in the output, never
-shipped half-right. The exit status is 1 while anything is excluded, so
-the bundle is complete only when the run ends with 0. The one curatorial
-exception is explicit in the manifest: `analysis_waiver` ships a pick
-whose track(s) have no sealed analysis (a track no provider resolves) —
-the album still streams whole, only radio/similarity lack that track.
+tracklist, a tracklist that is not the release's the manifest names, no cover,
+no description, unsealed track bindings of its own (the notary behind),
+analysis unsealed, missing, withheld from serving (withheld_records; the
+coverage reads what the bundle would carry) or, for the key and tempo, of an
+older method than this release's (since 2026-12-26: a stream's record of
+before stood for a track whose file the pass had not reached) — is EXCLUDED
+from the bundle and named in the output, never shipped half-right. The exit
+status is 1 while anything is excluded, so the bundle is complete only when
+the run ends with 0. The one curatorial exception is explicit in the
+manifest: `analysis_waiver` ships a pick whose track(s) have no sealed
+analysis of this release's method — the album still streams whole; radio and
+similarity lack that track, or hold an older record of it.
+
+A pick's tracklist is written by its artist's discography run, which comes
+by itself within a month and which no copy's arrival wakes: --derive runs it
+now for every pick.
 
 Deterministic output: rows sorted by primary key, canonical JSON, gzip
 mtime=0 — re-exporting unchanged data is byte-identical and makes no git
@@ -59,6 +66,7 @@ churn.
 Run inside the master's backend container, then publish from the checkout
 that commits — never the master's release checkout, whose update refuses a
 tree with local changes (docs/RELEASING.md § "The seed bundle"):
+    docker exec -u agent sautium-backend python seed_export.py --derive   # the picks' tracklists, now
     docker exec -u agent sautium-backend python seed_export.py --report   # coverage only
     docker exec -u agent sautium-backend python seed_export.py            # export
     SEED_DIR=<a copy of the master's data/seed> scripts/seed-publish.sh   # release asset + backend/seed/bundle.json
@@ -74,6 +82,7 @@ from pathlib import Path
 
 import psycopg2
 
+import seed_manifest
 from config import settings
 from desktop.p2p import record_sig as rs, sync_queries as sq
 from caa import CAA_FRONT_URL as _CAA_FRONT_URL
@@ -81,10 +90,10 @@ from canon.occurrence import folded
 from seed_import import RECORD_VERSIONS
 from uuid_utils import IDENTITY_RULE, album_uuid, artist_uuid
 
-MANIFEST_PATH = Path(__file__).resolve().parent / "seed" / "manifest_v1.json"
 BUNDLE_INFO_PATH = Path(settings.seed_dir) / "bundle.json"
 
 BUNDLE_FORMAT = "sautium-seed"
+CURATED = "curated"     # album_descriptions.source of the curator's words
 BUNDLE_VERSION = 5
 BUNDLE_PATH = Path(settings.seed_dir) / f"seed_v{BUNDLE_VERSION}.json.gz"
 RELEASE_URL = ("https://github.com/the7oker/sautium/releases/download/"
@@ -111,6 +120,8 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
             "artist": entry["artist"],
             "title": entry["title"],
             "analysis_waiver": bool(entry.get("analysis_waiver")),
+            "release": entry.get("release"),
+            "description": entry.get("description"),
             "album_id": aid,
             "artist_id": str(artist_uuid(entry["artist"])),
             "owned_on_master": bool(row and row[0]["owned"]),
@@ -120,18 +131,67 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
     return picks
 
 
+def derive(conn, picks: list[dict]) -> int:
+    """--derive: the discography run of each pick's artist, which writes the
+    pick's tracklist — the release the manifest names, else the edition of
+    its copy (discography._derive_shelf). Nothing is written where the
+    tracklists stand. 1 while an artist waits for MusicBrainz's answers (his
+    run comes by itself when they are here) or cannot be run."""
+    from discography import sync_artist_discography
+    from p2p_identity import _recorded_signing_key
+    from desktop.p2p import master_node
+    if not master_node.decide(_recorded_signing_key()):
+        print("only the master derives the picks' tracklists: any other node takes them from the seed")
+        return 1
+    written, left = 0, []
+    for artist_id, name in sorted({(p["artist_id"], p["artist"]) for p in picks}, key=lambda a: a[1]):
+        run = sync_artist_discography(artist_id, name)
+        written += run["picks"]
+        if run["status"] != "success":
+            left.append(f"{name}: {run['status']}")
+    print(f"{written} tracklist(s) written")
+    for line in left:
+        print(f"NOT RUN  {line}")
+    return 1 if left else 0
+
+
+def _edition_gap(p: dict, slots: list[tuple]) -> str | None:
+    """What stands between a pick's slots and the tracklist of the release
+    the manifest names for it, None for nothing."""
+    import mb_answers
+    from canon import confirm
+    from discography import named_edition
+    rel = named_edition(p["_row"]["mbid"], p["release"],
+                        mb_answers.Asks(None, None, mb_answers.PRIORITY_CHECK))
+    if rel is confirm.WAIT:
+        return (f"MusicBrainz's answer for the release the manifest names, {p['release']}, "
+                "is not here yet — run --derive")
+    if rel is None:
+        return (f"the manifest names the release {p['release']}, which MusicBrainz's data here does not "
+                "hold as a fully timed release of the album's group")
+    places = [(t["disc"], t["position"], t["recording_mbid"], t["length_ms"]) for t in rel["tracks"]]
+    if sorted(places) != sorted(slots):
+        return f"its tracklist is not the release's the manifest names, {p['release']} — run --derive"
+    return None
+
+
 def _analysis_gaps(conn, album_id: str) -> dict:
     """{kind: what is said of it, "" for none} — the slots of an album whose
-    track the bundle would carry no record of that kind for. Read off the very
-    envelopes the bundle is made of (envelope_chunks), never off a rule of its
-    own: a record the owner withheld from serving is left out of both, and is
-    named, since the row is here and sealed."""
+    track the bundle would carry no record of that kind for, and as `method`
+    those whose key and tempo are of an older method than this release's.
+    Read off the very envelopes the bundle is made of (envelope_chunks), never
+    off a rule of its own: a record the owner withheld from serving is left
+    out of both, and is named, since the row is here and sealed."""
     slots = [r["id"] for r in sq.db_query(
         conn, "SELECT track_id::text AS id FROM album_tracks WHERE album_id = %s::uuid", [album_id])]
     carried = {kind: set() for kind in ("segments", "audio_features", "instruments")}
+    older = set()
     for category, envelope in envelope_chunks(conn, sorted(set(slots))):
         if category in carried:
             carried[category].update(i["track_uuid"] for i in envelope["items"])
+        if category == "audio_features":
+            older.update(i["track_uuid"] for i in envelope["items"]
+                         if i["analysis_version"] < rs.FEATURES_ANALYSIS_VERSION)
     withheld = {(r["id"], r["kind"]) for r in sq.db_query(
         conn, """SELECT track_id::text AS id, kind::text AS kind FROM withheld_records
                   WHERE track_id = ANY(%s::uuid[])""", [slots])}
@@ -142,6 +202,9 @@ def _analysis_gaps(conn, album_id: str) -> dict:
         said[kind] = (f"{len(missing)}/{len(slots)} tracks without sealed {kind}"
                       + (f", {stopped} of them withheld from serving" if stopped else "")
                       ) if missing else ""
+    behind = sum(t in older for t in slots)
+    said["method"] = (f"{behind}/{len(slots)} tracks whose key and tempo are of an older method than "
+                      f"{rs.FEATURES_ANALYSIS_VERSION}") if behind else ""
     return said
 
 
@@ -178,11 +241,19 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             fatal.append(f"{label}: no cover_url and no release group to derive "
                          "the Cover Art Archive front from")
 
-        desc = sq.db_query(
+        desc = p.get("description") or sq.db_query(
             conn, "SELECT 1 AS x FROM album_descriptions WHERE album_id = %s::uuid",
             [p["album_id"]])
         if not desc:
-            fatal.append(f"{label}: no album_descriptions row")
+            fatal.append(f"{label}: no description, neither the manifest's nor an album_descriptions row")
+
+        if p.get("release") and row["mbid"]:
+            gap = _edition_gap(p, [
+                (s["disc"], s["position"], s["rec"], s["length_ms"]) for s in sq.db_query(
+                    conn, """SELECT disc, position, recording_mbid::text AS rec, length_ms
+                               FROM album_tracks WHERE album_id = %s::uuid""", [p["album_id"]])])
+            if gap:
+                fatal.append(f"{label}: {gap}")
 
         slots = sq.db_query(
             conn,
@@ -237,6 +308,8 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             waivable.append(f"{label}: {unshipped['segments']}{waived}")
         if unshipped["audio_features"]:
             waivable.append(f"{label}: {unshipped['audio_features']}{waived}")
+        if unshipped["method"]:
+            waivable.append(f"{label}: {unshipped['method']}{waived}")
         # The instruments are no pick's requirement: a track the master's
         # instrument pass has not reached ships without them, said.
         if unshipped["instruments"]:
@@ -263,13 +336,6 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
         if bindings["shed"]:
             warns.append(f"{label}: {bindings['shed']}/{bindings['n']} imported track bindings "
                          "whose seal was shed — not shipped (informational)")
-
-        manifest_owned = next(
-            e["owned_on_master"] for e in _manifest_cache["picks"]
-            if e["rank"] == p["rank"])
-        if manifest_owned != p["owned_on_master"]:
-            warns.append(f"{label}: manifest owned_on_master={manifest_owned} but "
-                         f"DB says {p['owned_on_master']} (informational)")
 
         gaps = len(fatal) - fatal_before
         p["_problems"].extend(fatal[fatal_before:])
@@ -452,6 +518,14 @@ def build_bundle(conn, picks: list[dict]) -> dict:
         merged["batches"].update(env["batches"])
     for env in analysis.values():
         _envelope(env)
+    structural = dict(structural_sections(conn, album_ids, track_ids, artist_ids, picks=picks))
+    said = {p["album_id"]: p["description"] for p in picks if p.get("description")}
+    structural["album_descriptions"] = sorted(
+        [d for d in structural["album_descriptions"]
+         if not (d["source"] == CURATED and d["album_id"] in said)]
+        + [{"album_id": album, "source": CURATED, "summary": d["summary"], "content": d["content"], "url": None}
+           for album, d in said.items()],
+        key=lambda d: (d["album_id"], d["source"]))
     return {
         "format": BUNDLE_FORMAT,
         "version": BUNDLE_VERSION,
@@ -466,25 +540,24 @@ def build_bundle(conn, picks: list[dict]) -> dict:
              "owned_on_master": p["owned_on_master"]}
             for p in sorted(picks, key=lambda p: p["rank"])
         ],
-        "structural": dict(structural_sections(conn, album_ids, track_ids,
-                                               artist_ids, picks=picks)),
+        "structural": structural,
         "analysis": analysis,
     }
-
-
-_manifest_cache: dict = {}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true",
                         help="print the coverage table and exit without exporting")
+    parser.add_argument("--derive", action="store_true",
+                        help="write the picks' tracklists as they stand now, and exit")
     args = parser.parse_args()
 
-    _manifest_cache.update(json.loads(MANIFEST_PATH.read_text(encoding="utf-8")))
     conn = psycopg2.connect(settings.database_url)
     try:
-        picks = _resolve_picks(conn, _manifest_cache)
+        picks = _resolve_picks(conn, seed_manifest.load())
+        if args.derive:
+            return derive(conn, picks)
         fatal, warns, report = _coverage(conn, picks)
 
         shipped = [p for p in picks if not p["_problems"]]

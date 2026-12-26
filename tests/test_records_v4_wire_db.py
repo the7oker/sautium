@@ -788,7 +788,7 @@ def _apply_seed(name, conn, bundle, monkeypatch) -> dict:
     return seed_import.apply_seed(conn, dsn, {"version": bundle["version"]})
 
 
-def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatch):
+def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn):
     """The instruments are no pick's requirement: a pick whose tracks hold
     sealed segments and features and no instruments is exported, said."""
     import seed_export
@@ -796,7 +796,8 @@ def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatc
     with conn.cursor() as cur:
         for rank, scores in ((1, SCORES), (2, None)):
             track, album = _track(cur), str(uuid.uuid4())
-            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=scores)
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=scores,
+                       analysis_version=rs.FEATURES_ANALYSIS_VERSION)
             cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"Pick {rank}"))
             cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
                            VALUES (%s, %s, 1, 95000)""", (album, track))
@@ -805,15 +806,13 @@ def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatc
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
                           "analysis_waiver": False, "album_id": album, "owned_on_master": False,
                           "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}})
-    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [
-        {"rank": rank, "owned_on_master": False} for rank in (1, 2)]})
     fatal, warns, report = seed_export._coverage(conn, picks)
     assert fatal == [] and [r["status"] for r in report] == ["ok", "ok"]
     assert [w for w in warns if "instruments" in w] == [
         "# 2 a — Pick 2: 1/1 tracks without sealed instruments (informational)"]
 
 
-def test_the_coverage_reads_the_bindings(conn, monkeypatch):
+def test_the_coverage_reads_the_bindings(conn):
     """A binding is no pick's requirement, but one the master holds unsealed
     would leave the bundle without a word: its own — the notary behind —
     excludes the pick until it is sealed; an imported one whose seal a move
@@ -824,7 +823,7 @@ def test_the_coverage_reads_the_bindings(conn, monkeypatch):
         for rank, own in ((1, True), (2, False), (3, True)):
             track, album = _track(cur), str(uuid.uuid4())
             seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()),
-                       instruments=SCORES, first_hand=own)
+                       instruments=SCORES, first_hand=own, analysis_version=rs.FEATURES_ANALYSIS_VERSION)
             if rank < 3:
                 cur.execute("UPDATE track_mbids SET signature = NULL, batch_root = NULL "
                             "WHERE track_id = %s", (track,))
@@ -836,8 +835,6 @@ def test_the_coverage_reads_the_bindings(conn, monkeypatch):
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
                           "analysis_waiver": False, "album_id": album, "owned_on_master": False,
                           "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}})
-    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [
-        {"rank": rank, "owned_on_master": False} for rank in (1, 2, 3)]})
     fatal, warns, report = seed_export._coverage(conn, picks)
     assert fatal == ["# 1 a — Pick 1: 1/1 track bindings unsealed — run sign_audio on the master first"]
     assert [r["status"] for r in report] == ["EXCLUDED (1)", "ok", "ok"]
@@ -845,7 +842,114 @@ def test_the_coverage_reads_the_bindings(conn, monkeypatch):
         "# 2 a — Pick 2: 1/1 imported track bindings whose seal was shed — not shipped (informational)"]
 
 
-def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_nothing(conn, monkeypatch):
+@pytest.mark.parametrize("waiver", (False, True))
+def test_a_slot_whose_key_and_tempo_are_of_an_older_method_is_a_gap(conn, waiver):
+    """The analysis of a pick's file replaces the stream's record of its
+    track; until the pass is there — or where the file holds another track —
+    the slot carries the older method's, which is sealed and would ship with
+    no word."""
+    import seed_export
+    album, newest = str(uuid.uuid4()), rs.FEATURES_ANALYSIS_VERSION
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Pick')", (album,))
+        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'test', 'A pick')",
+                    (album,))
+        for position, version in enumerate((newest, newest - 1), 1):
+            track = _track(cur)
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                       analysis_version=version)
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
+                           VALUES (%s, %s, %s, 95000)""", (album, track, position))
+    fatal, warns, [row] = seed_export._coverage(conn, [
+        {"rank": 1, "tier": 1, "artist": "a", "title": "Pick", "analysis_waiver": waiver, "album_id": album,
+         "owned_on_master": False, "_found": True,
+         "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}}])
+    said = f"# 1 a — Pick: 1/2 tracks whose key and tempo are of an older method than {newest}"
+    assert (fatal, warns, row["status"]) == (([], [f"{said} (waived)"], "ok") if waiver
+                                             else ([said], [], "EXCLUDED (1)"))
+
+
+def test_the_manifest_s_words_of_a_pick_ship_in_place_of_the_database_s(conn, fresh_node, monkeypatch):
+    """A pick with words in the manifest ships them, with a 'curated' row
+    here or with none, and needs none here; another source's row and a pick
+    without words ship as they are."""
+    import seed_export
+    picks = []
+    with conn.cursor() as cur:
+        for rank, held in ((1, "curated"), (2, "curated"), (3, None)):
+            track, album = _track(cur), str(uuid.uuid4())
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                       analysis_version=rs.FEATURES_ANALYSIS_VERSION)
+            cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"Pick {rank}"))
+            cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
+                           VALUES (%s, %s, 1, 95000)""", (album, track))
+            if held:
+                cur.execute("INSERT INTO album_descriptions (album_id, source, summary, content) "
+                            "VALUES (%s, %s, 'Held', 'Held whole')", (album, held))
+            picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}", "album_id": album,
+                          "analysis_waiver": False, "owned_on_master": False, "_found": True,
+                          "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}})
+        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'other', 'Theirs')",
+                    (picks[0]["album_id"],))
+    for p in (picks[0], picks[2]):
+        p["description"] = {"summary": "Said", "content": "Said whole"}
+    assert [r["status"] for r in seed_export._coverage(conn, picks)[2]] == ["ok"] * 3
+    bundle = seed_export.build_bundle(conn, picks)
+    rows = {(d["album_id"], d["source"]): (d["summary"], d["content"])
+            for d in bundle["structural"]["album_descriptions"]}
+    one, two, three = (p["album_id"] for p in picks)
+    assert rows == {(one, "curated"): ("Said", "Said whole"), (one, "other"): ("Theirs", None),
+                    (two, "curated"): ("Held", "Held whole"), (three, "curated"): ("Said", "Said whole")}
+    name, node = fresh_node
+    assert _apply_seed(name, node, bundle, monkeypatch)["complete"]
+    with node.cursor() as cur:
+        cur.execute("SELECT album_id::text, source, summary, content FROM album_descriptions")
+        assert {(a, s): (x, y) for a, s, x, y in cur.fetchall()} == rows
+
+
+def test_a_node_of_an_earlier_seed_takes_the_new_picks_and_the_newer_records_and_loses_no_album(
+        conn, fresh_node, monkeypatch):
+    """Seed v4's node takes v5: a pick that is in v5 no more stays with its
+    tracks and its records; the pick in its place lands at a rank of its own;
+    the key and tempo of a pick in both become the newer method's. A new pick
+    at the old one's rank would leave the import incomplete at every start,
+    which is why a rank is given once."""
+    import seed_export
+    newest = rs.FEATURES_ANALYSIS_VERSION
+
+    def pick(cur, rank, title, version) -> dict:
+        track, album = _track(cur, title), str(uuid.uuid4())
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                   analysis_version=version)
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, title))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, length_ms)
+                       VALUES (%s, %s, 1, 95000)""", (album, track))
+        return {"album_id": album, "tier": 1, "rank": rank, "artist": "a", "title": title,
+                "owned_on_master": False, "track": track}
+
+    with conn.cursor() as cur:
+        stays, goes = pick(cur, 1, "Stays", newest - 1), pick(cur, 15, "Goes", newest - 1)
+    name, node = fresh_node
+    v4 = seed_export.build_bundle(conn, [stays, goes])
+    assert _apply_seed(name, node, {**v4, "version": 4}, monkeypatch)["complete"]
+    with conn.cursor() as cur:
+        for table in ("audio_features", "track_instruments", "embeddings", "track_mbids", "analysis_sources"):
+            cur.execute(f"DELETE FROM {table} WHERE track_id = %s", (stays["track"],))
+        seal_track(cur, AUTHOR, stays["track"], MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                   analysis_version=newest)
+        comes = pick(cur, 53, "Comes", newest)
+    out = _apply_seed(name, node, seed_export.build_bundle(conn, [stays, comes]), monkeypatch)
+    assert out["complete"], out
+    with node.cursor() as cur:
+        cur.execute("""SELECT al.title, sp.rank, af.analysis_version, af.signature IS NOT NULL
+                         FROM seed_picks sp JOIN albums al ON al.id = sp.album_id
+                         JOIN album_tracks at ON at.album_id = al.id
+                         JOIN audio_features af ON af.track_id = at.track_id ORDER BY 2""")
+        assert cur.fetchall() == [("Stays", 1, newest, True), ("Goes", 15, newest - 1, True),
+                                  ("Comes", 53, newest, True)]
+
+
+def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_nothing(conn):
     """A slot's title is its copy's file's: a store's suffix ships as it
     stands (B-300's to strip), said per pick with two examples — a
     spelling the fold reads as the print is no difference."""
@@ -863,7 +967,8 @@ def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_
         for title, rec in zip(("Harbour Song High Definition Audio", "Low Tide High Definition Audio",
                                "Fifty-Fifty Ferry"), recs):
             track = _track(cur, title)
-            seal_track(cur, AUTHOR, track, MODEL, recording=rec, instruments=SCORES)
+            seal_track(cur, AUTHOR, track, MODEL, recording=rec, instruments=SCORES,
+                       analysis_version=rs.FEATURES_ANALYSIS_VERSION)
             tracks.append((track, rec))
         cur.execute("""INSERT INTO albums (id, title, musicbrainz_id)
                        VALUES (%s, 'Lanterns', %s)""", (album, group))
@@ -872,7 +977,6 @@ def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_
         for n, (track, rec) in enumerate(tracks, 1):
             cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid, length_ms)
                            VALUES (%s, %s, %s, %s, 95000)""", (album, track, n, rec))
-    monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [{"rank": 1, "owned_on_master": False}]})
     fatal, warns, report = seed_export._coverage(conn, [
         {"rank": 1, "tier": 1, "artist": "Vesper Lane", "title": "Lanterns", "analysis_waiver": False,
          "album_id": album, "owned_on_master": False, "_found": True,
