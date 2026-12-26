@@ -644,7 +644,7 @@ def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
       out.over = !b();
       dumps = state({ running: false, progress: '' }, { stopped: true, kept_bytes: 26 }); await wake();
       const del = q('[data-action="mb-kept-delete"]'), row = q('[data-mb-block]').textContent.replace(/\s+/g, ' ');
-      out.stopped = [!b(), row.includes('26 is kept, and Update goes on from there.'), row.includes('Kept download26 · Delete')];
+      out.stopped = [!b(), row.includes('26 is kept: Update goes on from there, or starts again'), row.includes('Kept download26 · Delete')];
       sent.length = 0; answers = [200]; del.click(); await settle(); out.no = [[...sent], drawn];
       yes = true; answers = [409]; del.click(); out.busy = [await said(), drawn];
       sent.length = 0; answers = [200]; del.click(); out.gone = [await said(), [...sent], drawn];
