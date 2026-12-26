@@ -1832,7 +1832,7 @@ def test_a_slot_on_a_file_gone_alone_moves_to_another_copy_that_is_here(node):
     other = node["copy"](0, "NW/01.flac")
     _file_away(node, 0)
     mgr.rebind_files()
-    assert first.opener().get("media_file_id", first.media_file_id) == other
+    assert first.media_file_id == other and first.play is None
     assert second.media_file_id == node["files"][1] and second.play is None
 
 

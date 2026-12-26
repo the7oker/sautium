@@ -208,6 +208,17 @@ def _cancelled(m, main_module, library, album):
     return {}
 
 
+def _cancelled_as_the_walk_ended(m, main_module, library, album):
+    """Every file was met; the owner stopped what follows it."""
+    real = scanner.LibraryScanner.keep_left_out
+
+    def stopped(self, **kw):
+        main_module._scan_state.update(cancel_requested=True)
+        return real(self, **kw)
+    m.setattr(scanner.LibraryScanner, "keep_left_out", stopped)
+    return {}
+
+
 def _another_folder_alone(m, main_module, library, album):
     from config import settings
     return {"scopes": {f"{settings.music_host_path}/Ostrava Unit/Second": True}}
@@ -215,7 +226,7 @@ def _another_folder_alone(m, main_module, library, album):
 
 @pytest.mark.parametrize("prune", [False, True])
 @pytest.mark.parametrize("unseen", [_the_folder_is_refused, _the_share_goes_mid_scan, _the_share_does_not_answer,
-                                    _cancelled, _another_folder_alone])
+                                    _cancelled, _cancelled_as_the_walk_ended, _another_folder_alone])
 def test_a_walk_that_did_not_see_a_folder_marks_no_file_gone(
         cur, library, main_module, album, monkeypatch, unseen, prune):
     """The folder refused, the share away before the scan or gone under it, a
@@ -310,14 +321,19 @@ def test_a_copy_that_returns_without_a_file_leaves_that_file_away(
     assert _away(cur) == ["Pulse Archive"] and _gone(cur) == []
     assert _figures(main_module)[4] == {}       # a copy away whole is the Away row's
 
+    def away_alone():
+        cur.execute("SELECT file_path FROM media_files WHERE absent_since IS NOT NULL ORDER BY 1")
+        return [p.rsplit("/", 2)[-2:] for (p,) in cur.fetchall()]
+    cur.execute("SELECT file_path FROM media_files WHERE file_path LIKE '%/Pulse Archive/01.flac'")
+    assert scanner._mark_present({cur.fetchone()[0]}) == 1          # a walk cut at one file met it alone
+    assert _away(cur) == [] and away_alone() == [["Pulse Archive", f"0{n}.flac"] for n in (2, 3, 4, 5)]
+
     _move(tmp_path / "card" / "Pulse Archive", album)
     (album / "02.flac").unlink()
     (album / "03.flac").rename(album / "03 - Ballast.flac")
     _scan(main_module, monkeypatch, False)
 
-    assert _away(cur) == []
-    cur.execute("SELECT file_path FROM media_files WHERE absent_since IS NOT NULL")
-    assert [p.rsplit("/", 2)[-2:] for (p,) in cur.fetchall()] == [["Pulse Archive", "02.flac"]]
+    assert _away(cur) == [] and away_alone() == [["Pulse Archive", "02.flac"]]
     assert "Compilation" in _elected(cur, "Relay")
     assert _rows(cur)["03 - Ballast.flac"][0] == ids["Ballast"]
 
