@@ -1070,8 +1070,12 @@ comes after the control port answers again — so neither can end the wait.
     under way, HQPlayer between two entries, is no leaving yet). Stopped,
     HQPlayer takes the queue afresh as before — unless a start waits for
     its stream (the playlist is marked no mirror, and that start hands the
-    queue over as a play press) or is under way (the playlist follows once
-    it is over); on an HQPlayer another controller holds nothing is sent.
+    queue over as a play press) or is on its way, HQPlayer's own advance the
+    node has not read yet too (since 2026-12-26: a scan that ended between two
+    tracks stopped the music): the playlist follows once it is over
+    (`_converge_due`), what it holds of the node's own meanwhile no edit to
+    the canary, and a tap hands HQPlayer the queue from its track. On an
+    HQPlayer another controller holds nothing is sent.
     A start that waits goes at once where its slot opens a file again —
     the folder back, or found by the end of a scan
     (`PlaybackManager.rebind_files`, since 2026-12-25: it waited on for a

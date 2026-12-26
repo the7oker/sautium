@@ -2571,6 +2571,8 @@ def test_a_rebind_while_stopped_remirrors_and_resumes_at_the_slot(fake):
     mgr = _album(3)
     b = _mirrored(mgr)
     fake.track = 2                                  # stopped on slot 2
+    with _link().asking() as hqp:
+        b._before = hqp.get_status(), None          # and the poller has read that
     _move(mgr, 3, "E:/Music/B/03.flac", 30)
     b.queue_changed("rebind")
     assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac",
@@ -2633,6 +2635,105 @@ def test_a_rebind_of_the_slot_hqplayer_reads_leaves_its_entry_and_follows_behind
     with _link().asking() as hqp:
         status, playlist = hqp.get_status(), hqp.get_playlist()
     assert b._judge_mirror(playlist, status, expect=b._mirror_moves) and b._mirror == "tail"
+
+
+def _rebound(mgr, b, slot, path, mfid):
+    """Slot `slot` re-bound to another copy, as rebind_files does it."""
+    with mgr._mutate_lock, b.mutation():
+        _move(mgr, slot, path, mfid)
+        b.queue_changed("rebind")
+    b.queue_start()
+
+
+def _between_two_tracks(fake, b, *, read: bool, polls=6):
+    """HQPlayer stands stopped on no entry between the track it played and the
+    next, for `polls` reads more: `read`, the node has read that stop."""
+    fake.advance_polls = polls
+    fake.length = int(fake.position) + 3
+    assert _read_on(fake, lambda: b._before[0].length == fake.length, limit=5), b._before
+    if read:
+        assert _read_on(fake, lambda: b._before[0].state == PlaybackState.STOPPED, limit=8), b._before
+    else:
+        fake.end_now()
+        assert b._before[0].state == PlaybackState.PLAYING
+    assert (fake.state, fake.track) == (int(PlaybackState.STOPPED), 0)
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["the stop not read yet", "the stop read"])
+def test_a_rebind_between_two_tracks_never_stops_the_music(fake, output, monkeypatch, read):
+    """A scan ends, slot 3 re-bound to another copy, as HQPlayer stands stopped
+    between tracks 1 and 2 — whether the node has read that stop or not. No Stop
+    goes; the canary, which reads the playlist meanwhile, takes what the node
+    is still to hand over for no edit of the person's; and once track 2 sounds
+    the copy goes behind it."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _between_two_tracks(fake, b, read=read)
+    n = len(fake.commands)
+    _rebound(mgr, b, 3, "E:/Music/B/03.flac", 30)
+    want = [_A.format(1), _A.format(2), "file:///E:/Music/B/03.flac"]
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=40), (b._mirror, fake.playlist)
+    assert _edits_sent(fake, n) == ["PlaylistRemove", "PlaylistAdd"], _edits_sent(fake, n)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
+
+
+@pytest.mark.parametrize("tapped", [2, 3], ids=["the track being built", "another"])
+def test_a_tap_while_a_rebind_is_due_starts_the_track_tapped(fake, output, monkeypatch, tapped):
+    """Track 1's file left the library as HQPlayer builds track 2: a gap at
+    slot 1, which HQPlayer still holds. A tap of track 3 starts track 3, not
+    the entry at its place; one of track 2 is the start under way, and stops
+    nothing."""
+    from playback import substitute
+    mgr, b = output
+    _between_two_tracks(fake, b, read=True)
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        {"kind": "unplayable", "reason": "its file left the library"} if it.source["kind"] == "track" else None
+        for it in items])
+    n = len(fake.commands)
+    with mgr._mutate_lock, b.mutation():
+        mgr.queue.rebind(lambda items: [{"media_file_id": None, "source": {"kind": "track"}}, None, None],
+                         lambda items: substitute.native_plays(items, "hqplayer", 7))
+        b.queue_changed("rebind")
+    b.queue_start()
+    assert b._converge_due
+    assert b.select(tapped, f"track-{tapped}")
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and _named(mgr, f"track-{tapped}"), timeout=30), (
+        fake.state, fake.track, fake.playlist)
+    assert fake.playlist[fake.track - 1] == _A.format(tapped), (fake.track, fake.playlist)
+    assert ("Stop" in _edits_sent(fake, n)) == (tapped == 3), _edits_sent(fake, n)
+
+
+def test_an_entry_of_theirs_put_there_while_a_rebind_is_due_is_an_edit_of_theirs(fake, output, monkeypatch):
+    """The same second, and the person puts an entry of their own into
+    HQPlayer's playlist: that is an edit, the re-bind due or not, and the
+    playlist is left as it is."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _between_two_tracks(fake, b, read=True)
+    n = len(fake.commands)
+    _rebound(mgr, b, 3, "E:/Music/B/03.flac", 30)
+    with fake._lock:
+        fake.playlist.append(_THEIR_ENTRY)
+    left = list(fake.playlist)
+    assert _read_on(fake, lambda: b._mirror == "drift", limit=2), b._mirror
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING), limit=10)
+    _polls(fake, 3)
+    assert fake.playlist == left and _edits_sent(fake, n) == [], _edits_sent(fake, n)
+
+
+def test_a_restart_while_a_rebind_is_due_is_a_restart(fake, output, monkeypatch):
+    """HQPlayer is started again in the second a re-bind waits for: its queue
+    goes back to it, the new copy in it, and the spot is where the music was."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    mgr, b = output
+    fake.track_serial = 3
+    _between_two_tracks(fake, b, read=True, polls=20)
+    _rebound(mgr, b, 3, "E:/Music/B/03.flac", 30)
+    assert b._converge_due
+    fake.restart()
+    want = [_A.format(1), _A.format(2), "file:///E:/Music/B/03.flac"]
+    assert _wait(lambda: fake.playlist == want and b._mirror == "step", timeout=40), (b._mirror, fake.playlist)
+    assert b._spot_at() == (2, 0) and fake.state == int(PlaybackState.STOPPED), (b._spot_at(), fake.state)
 
 
 def test_a_rebind_leaves_a_drifted_playlist_to_the_canary(fake):
