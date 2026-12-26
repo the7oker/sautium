@@ -49,6 +49,9 @@ WINDOW_HOURS = "dumps.window_hours"
 WINDOW_ZONE = "dumps.window_zone"
 # Where the person never set the window and the node keeps no quiet hours
 WINDOW_DEFAULT_START = 3
+# The longest a window is (routers/settings.DumpWindow): what failed less than
+# this before one's end failed in it, or just before
+_ONE_NIGHT_S = 12 * 3600.0
 
 
 class DumpBusy(RuntimeError):
@@ -508,9 +511,11 @@ class DumpJob:
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False
-            if version == self._read(f"{self.prefix}.dump_refused"):
+            bad = self._read(f"{self.prefix}.dump_refused")
+            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] == version):
                 # Its archive was no good (dump_common.refusing): not 25 GB of
-                # it each night. A person's Update tries it again
+                # it each night, nor the one kept for a second try twice in a
+                # night. A person's Update tries it again
                 self._record_check("failed")
                 return False
             # Said before the job is queued: what becomes of it (a window

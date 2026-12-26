@@ -791,7 +791,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             if not subset:
                 continue
             path = download(version, archive, progress_cb, hold)
-            with refusing(REFUSED_KEY, version, path):
+            with refusing(REFUSED_KEY, version, path, checked=True):
                 stream_load(archive, version, progress_cb, tables=subset, hold=hold)
             try:
                 os.remove(path)
@@ -914,7 +914,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     record_load(LOADING_KEY, version, sums, held["begun_bytes"], paths)
     for archive, path in zip(_archives(), paths):
         # The record stays, for the tables may hold two versions by now
-        with refusing(REFUSED_KEY, version, path):
+        with refusing(REFUSED_KEY, version, path, checked=True):
             stream_load(archive, version, progress_cb, locked=True, hold=hold,
                         anew=again and not held["loaded"])
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild

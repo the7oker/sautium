@@ -480,21 +480,30 @@ class BadArchive(RuntimeError):
 
 
 @contextmanager
-def refusing(refused_key: str, version: str, path: str, *gone: str):
+def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False):
     """A bad archive of `version` is removed, for the next load to take the
     mirror's newest: kept, it would fail each load to come, and nothing but
-    Delete would end that. `refused_key` keeps which version it was, so that a
-    night's check does not fetch it anew each night (DumpJob.nightly_check);
-    the settings `gone` go with it."""
+    Delete would end that. `checked`: its bytes were the mirror's a moment
+    ago, and what broke may be this machine — memory it had none of and a
+    disk it could not read are said by the libraries as a broken archive — so
+    the version's first failure keeps it, for a later try with nothing to
+    fetch. `refused_key` keeps which version failed, when, and whether its
+    archive is `kept`, for the night's check (DumpJob.nightly_check); the
+    settings `gone` go with the archive."""
     from db_pool import transaction
     try:
         yield
     except BadArchive:
-        Path(path).unlink(missing_ok=True)
         with transaction() as cur:
+            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s", (refused_key, version))
+            kept = checked and cur.fetchone() is None
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (refused_key, json.dumps(version)))
-            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept})))
+            if not kept:
+                cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+        if not kept:
+            Path(path).unlink(missing_ok=True)
         raise
 
 

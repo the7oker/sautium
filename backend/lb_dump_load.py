@@ -522,7 +522,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
             # The tables in use were never touched: a load of a bad archive is
             # over, not one to finish
-            with refusing(REFUSED_KEY, version, path, LOADING_KEY):
+            with refusing(REFUSED_KEY, version, path, LOADING_KEY, checked=True):
                 kept = stream_load(version, progress_cb, hold, locked=True)
             _mark_loaded(version, progress_cb)
     # Reclaim the archive — the data now lives in the DB, and a future update

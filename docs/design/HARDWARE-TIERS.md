@@ -1200,14 +1200,22 @@ taken, and what it gives back, its archive, as free
 installed, and a refusal says whose the taken room is. A database that gives no
 connection is an error, not a disk that does not say.
 
-**An archive that cannot be loaded is removed** (since 2026-12-25, DUMP-ROOM-2;
-`dump_common.refusing`), as one that fails its checksum is: it lacks a table, is
-no archive, breaks off, or holds rows the database refuses. Kept, it was tried
-by each later load before a newer one was asked for, and nothing but Delete
-ended that. MusicBrainz's record stays, for its tables may hold two versions;
-ListenBrainz's goes, its tables in use were never touched. The version is kept
-(`<family>.refused`) until a load ends well or Delete, and the night's check
-does not fetch it again; a person's Update does. A full disk, the database's
+**An archive that cannot be loaded is removed the second time** (since
+2026-12-25, DUMP-ROOM-2; the second time since 2026-12-26, DUMP-ROOM-3;
+`dump_common.refusing`): it lacks a table, is no archive, breaks off, or holds
+rows the database refuses. Kept for good, it was tried by each later load before
+a newer one was asked for, and nothing but Delete ended that. Removed at once,
+25 GB went for a machine short of memory, which the libraries that unpack it
+call a broken archive: its bytes had matched the mirror's checksum a moment
+before. So the first failure keeps it, and the next start, Update or night
+tries it once more with nothing to fetch, the night's check not twice in a
+night. One that fails its checksum is removed at once. After the second
+MusicBrainz's record stays, for its tables may hold two versions; ListenBrainz's
+goes, its tables in use were never touched. The version, when it failed and
+whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
+is the ListenBrainz account's) until a load ends well, Delete or a restore, and
+the night's check does not fetch a removed one again; a person's Update does. A
+full disk, the database's
 too, a database that went away, or an unpacker the system ended is no fault of
 the archive, and it stays. A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the

@@ -187,8 +187,21 @@ def _mirror(monkeypatch, version, sums):
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
 
 
+def _failed(node, kept):
+    return node.one("SELECT max(value ->> 'version') FROM user_settings WHERE key LIKE '%%.dump_refused' "
+                    "AND (value ->> 'kept')::boolean = %s", kept)
+
+
 def _refused(node):
-    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.dump_refused'")
+    return _failed(node, kept=False)
+
+
+def _night(node, job, prefix, after=0):
+    """The night's check over the loader's own record, its window's end `after` hours from now."""
+    value = node.one("SELECT max(value::text) FROM user_settings WHERE key = %s", f"{prefix}.dump_refused")
+    job._write(f"{prefix}.dump_refused", json.loads(value))
+    queued = job.nightly_check(time.time() + after * 3600)
+    return queued or job._read(f"{prefix}.last_check")["outcome"]
 
 
 def _frozen(node) -> bool:
@@ -333,15 +346,18 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
             tar.addfile(info, io.BytesIO(b"1\trock\n"))
     sums["mbdump-derived"] = hashlib.sha256(path.read_bytes()).hexdigest()
     _mirror(monkeypatch, NEW, sums)
-    job.start()
-    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
-    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
-
     fetched = []
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
-    job._write("musicbrainz.dump_refused", _refused(node))
-    assert not job.nightly_check(time.time() + 60)                  # nor is it fetched anew each night
-    assert job._read("musicbrainz.last_check")["outcome"] == "failed" and not fetched
+    job.start()
+    # Its bytes are the mirror's: it is given a second try, not this night's again
+    assert _ended(job) and job.state["error"] and path.exists() and _failed(node, kept=True) == NEW
+    assert len(fetched) == 2 and _refused(node) is None and job.section()["cut"]
+    assert _night(node, job, "musicbrainz", after=4) == "failed" and not job.state["running"]
+    assert _night(node, job, "musicbrainz", after=24) is True
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
+    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
+    assert _night(node, job, "musicbrainz", after=48) == "failed"   # nor is it fetched anew each night
+    assert len(fetched) == 2 and not job.state["running"]
 
     _mirror(monkeypatch, NEWER, node.publish(NEWER))
     job.start()
@@ -363,8 +379,7 @@ def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monk
         job.start()
         assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
         assert _refused(node) == refused
-    job._write("musicbrainz.dump_refused", _refused(node))
-    assert not job.nightly_check(time.time() + 60) and len(fetched) == 2 and mb.loaded_version() == OLD
+    assert _night(node, job, "musicbrainz", after=24) == "failed" and len(fetched) == 2 and mb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("fault", ["the disk is full", "the unpacker is stopped", "a statement of our own"])
