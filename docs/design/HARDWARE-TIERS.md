@@ -1165,9 +1165,10 @@ table nothing. An update asks the disk for the room its largest table takes twic
 DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
 left, its archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
-once, so the older statistics stand whole, are served to peers all the while,
-and the row says a cut load only where there are none: of a cut update whose
-archive is gone nothing is said, and Update or the night's check finishes it. A
+once, so the older statistics stand whole and are served to peers all the while.
+Of a cut update whose archive is gone the row said nothing until 2026-12-26; it
+says that the older ones are still in use, and Update or the night's check
+finishes it. A
 download of either
 database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete

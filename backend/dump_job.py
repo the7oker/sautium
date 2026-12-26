@@ -74,21 +74,21 @@ def network_answers() -> None:
     _word.set()
 
 
-# Where the archive and the database lie on two disks (dump_common.disk_budget)
-_ON_ITS_DISK = {"archive": " where it is downloaded", "database": " where the database is kept"}
+# Which disk is short: the archive and the database may lie on two (dump_common.disk_budget)
+_ON_ITS_DISK = {"archive": "where it is downloaded", "database": "where the database is kept"}
 
 
 # Whose the room is that a load is not given (dump_common.disk_budget)
-_KEPT_FOR = {"models": "the AI models being installed", "musicbrainz": "the music catalogue being loaded",
-             "listenbrainz": "the listening statistics being loaded"}
+_KEPT_FOR = {"models": "the AI models", "musicbrainz": "the music catalogue",
+             "listenbrainz": "the listening statistics"}
 
 
 def _short_of_disk(budget: Dict[str, Any]) -> str:
     whose = budget.get("kept_for")
-    return (f"insufficient disk: needs ~{budget['required_gb']} GB{_ON_ITS_DISK.get(budget.get('where'), '')}, "
-            f"{budget['free_gb']} GB free"
-            + (f" beside the {budget['kept_gb']} GB {' and '.join(_KEPT_FOR[w] for w in whose)} still "
-               f"take{'s' if whose == ['musicbrainz'] else ''}" if whose else ""))
+    return (f"Not enough room {_ON_ITS_DISK.get(budget.get('where'), 'on the disk')}: this needs about "
+            f"{budget['required_gb']} GB, and {budget['free_gb']} GB are free"
+            + (f" once {' and '.join(_KEPT_FOR[w] for w in whose)} "
+               f"{'has its' if whose == ['musicbrainz'] else 'have their'} room" if whose else "") + ".")
 
 
 # The jobs queued and the one that runs, in the order they do
@@ -143,7 +143,7 @@ class Music(dump_common.Hold):
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
     ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget(*ahead)``,
-    ``to_write()``, ``cut_short()``, ``cut_on_disk()``, ``to_mend()``, ``mend(progress_cb)``,
+    ``to_write()``, ``cut_bytes(stats)``, ``cut_short()``, ``cut_on_disk()``, ``to_mend()``, ``mend(progress_cb)``,
     ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
     loaders implement."""
 
@@ -527,6 +527,8 @@ class DumpJob:
             st = {"loaded": False, "version": None, "total_records": 0, "size_bytes": 0}
         with self.lock:
             update = dict(self.state)
+        # The last load was cut before its end and nothing finishes it now
+        cut = bool(st.get("cut")) and not update["running"]
         return {
             "loaded":          bool(st.get("loaded")),
             # What it takes of the disk, for the words beside its button
@@ -535,8 +537,9 @@ class DumpJob:
             # Reference tables added since this dump landed — Update fetches
             # just those (mb_dump_load.download_and_load). Empty for LB.
             "missing_tables":  st.get("missing_tables") or [],
-            # The last load was cut before its end and nothing finishes it now
-            "cut":             bool(st.get("cut")) and not update["running"],
+            "cut":             cut,
+            # What a cut first load has on the disk; an update's row says what is in use
+            "cut_bytes":       self.loader.cut_bytes(st) if cut and not st.get("loaded") else None,
             "needs_newer":     self._needs_newer(),
             "version":         st.get("version"),
             "total_records":   st.get("total_records", 0),
@@ -572,8 +575,9 @@ class DumpJob:
             if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] == version):
                 # Its archive was no good (dump_common.refusing): not 25 GB of
                 # it each night, nor the one kept for a second try twice in a
-                # night. A person's Update tries it again
-                self._record_check("failed")
+                # night. A person's Update tries it again. One kept of an
+                # older version stops the night too, and the newest was not tried
+                self._record_check("refused" if bad["version"] == version else "failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after

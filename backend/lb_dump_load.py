@@ -558,10 +558,9 @@ def stats() -> Dict:
         "version": version,
         "total_records": sum(v["est_rows"] for v in by.values()),
         "size_bytes": size,
-        # A load begun and not ended, or what one left on the disk: where none
-        # runs now it was cut. Not of an update, whose old tables stand whole:
-        # the page's words for that one are of a catalogue of two versions
-        "cut": not loaded and bool(cut or to_mend() or dump_common.bytes_of(_DATA, _ARCHIVES)),
+        # A load begun and not ended: where none runs now it was cut. A first
+        # one that never came to a table left no record: its archive tells of it
+        "cut": bool(cut or to_mend() or not loaded and dump_common.bytes_of(_DATA, _ARCHIVES)),
         # What size_bytes was as the last load that has not ended began (disk_budget)
         "begun_bytes": dump_common.begun_with(size, loaded, cut),
         "tables": len(by),
@@ -582,12 +581,20 @@ def to_write() -> Tuple[int, int]:
     return dump_common.to_write(SIZES, _DATA, (_ARCHIVES,), stats()["size_bytes"] + working_bytes())
 
 
+def _brought(held: Dict) -> int:
+    """What a load that has not ended put into the database so far, of `held` (stats)."""
+    return max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes()
+
+
+def cut_bytes(held: Dict) -> int:
+    """What a load that was cut has on the disk: its archive and what it brought."""
+    return dump_common.bytes_of(_DATA, _ARCHIVES) + _brought(held)
+
+
 def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? Peak = archive +
     staging + the new tables, built beside the old ones until the swap."""
-    held = stats()
-    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables,
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
+    return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES,), SIZES.tables, _brought(stats()), ahead)
 
 
 def delete_dump() -> Dict:

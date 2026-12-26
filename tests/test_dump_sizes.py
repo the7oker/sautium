@@ -40,7 +40,7 @@ def test_a_load_asks_for_the_room_its_row_named(monkeypatch, tmp_path, family, l
                         ({"loaded": True, "size_bytes": int(sizes.tables * 1e9)}, said["update_gb"])):
         free[0] = needs * 10 ** 9 - 10 ** 8
         assert not mod.disk_budget()["can_fit"]
-        with pytest.raises(dump_job.InsufficientDisk, match=rf"needs ~{needs} GB, "):
+        with pytest.raises(dump_job.InsufficientDisk, match=f"this needs about {needs} GB, "):
             job.start()
         free[0] = needs * 10 ** 9
         assert mod.disk_budget()["can_fit"]

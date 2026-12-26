@@ -103,7 +103,8 @@ def free_in_database() -> Optional[int]:
     try:
         conn = target.connect(target.maintenance_db, admin=True)
     except psycopg2.Error as e:
-        raise NoDatabase(f"the database gives no connection: {str(e).strip().splitlines()[0]}") from e
+        logger.warning("the database gives no connection to ask its disk by: %s", str(e).strip().splitlines()[0])
+        raise NoDatabase("Sautium could not reach its own database. Try again in a minute.") from e
     try:
         return node_backup.free_where_kept(conn)
     finally:

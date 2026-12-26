@@ -209,7 +209,7 @@ def test_a_load_that_failed_leaves_nothing_to_refuse_the_next_for(node, monkeypa
     job = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=lambda k: None,
                            write=lambda k, v: None, notify=lambda: None)
     job.start()
-    assert _ended(job) and "insufficient disk" in job.state["error"]
+    assert _ended(job) and "Not enough room" in job.state["error"]
     assert node.one("SELECT to_regclass('mb_artist_loading')") is None
     with pytest.raises(dump_job.InsufficientDisk):
         job.start()

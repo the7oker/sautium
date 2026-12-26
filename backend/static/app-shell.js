@@ -23094,6 +23094,7 @@
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
                    + 'Popular tracks and the Popularity sort keep only what the '
+      cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
                    + 'network sends for your artists — nothing in your own library is touched.',
     },
   };
@@ -23110,6 +23111,8 @@
   const DUMP_CHECK_OUTCOMES = {
     current: 'up to date',
     newer: 'a newer version found',
+      // Its tables change place both at once: the older ones stand whole
+      cutUpdate: 'The last update was cut short. The older statistics are still in use. Update finishes it.',
     unreachable: 'the server did not answer',
     failed: 'the check failed',
     needs_newer: 'the newest one needs a newer Sautium',
@@ -23132,6 +23135,7 @@
     const opens = Date.parse(w.opens_at);
     if (offset === -new Date(opens).getTimezoneOffset()) return _hh(w.start);
     const m = Math.abs(offset);
+    refused: 'the newest one could not be loaded; Update tries it again',
     const hhmm = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     return `${_hh(new Date(opens + offset * 60000).getUTCHours())} · UTC${offset < 0 ? '-' : '+'}${hhmm}`;
   }
@@ -23167,7 +23171,7 @@
     const last = d.last_check && d.last_check.at
       ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(DUMP_CHECK_OUTCOMES[d.last_check.outcome] || d.last_check.outcome)}`
       : 'not checked yet';
-    return `<div class="form-row"><span class="form-label">Nightly check</span><span class="form-value">${[next, last].filter(Boolean).join(' · ')}</span></div>`;
+    return `<div class="form-row stacked"><span class="form-label">Nightly check</span><div class="row-stack-value">${[next, last].filter(Boolean).join(' · ')}</div></div>`;
   }
 
   // Why the last download of a family failed, while none runs
@@ -23186,7 +23190,7 @@
     // fetches just those, and the button asks for it like a first download.
     const incomplete = d.loaded && (d.missing_tables || []).length > 0;
     // A load the machine's end cut: the node finishes it at its start; one it
-    // could not finish keeps its rows, part of two versions, until it is
+    // could not finish is said until it is
     const cut = !!d.cut;
     const actions = running ? `
       ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
@@ -23195,8 +23199,7 @@
     ` : `
       ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
       ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>' : cut ? `<div class="action-progress">${d.loaded
-        ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
-        : 'The last load was cut short. Download finishes it.'}</div>` : ''}
+        ? copy.cutUpdate : 'The last load was cut short. Download finishes it.'}</div>` : ''}
       ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
       <div class="btn-row${d.loaded || cut ? '' : ' single'}">
         <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
@@ -23207,7 +23210,8 @@
       <div class="form-group">
         <div class="mb-pitch">${copy.pitch(d)}</div>
         <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
-        <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}` : 'Not downloaded'}</span></div>
+        <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}`
+          : cut ? `Cut short · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
