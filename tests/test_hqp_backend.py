@@ -2703,6 +2703,38 @@ def test_a_tap_while_a_rebind_is_due_starts_the_track_tapped(fake, output, monke
     assert ("Stop" in _edits_sent(fake, n)) == (tapped == 3), _edits_sent(fake, n)
 
 
+@pytest.mark.parametrize("read", ["the stop not read yet", "between two tracks"])
+def test_a_play_just_after_a_scan_starts_a_track_of_the_queue(fake, output, monkeypatch, read):
+    """HQPlayer has stopped, the node has not read that, and a scan that ends
+    finds track 1's file gone: HQPlayer still holds it as its first entry. A
+    Play within that second asks HQPlayer once, finds it stopped and starts
+    the queue's track; till 2026-12-26 its own Play went, and HQPlayer began
+    its list from the entry whose file is gone (B-664)."""
+    from playback import substitute
+    mgr, b = output
+    if read == "between two tracks":
+        _between_two_tracks(fake, b, read=False)
+    else:
+        assert _read_on(fake, lambda: b._before is not None and b._before[0].state == PlaybackState.PLAYING)
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        {"kind": "unplayable", "reason": "its file left the library"} if it.source["kind"] == "track" else None
+        for it in items])
+    with fake.world.stepping():
+        if read != "between two tracks":
+            fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+        with mgr._mutate_lock, b.mutation():
+            mgr.queue.rebind(lambda items: [{"media_file_id": None, "source": {"kind": "track"}}, None, None],
+                             lambda items: substitute.native_plays(items, "hqplayer", 7))
+            b.queue_changed("rebind")
+        b.queue_start()
+        assert b._mirror == "lost" and b._last_tick.state == "playing"
+        assert b.play()
+    _settled(fake, timeout=30)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING) and b._mirror == "step", limit=12), (
+        fake.state, b._mirror)
+    assert fake.playlist == [_A.format(2), _A.format(3)] and fake.track == 1, (fake.track, fake.playlist)
+
+
 def test_an_entry_of_theirs_put_there_while_a_rebind_is_due_is_an_edit_of_theirs(fake, output, monkeypatch):
     """The same second, and the person puts an entry of their own into
     HQPlayer's playlist: that is an edit, the re-bind due or not, and the
@@ -15287,9 +15319,10 @@ def test_a_play_that_ends_a_pause_leaves_no_spot_under_what_plays(fake, output, 
     """HQPlayer rests paused on track 2, an entry of the person's own behind
     it, and is started again with the playlist it had: the spot stays at the
     pause's second. Play is pressed as the node has only just read that, its
-    status saying paused still, and HQPlayer takes it from its first entry.
-    What plays is that one: a Pause then a Play go on with it, never at the
-    spot."""
+    status saying paused still: HQPlayer, asked, is stopped, and gets the
+    queue at that spot (till 2026-12-26 its own Play went and it began its
+    list from the top). The spot is spent: a Pause then a Play go on with
+    what plays, never at the spot again."""
     mgr, b = output
     monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
     _paused_on_theirs(fake, mgr, b, [_A.format(1), _A.format(2), _THEIR_ENTRY, _A.format(3)], track=2)
@@ -15302,13 +15335,14 @@ def test_a_play_that_ends_a_pause_leaves_no_spot_under_what_plays(fake, output, 
         go.set()
     assert _read_on(fake, lambda: b._mirror == "step" and mgr._latest_status.get("state") == "playing",
                     limit=20), (b._mirror, fake.state)
-    assert fake.track == 1 and b._spot_at() is None, (fake.track, b._spot_at())
+    assert fake.track == 2 and b._spot_at() is None, (fake.track, b._spot_at())
+    assert [a["position"] for c, a in fake.commands if c == "Seek"] == ["10"], fake.commands
     assert b.pause()
     _polls(fake, 2)
     n = len(fake.commands)
     assert b.play()
     _polls(fake, 2)
-    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 1)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
     assert "SelectTrack" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
 
 

@@ -1184,7 +1184,11 @@ comes after the control port answers again — so neither can end the wait.
     onto may be one another controller put behind ours (a Roon that keeps its link, above).
   - **The play press** on a playlist that is no mirror: Play on a pause of
     an entry of ours only resumes (the tail behind the entry read is
-    repaired as above, what another put there taken out: a person's Play);
+    repaired as above, what another put there taken out: a person's Play) —
+    HQPlayer asked first, once, in the Play's own sequence, whether it still
+    plays or pauses: one that has stopped since the last tick takes the queue
+    as from any stop (since 2026-12-26, B-664: its own Play went, and it began
+    its list from the top, at a track whose file a scan had just found gone);
     Play from a stop, a tap, Next or Previous while it
     plays — and a Play or a tap while another controller holds HQPlayer,
     its entry playing or paused at the last tick, whatever the canary last

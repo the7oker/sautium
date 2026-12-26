@@ -7241,7 +7241,9 @@ class HqpBackend(PlayerBackend):
         on a playlist that is no mirror (lost, drifted, a tail) of an entry
         of ours: on a pause it only resumes — the sound never stops for a
         rebuild — and what lies behind the entry HQPlayer reads is repaired
-        as the reconverge does. From a stop, and while another controller
+        as the reconverge does. From a stop — one the poller has not read yet
+        too: HQPlayer is asked in the Play's own sequence, for its own Play
+        would start its list from the top — and while another controller
         holds HQPlayer (_taken: never its Play, nor a resume of that
         controller's entry), HQPlayer takes the queue afresh and starts at
         the spot — where another controller cut the node's own listen among
@@ -7258,15 +7260,20 @@ class HqpBackend(PlayerBackend):
             if moved is not None and target is newest.target:
                 position = moved                # the spot a Seek after the halt gave
             return self._press(target, position, item=word)
-        last = self._last_tick
+        last, stopped = self._last_tick, False
         if last is not None and last.state in ("paused", "playing") and not self._taken():
             n = self._link.reserve() if word is None else None
 
             def play(h: HQPlayerClient) -> Optional[str]:
+                nonlocal stopped
                 if self._start_is_this_play(n):
                     return None                 # the start under way, as its turn came: this Play
+                now = h.get_status()
+                if now is not None and now.state == PlaybackState.STOPPED:
+                    stopped = True
+                    return None
                 self._goes(n)
-                owed = self._owed_on(h)
+                owed = self._owed_on(h, now)
                 if owed is not None:
                     # A start, watched as one (the slot loads inside it:
                     # _status_of reads it so while it is under way)
@@ -7282,12 +7289,13 @@ class HqpBackend(PlayerBackend):
             if refusal is not None:
                 logger.warning("HQPlayer did not take Play: %s", diag.redact_text(refusal))
             ok = refusal is None
-            if ok and last.state == "paused" and self._mirror in ("lost", "drift"):
-                self._start_reconverge(press=True)
-            self.poke()
-            return ok
+            if not stopped:
+                if ok and last.state == "paused" and self._mirror in ("lost", "drift"):
+                    self._start_reconverge(press=True)
+                self.poke()
+                return ok
         spot = self._spot_at()
-        stood = last.item if last is not None and last.state == "stopped" else None
+        stood = last.item if last is not None and (stopped or last.state == "stopped") else None
         target = (self._queue.item_at(spot[0]) if spot is not None
                   else stood if stood is not None and self._queue.index_of(stood) is not None
                   else self._queue.item_at(1))
@@ -7956,15 +7964,16 @@ class HqpBackend(PlayerBackend):
         self._local.unsought = "this stream cannot be played from a second"
         return True
 
-    def _owed_on(self, h: HQPlayerClient) -> Optional[tuple]:
+    def _owed_on(self, h: HQPlayerClient, now: Optional[TrackStatus] = None) -> Optional[tuple]:
         """The seek a paused stream owes, in the command sequence of the Play
-        that resumes it: the start it is — (the entry, the second, the
+        that resumes it — by `now`, the Status that sequence read, else one
+        asked here: the start it is — (the entry, the second, the
         queue's item) — while HQPlayer still rests paused on that take
         (read() drops one whose take it left) and names a slot of the queue
         that is that stream; else None, and the Play is a plain one."""
         if self._owed is None:
             return None
-        now = h.get_status()
+        now = now or h.get_status()
         owed, entry = self._owed, Entry.read(now) if now is not None else None
         playing = self._playing(now) if entry is not None else None
         if (owed is None or playing is None or playing[1] is None or playing[2]
