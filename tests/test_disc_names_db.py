@@ -517,6 +517,97 @@ def test_albums_whose_marks_change_in_one_walk_keep_each_its_own(cur, shelf, lib
         assert scanner.name_by_discs(db, [a for a, _d in _cards(cur).values()]) == 0
 
 
+LAYOUTS = {"a folder each": "{rip}/{i:02d}.flac", "one folder": "{rip} {i:02d}.flac",
+           "a disc's folder each": "CD{n}/{i:02d}.flac", "two discs each": "{rip}/CD{i}/01.flac"}
+
+
+def _rips(template, library, layout, titles):
+    """A rip of two songs per title, one after another as the walk lists them."""
+    return [[_flac(template, library / BAND / "Shelf" / LAYOUTS[layout].format(rip=rip, n=n, i=i), f"{rip} {i}", BAND, title,
+                   track=1 if layout == "two discs each" else i, disc=i if layout == "two discs each" else None)
+             for i in (1, 2)] for n, (rip, title) in enumerate(zip(("one", "two", "three"), titles), 1)]
+
+
+def _retitle(rips, titles):
+    for files, title in zip(rips, titles):
+        for f in files:
+            _tag(f, album=title)
+    _walk()
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("was,to", [
+    (("Night Bus", "Day Train"), ("Day Train", "Night Bus")), (("Day Train", "Night Bus"), ("Night Bus", "Day Train")),
+    (("Night Bus", "Day Train"), ("Day Train", "Harbour")), (("Day Train", "Night Bus"), ("Night Bus", "Harbour")),
+    (("Night Bus", "Day Train"), ("Harbour", "Night Bus")), (("Day Train", "Night Bus"), ("Harbour", "Day Train")),
+    (("Night Bus", "Day Train", "Harbour"), ("Day Train", "Harbour", "Night Bus")),
+    (("Night Bus", "Day Train", "Harbour"), ("Harbour", "Night Bus", "Day Train"))],
+    ids=["swap", "swap-2", "chain", "chain-2", "chain-back", "chain-back-2", "ring", "ring-back"])
+def test_albums_that_trade_titles_in_one_walk_keep_each_its_own(cur, shelf, library, template, was, to, layout):
+    """Swapped tags put right, or a row of them that moves on by one: the first
+    copy moved was met by the album still under its new name, and the two were
+    one card with one rating and all the evenings (B-662)."""
+    rips = _rips(template, library, layout, was)
+    _walk()
+    names = ("one", "two", "three")[:len(was)]
+    said = _live(cur, names)
+    assert _lives(cur) == said(*was)
+    queued = {rip: _slot(cur, title) for rip, title in zip(names, was)}
+    _retitle(rips, to)
+    assert _lives(cur) == said(*to)
+    # a song queued before the trade is archived with the album its file is of
+    assert {rip: _snapshot(cur, item)[0] for rip, item in queued.items()} == dict(zip(names, to))
+    _retitle(rips, to)
+    assert _lives(cur) == {rip: (*life[:-1], 3) for rip, life in said(*to).items()}      # that evening's slot too
+
+
+def test_titles_dealt_anew_at_random(cur, shelf, library, template):
+    """Twelve albums' titles dealt anew in one walk, some alike, some new: a
+    rip alone under its new title has the life its album had, those of one
+    title are one card with all their evenings."""
+    rnd = random.Random(662)
+    pool = ["Night Bus", "Day Train", "Harbour", "Haven", "Tidewater", "Quay", "Heron", "Ferry", "Marsh", "Low Ebb",
+            "Alder", "Birch", "Cedar", "Ember", "Fjord", "Glass"]
+    for _round in range(4):
+        _clean(cur)
+        names = [f"r{n:02d}" for n in range(12)]
+        was, to = dict(zip(names, rnd.sample(pool, 12))), {r: rnd.choice(pool) for r in names}
+        files = {r: _flac(template, library / BAND / "Shelf" / f"{r}" / "01.flac", r, BAND, was[r], track=1) for r in names}
+        _walk()
+        for n, (r, title) in enumerate(was.items()):
+            album = str(album_uuid(title, BAND))
+            cur.execute("UPDATE albums SET user_rating = %s WHERE id = %s", (n % 10 / 2 + .5, album))
+            cur.execute("INSERT INTO listening_sessions (origin, title, origin_album_id, ended_at) VALUES ('album', %s, %s, now())", (r, album))
+        for r, title in to.items():
+            _tag(files[r], album=title)
+        _walk()
+        cur.execute("""SELECT al.title, al.id::text, al.user_rating::float,
+                              (SELECT array_agg(DISTINCT t.title ORDER BY t.title) FROM album_variants av JOIN media_files f
+                                   ON f.album_variant_id = av.id JOIN tracks t ON t.id = f.track_id WHERE av.album_id = al.id),
+                              (SELECT array_agg(s.title ORDER BY s.title) FROM listening_sessions s WHERE s.origin_album_id = al.id)
+                         FROM albums al""")
+        cards = {title: rest for title, *rest in cur.fetchall()}
+        assert cards.keys() == set(to.values())
+        for title, (album, rated, rips, evenings) in cards.items():
+            assert album == str(album_uuid(title, BAND)) and rips == evenings == sorted(r for r in names if to[r] == title), title
+            assert rated in {names.index(r) % 10 / 2 + .5 for r in rips}, title
+
+
+def test_a_picked_album_that_comes_apart_keeps_its_row_from_the_one_that_takes_its_title(cur, shelf, library, template):
+    """An album the seed picked stays where its files leave for several; the
+    copy that takes its title in the same walk is one with it, as any other."""
+    one, two = _rips(template, library, "a folder each", ("Night Bus", "Day Train"))
+    one += [_flac(template, one[0].parent / f"{i:02d}.flac", f"one {i}", BAND, "Night Bus", track=i) for i in (3, 4)]
+    _walk()
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 7)", (str(album_uuid("Night Bus", BAND)),))
+    for i, f in enumerate(one):
+        _tag(f, album="Harbour" if i < 2 else "Haven", tracknumber=i % 2 + 1)
+    _retitle([two], ["Night Bus"])
+    assert {t: a for t, (a, _d) in _cards(cur).items()} == {t: str(album_uuid(t, BAND)) for t in ("Harbour", "Haven", "Night Bus")}
+    cur.execute("SELECT album_id::text, rank FROM seed_picks")
+    assert cur.fetchall() == [(str(album_uuid("Night Bus", BAND)), 7)]
+
+
 def test_marks_dealt_anew_at_random(cur, shelf):
     """Of each name two to six rips that are no set of one another, their marks
     dealt anew in one round, some alike: a rip alone under its new name has the
