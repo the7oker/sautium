@@ -1787,7 +1787,10 @@ The short version of the hard-learned lessons:
   window says so with Try Again. The files are on the disk before the record
   is struck off, and an index the power damaged is made again from HEAD: git
   sees to neither. The update button over such a tree finishes the cut move
-  and comes back as a new process, as a start does. The host agent's update
+  and comes back as a new process, as a start does. Where the installed
+  bootstrap is older than all this, `desktop/__main__.py` puts the files back
+  at HEAD's version before it imports the launcher, with git alone (since
+  2026-12-26): each start ended in "cannot import name 'proxies'" until then. The host agent's update
   does the same with its own record (NODE-RUNTIME § the host agent), and puts
   nothing back where the files never moved.
 - **What is laid by copying is whole or not there.** The macOS runtime and
@@ -1894,16 +1897,39 @@ proxy, a long path, a first start with no network.
   before it knew whether a release could be had. What the copy has under those
   three folders and the release has not is removed, its list in the
   bootstrap's log (`updater._clear_the_copy`), nothing git ignores among it: a
-  migration taken back would have been run.
+  migration taken back would have been run. Nor does a copy laid over another
+  take that (`NODES_OWN` of each bootstrap, held to `.gitignore` by a test): a
+  provider plugin its owner had put there went with the folder. And a copy
+  whose checkout was cut is a copy still: the launcher starts on it, where a
+  bootstrap took git's lock for a cut update and, with no network, laid the
+  installer's files again.
+- **git on Windows goes through a junction as through a folder**: it lists what
+  one leads to as the tree's, and lays its own files there. So a listed name is
+  deleted only where its folder resolves inside the tree
+  (`updater._in_tree`), and a junction where the release has a folder is
+  removed before git lays anything, what it leads to left as it is
+  (`_part_junctions`, since 2026-12-26).
 - **The looks for updates and the update take the tree in turn**
   (`updater._in_turn`). The look at the start does not take the button; one
   that lagged went on after the update the person had made meanwhile and put
   the old release back.
+- **What a power cut leaves of `.git` is made again**
+  (`updater._mend_repository`). git flushes little of what it writes there,
+  and one file left empty or full of zeroes (the index, `HEAD`, the config,
+  the branch) ended the updates for good, with words about the internet
+  connection. The check makes each again: they say what every installed tree's
+  do, and a lost branch is at the release the files state, by origin's signed
+  tag of it. Where that is gone too the window says the record is damaged and
+  sends to support: the release is never guessed, nor taken from files a cut
+  move left of two versions. A probe that takes no fetch is made anew once.
 - **git goes by the system's proxy** (`proxies.for_child`), which it reads from
   the environment alone, and where that fails once more without it
   (`updater._ask_origin`), as every launcher before asked: a proxy that takes
   no git must not end the updates that arrive past it. Both within one wait,
-  and the road that answered goes first at the check's next question. On
+  and the road that answered goes first at the check's next question; one that
+  sends nothing for five minutes is given up (`http.lowSpeedTime`), where a
+  stalled fetch held the tree for its half hour and the other road was never
+  tried. On
   Windows git takes a certificate whose revocation nobody answers for
   (`http.schannelCheckRevoke=best-effort`), as every other client of the node
   does: an antivirus or an office that reads TLS signs such ones.

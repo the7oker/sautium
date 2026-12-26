@@ -7,6 +7,7 @@ signature check needs them. Each bootstrap loaded as the file it is, on this
 interpreter, against a bare origin with throwaway keys."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -787,6 +788,103 @@ def test_a_bundled_copy_that_was_cut_is_no_installed_tree_and_keeps_the_nodes_da
     assert key.read_text() == "the node's" and not bootstrap.DATA_ASIDE.exists()
     assert (bootstrap.APP_DIR / "desktop" / "updater.py").exists() and bootstrap.is_installed()
     assert sorted(p.name for p in bootstrap.ROOT.iterdir() if p.name.endswith(".new")) == []
+
+
+def test_the_key_an_older_bootstrap_left_aside_comes_back(bootstrap, installed):
+    """Until 0.3.22 it was moved out of a copy's way, and the start was cut."""
+    bootstrap.DATA_ASIDE.mkdir()
+    (bootstrap.DATA_ASIDE / ".node_key").write_text("the node's")
+    assert not bootstrap.is_installed() and installed()[-1] == ("done", None)
+    assert (bootstrap.DATA / ".node_key").read_text() == "the node's" and bootstrap.is_installed()
+
+
+ROADS = ["a checkout over the copy", "a copy over the copy", "the launcher's checkout of the copy",
+         "one cut, then a start with no network", "one cut, then a start", "an update", "a cut update",
+         "a reinstall", "a first checkout that cannot be finished"]
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_what_git_ignores_in_the_code_outlives_every_road(bootstrap, origin, monkeypatch, request, road):
+    """A provider plugin of the owner's own, the peer surface's key. A copy
+    laid over another took all but the key with the folder, and so did a start
+    with no network after the launcher was cut making the copy a checkout."""
+    from desktop import config_manager, updater, utils
+    app, ignored = bootstrap.APP_DIR, DESKTOP.parent / ".gitignore"
+    monkeypatch.setattr(utils, "get_project_root", lambda: app)
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: bootstrap.ROOT)
+    monkeypatch.setattr(updater, "REPOSITORY", origin.url)
+    shutil.copy2(ignored, origin.seed / ".gitignore")
+    (origin.seed / "desktop" / "release_signers").write_text(origin.key.line() + "\n")
+    git(origin.seed, "add", ".")
+    git(origin.seed, "commit", "-qm", "v0.2.0")
+    origin.tip = git(origin.seed, "rev-parse", "HEAD")
+    git(origin.seed, "push", "-q", "origin", "HEAD:main")
+    installed = request.getfixturevalue("installed")
+
+    def offline(away=True):
+        here = Path(origin.url), Path(origin.url + ".away")
+        here[not away].rename(here[away])
+
+    if road not in ("an update", "a cut update", "a reinstall"):        # from a checkout; the others, from a copy
+        shutil.rmtree(app / ".git")
+        offline()
+        assert installed()[-1] == ("done", None) and bootstrap.installed_build_id()
+        offline(False)
+    named = [line.strip("/") + "/mine.py" * line.endswith("/") for line in ignored.read_text().splitlines()
+             if line.strip("/").startswith(("backend/", "desktop/", "mcp/"))]
+    kept = [name.replace("*", "x") for name in named] + ["backend/streaming/providers/mine/__init__.py"]
+    assert len(kept) > 8
+    for name in kept:
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text("the owner's\n")
+
+    theirs = bootstrap.ROOT.parent / "theirs"
+    theirs.mkdir()
+    (theirs / "keep.txt").write_text("a person's\n")
+    (app / "backend" / "linked").symlink_to(theirs)
+    monkeypatch.setattr(os.path, "islink", lambda path: False)     # a junction, to os.walk
+
+    if road.startswith("a copy over"):
+        installer(bootstrap.PAYLOAD, "0.3.0")
+        offline()
+    elif "one cut" in road:
+        with monkeypatch.context() as during:
+            during.setattr(updater, "_flush", lambda *a: (_ for _ in ()).throw(updater.UpdateError("cut")))
+            assert updater.check_for_updates() is None
+        (app / ".git" / "index.lock").write_text("")
+        if "no network" in road:
+            offline()
+        assert bootstrap.is_installed()             # nothing to set up: the launcher starts, and mends its tree
+        assert updater.tree_cut() and updater.settle() is None
+        survey = updater.check_for_updates()
+        assert survey is None if "no network" in road else survey.installed.name == "v0.2.0"
+    elif road.startswith("the launcher"):
+        assert updater.check_for_updates().installed.name == "v0.2.0" and bootstrap.tree_is_clone()
+    elif road == "a first checkout that cannot be finished":
+        (app / ".sautium_build").unlink()
+        git(app, "init", "-q")
+        _cut(bootstrap, None, "c" * 40)
+        offline()
+    elif road == "a checkout over the copy":
+        bootstrap.PAYLOAD.joinpath(".sautium_build").write_text("0.2.0+another\n")
+    else:
+        _new_release(origin, "v0.3.0", orphan=road == "a reinstall")
+        if road == "a reinstall":
+            installer(bootstrap.PAYLOAD, "0.3.0")
+        else:
+            assert updater.check_for_updates().offered.name == "v0.3.0"
+            if road == "a cut update":
+                _cut(bootstrap, git(app, "rev-parse", "HEAD"), origin.tip)
+            else:
+                assert updater.reset_to_release()[1].name == "v0.3.0"
+    assert bootstrap.is_installed() or installed()[-1] == ("done", None) and bootstrap.is_installed()
+    assert [name for name in kept if not (app / name).exists()] == []
+    assert (theirs / "keep.txt").read_text() == "a person's\n"
+    if road in ("a copy over the copy", "one cut, then a start with no network",
+                "a first checkout that cannot be finished"):
+        assert not bootstrap.tree_is_clone() and bootstrap.installed_build_id() == bootstrap.bundle_build_id()
+    else:
+        assert git(app, "rev-parse", "HEAD") == origin.tip
 
 
 def test_a_macs_runtime_is_laid_whole_or_not_at_all(macos, tmp_path, monkeypatch):

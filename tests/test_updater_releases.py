@@ -701,7 +701,7 @@ def test_a_probe_that_is_no_repository_is_made_again_never_falls_through(world):
 
 def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
     hanging = world.tmp / "hanging-git"
-    hanging.write_text('#!/bin/sh\n[ "$1" = ls-remote ] && sleep 60\nexec git "$@"\n')
+    hanging.write_text('#!/bin/sh\ncase "$*" in *ls-remote*) sleep 60;; esac\nexec git "$@"\n')
     hanging.chmod(0o755)
     monkeypatch.setattr(updater, "_git", lambda: str(hanging))
     real = updater._git_bytes
@@ -715,17 +715,24 @@ def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
 @pytest.fixture
 def behind_a_proxy(world, monkeypatch):
     """The managed tree's origin on the web, and settings of the system that
-    name a proxy which takes no git; what each was asked."""
-    asked = {"origin": 0, "proxy": 0}
+    name a proxy which takes no git; what each was asked. `stalls`: it takes
+    git, and the answer to a fetch never comes."""
+    asked, ended = {"origin": 0, "proxy": 0, "stalls": False}, threading.Event()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def _any(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path.startswith("http://"):
                 asked["proxy"] += 1
-                self.send_error(403)
-                return
-            asked["origin"] += 1
+                if not asked["stalls"]:
+                    self.send_error(403)
+                    return
+                if b"command=fetch" in body:
+                    ended.wait(120)
+                    return
+                self.path = "/" + self.path.split("/", 3)[3]
+            else:
+                asked["origin"] += 1
             path, _, query = self.path.partition("?")
             told = {"GIT_PROJECT_ROOT": str(world.tmp), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
                     "QUERY_STRING": query, "REQUEST_METHOD": self.command,
@@ -759,6 +766,7 @@ def behind_a_proxy(world, monkeypatch):
     monkeypatch.setattr(updater, "_answered", None)
     git(world.managed, "remote", "set-url", "origin", f"{here}/origin.git")
     yield asked
+    ended.set()
     web.shutdown()
     web.server_close()
 
@@ -775,6 +783,21 @@ def test_updates_arrive_past_a_proxy_that_takes_no_git(world, behind_a_proxy, ca
     updater._answered = None
     assert world.check() is None
     assert "403" in caplog.records[-1].getMessage()         # the first road's word, not the second's 404
+
+
+def test_updates_arrive_past_a_proxy_that_answers_and_then_says_nothing(world, behind_a_proxy, monkeypatch):
+    """It answered what releases there are and stalled on the first of them:
+    the check held the tree for the fetch's half hour, and no road but this
+    was tried."""
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    behind_a_proxy["stalls"] = True
+    monkeypatch.setattr(updater, "_STALLED_SECONDS", 2)
+    found = []
+    look = threading.Thread(target=lambda: found.append(world.check()), daemon=True)
+    look.start()
+    look.join(60)
+    assert found and found[0].offered.name == "v0.2.0" and behind_a_proxy["origin"]
 
 
 def test_the_two_roads_to_origin_share_one_wait(monkeypatch):
@@ -1337,6 +1360,18 @@ def test_a_cut_move_that_cannot_be_finished_is_undone(cut):
     cut.do("pass")
     assert cut.world.update(cut.tree)[2] is None        # and the next update goes through
     cut.whole(cut.new, "new")
+
+
+def test_a_move_undone_deletes_nothing_a_link_leads_to(cut, monkeypatch):
+    theirs, real = cut.world.tmp / "theirs", updater._files_between
+    theirs.mkdir()
+    (theirs / "keep.txt").write_text("a person's\n")
+    cut.killed()
+    cut.do("refuse-new")
+    (cut.tree / "lent").symlink_to(theirs)
+    monkeypatch.setattr(updater, "_files_between", lambda *a: [*real(*a), "lent/keep.txt"])    # added by the release
+    assert updater.settle() == cut.old
+    assert not (cut.tree / "added.txt").exists() and (theirs / "keep.txt").exists()
 
 
 def test_a_cut_move_that_can_be_neither_keeps_its_mark_for_the_next_try(cut):
@@ -1924,3 +1959,177 @@ def test_a_copy_nobody_installed_is_left_alone(copy, tmp_path):
     elsewhere = tmp_path / "unpacked"
     shutil.copytree(copy.tree, elsewhere)
     assert copy.world.check(elsewhere) is None and not (elsewhere / ".git").exists()
+
+
+# ── what a power cut leaves of .git ───────────────────────────────────────
+
+def _ruin(git_dir, names, left):
+    """The files `names` (a folder: all in it) as a power cut leaves one not
+    yet on the disk: empty, or its length in zeroes."""
+    for name in names:
+        for file in [git_dir / name] if (git_dir / name).is_file() else sorted((git_dir / name).rglob("*")):
+            if file.is_file():
+                file.chmod(0o600)
+                file.write_bytes(bytes(file.stat().st_size) if left == "zeroes" else b"")
+
+
+PROBE = updater.PROBE_DIR
+
+
+@pytest.mark.parametrize("left", ["empty", "zeroes"])
+@pytest.mark.parametrize("names", [["index"], ["HEAD"], ["config"], ["refs/heads/main"], ["HEAD", "config", "index"],
+                                   [f"{PROBE}/objects"], [f"{PROBE}/refs"], [f"{PROBE}/shallow"]], ids=" ".join)
+def test_a_checkout_git_can_no_longer_read_is_mended_and_updated(copy, names, left):
+    """It took no release again, and the window named the internet connection."""
+    world = copy.world
+    assert world.check().installed.name == "v0.2.0"
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    assert world.check().offered.name == "v0.3.0"
+    _ruin(copy.tree / ".git", names, left)
+    assert world.check().offered.name == "v0.3.0" and world.head() == copy.release
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+    old, release, error, set_aside = world.update()
+    assert (old, release.name, error, set_aside) == (copy.release, "v0.3.0", None, None)
+    assert git(copy.tree, "symbolic-ref", "HEAD") == "refs/heads/main"
+
+
+def test_an_origin_of_the_owners_own_outlives_a_new_head(copy):
+    copy.world.check()
+    own = copy.world.origin.with_name("own.git")
+    copy.world.origin.rename(own)
+    git(copy.tree, "remote", "set-url", "origin", str(own))
+    _ruin(copy.tree / ".git", ["HEAD"], "zeroes")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert git(copy.tree, "remote", "get-url", "origin") == str(own)
+
+
+def test_an_edit_outlives_a_new_index(copy):
+    copy.world.check()
+    (copy.tree / "app.txt").write_text("mine\n")
+    _ruin(copy.tree / ".git", ["index"], "zeroes")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert (copy.tree / "app.txt").read_text() == "mine\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == "M app.txt"
+
+
+def test_a_checkout_that_lost_its_release_too_is_told_so_and_not_guessed_at(copy):
+    copy.world.check()
+    lost = ["refs/heads/main", f"{updater.RELEASE_REFS}v0.2.0"]
+    _ruin(copy.tree / ".git", lost, "zeroes")
+    for _ in range(2):
+        with pytest.raises(updater.RecordsDamaged) as said:
+            copy.world.check()
+        assert str(said.value) == updater.RECORDS_DAMAGED and "internet" not in str(said.value)
+    assert updater._rev("HEAD") is None and (copy.tree / "app.txt").read_text() == "v2\n"
+
+
+def test_a_tree_whose_move_was_cut_is_given_no_release_by_its_files(copy):
+    """They are of two versions; the one it states is a guess."""
+    copy.world.check()
+    git_dir = copy.tree / ".git"
+    updater._write_mark(git_dir / updater.MOVE_MARK, copy.release, copy.release, "v0.2.0")
+    _ruin(git_dir, ["refs/heads/main"], "zeroes")
+    copy.world.check()
+    assert updater._rev("HEAD") is None and updater.tree_cut()
+
+
+def test_a_working_tree_is_its_owners_to_mend(world):
+    git_dir = world.working / ".git"
+    _ruin(git_dir, ["index", "config"], "zeroes")
+    assert world.check(world.working) is None
+    assert not any((git_dir / "config").read_bytes()) and not any((git_dir / "index").read_bytes())
+
+
+@pytest.mark.parametrize("left", ["empty", "zeroes"])
+@pytest.mark.parametrize("name", ["HEAD", "index", "config", "objects"])
+def test_a_copys_repository_a_cut_damaged_is_begun_again(copy, monkeypatch, name, left):
+    with monkeypatch.context() as during:
+        def cut(*args):
+            raise updater.UpdateError("the power went")
+        during.setattr(updater, "_flush", cut)
+        assert copy.world.check() is None and copy.is_a_copy()
+    _ruin(copy.tree / ".git", [name], left)
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_an_index_made_anew_is_on_the_disk(copy, monkeypatch):
+    """The refresh writes it whole once more, and the next power cut left
+    that one empty."""
+    written, real = [], updater._git_bytes
+
+    def noted(args, *rest, **how):
+        if args[0] in ("read-tree", "update-index"):
+            written.append((args[0], how.get("flushed")))
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_git_bytes", noted)
+    copy.world.check()
+    assert written == [("read-tree", True), ("update-index", True)]
+
+
+# ── a junction of the person's in the tree ────────────────────────────────
+
+@pytest.fixture
+def led_away(copy, monkeypatch):
+    """docs, a folder of the release, and backend/mine, none of it, lead out
+    of the tree to a person's own. A link to every other git, which parts it
+    by itself; MinGit sees a folder there and goes in."""
+    theirs = copy.world.tmp / "theirs"
+    theirs.mkdir()
+    for name in ("read me.md", "keep.txt"):
+        (theirs / name).write_text("a person's\n")
+    (copy.tree / "backend").mkdir()
+    (copy.tree / "backend" / "gone.py").write_text("of the copy alone\n")
+    for link in ("docs", "backend/mine"):
+        (copy.tree / link).symlink_to(theirs)
+    real, listed = updater._git_bytes, updater._listed
+
+    def goes_in(args, cwd):
+        found = listed(args, cwd)
+        return [name.replace("backend/mine", "backend/mine/keep.txt") for name in found]
+
+    def lays(args, *rest, **how):
+        if args[0] in ("checkout-index", "reset", "checkout"):
+            assert not (copy.tree / "docs").is_symlink()
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_listed", goes_in)
+    monkeypatch.setattr(updater, "_git_bytes", lays)
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(Path, "is_junction", Path.is_symlink, raising=False)
+    return theirs
+
+
+@pytest.mark.parametrize("road", ["the look", "an update", "a cut update", "a first checkout"])
+def test_what_a_junction_leads_to_is_no_file_of_the_trees(copy, led_away, monkeypatch, caplog, road):
+    """Git's files were laid over the person's of the same names, and what a
+    first checkout clears took the others (until 2026-12-26)."""
+    world, docs = copy.world, copy.tree / "docs"
+    caplog.set_level("INFO", "desktop.updater")
+    if road == "a first checkout":
+        monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))
+        (copy.tree / ".sautium_build").unlink()
+        git(copy.tree, "init", "-q")
+        git(copy.tree, "config", "remote.origin.url", str(world.origin))
+        assert updater.install_release(str(copy.tree), str(copy.tree / "desktop" / "release_signers"))
+        assert not (copy.tree / "backend" / "gone.py").exists()
+        assert "backend/gone.py" in caplog.text and "keep.txt" not in caplog.text
+    else:
+        assert world.check().installed.name == "v0.2.0"
+    if "update" in road:
+        (docs / "read me.md").unlink()
+        docs.rmdir()
+        docs.symlink_to(led_away)
+        (world.seed / "docs" / "read me.md").write_text("the next release's\n")
+        git(world.seed, "add", "docs")
+        tip = world.commit("v3\n", version="0.3.0")
+        world.tag("v0.3.0", tip)
+        if road == "an update":
+            assert world.update()[1].name == "v0.3.0"
+        else:
+            world.check()
+            updater._write_mark(copy.tree / ".git" / updater.MOVE_MARK, copy.release, tip, "v0.3.0")
+            assert updater.settle() == tip
+    assert docs.is_dir() and not docs.is_symlink() and (docs / "read me.md").exists()
+    assert {p.name: p.read_text() for p in led_away.iterdir()} == {"read me.md": "a person's\n",
+                                                                  "keep.txt": "a person's\n"}
+    assert (copy.tree / "backend" / "mine").is_symlink()

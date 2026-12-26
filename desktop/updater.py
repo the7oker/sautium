@@ -105,6 +105,11 @@ class NotARelease(ToldAsItIs):
     release of: a build of somebody's own, or a release taken back."""
 
 
+class RecordsDamaged(ToldAsItIs):
+    """What git keeps of this tree is unreadable past what can be made again
+    without a guess at the release its files are of (_mend_repository)."""
+
+
 class DiskFull(ToldAsItIs):
     """git had no room for what it fetched or wrote."""
 
@@ -211,6 +216,8 @@ CHECK_FAILED = "Couldn't look for a new release. Check the internet connection, 
 DISK_FULL = "Couldn't look for a new release: the disk is full. Free some space, then press Check for Updates."
 NOT_A_RELEASE = ("This copy is not a signed release, so it can't update itself. "
                  "A newer installer from sautium.net replaces it.")
+RECORDS_DAMAGED = ("Sautium's record of its own release is damaged, so it can't look for a new one. "
+                   "Please write to support.")
 
 
 def _git() -> str:
@@ -238,6 +245,13 @@ def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30,
     return result
 
 
+# A road to origin that sends nothing for so long is given up: the next one is
+# asked, and whoever waits for the tree waits minutes, not a fetch's half hour.
+# Long enough for a proxy that reads a whole first fetch (25 MB) before it
+# hands on any of it.
+_STALLED_SECONDS = 300
+
+
 def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeout: int = 60,
                flushed: bool = False, road: Optional[dict] = None) -> subprocess.CompletedProcess:
     """A git command whose output stays the bytes git wrote: a signature
@@ -254,6 +268,7 @@ def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeou
         # In the environment, never on the command line, which every account
         # of the machine can read: a proxy's address may hold a password
         kwargs["env"] = dict(os.environ, **road)
+        own += ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={_STALLED_SECONDS}"]
         if sys.platform == "win32":
             # The bundled git verifies through Windows (schannel is its only
             # TLS), and by itself refuses a certificate whose revocation
@@ -285,8 +300,9 @@ def _ask_origin(args: List[str], cwd: Optional[str], stdin: bytes = b"", *, time
     proxy that takes no git, or one a program that is gone left in the
     settings, must not end the updates that arrive past it. Both within
     `timeout`, the first road within `patience` of it: a fetch, which may be
-    long, has none, for it goes by a road that has just answered. Where
-    neither does, the first one's word is the one told."""
+    long, has none, for it goes by a road that has just answered, and one that
+    stalls is given up (_STALLED_SECONDS). Where neither does, the first one's
+    word is the one told."""
     global _answered
     roads = proxies.for_child(_origin(cwd))
     if _answered == roads[-1]:
@@ -380,6 +396,7 @@ def _move_tree(args: List[str], release: Release, cwd: Optional[str] = None) -> 
     if (git_dir / "index.lock").exists():
         # Not one a cut move of ours left (settled before): a git at work here
         raise UpdateError(f"another git is at work in this checkout, or one was cut: {git_dir / 'index.lock'}")
+    _part_junctions(release.commit, cwd)
     mark = git_dir / MOVE_MARK
     _write_mark(mark, _rev("HEAD", cwd), release.commit, release.name)
     try:
@@ -416,8 +433,11 @@ def _clear_the_copy(tree: Path) -> None:
     """What the bundled copy under a first checkout has and the release has
     not goes: git never knew it, and it would run beside the release (a
     migration taken back, say). Under the folders an installer carries alone,
-    and nothing git ignores there, which is the node's own."""
-    left = _listed(["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS], str(tree))
+    and nothing git ignores there, which is the node's own. git on Windows
+    lists what a junction leads to as if it lay here: a person's folder
+    elsewhere, left alone."""
+    others = ["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS]
+    left = [name for name in _listed(others, str(tree)) if _in_tree(tree, name)]
     if not left:
         return
     logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
@@ -426,6 +446,24 @@ def _clear_the_copy(tree: Path) -> None:
             (tree / name).unlink()
         except OSError as exc:
             logger.warning(f"{name} stays: {exc}")
+
+
+def _in_tree(tree: Path, name: str) -> bool:
+    """Whether no link on the way to a file git listed leads out of the tree."""
+    return (tree / name).parent.resolve().is_relative_to(tree)
+
+
+def _part_junctions(commit: str, cwd: Optional[str]) -> None:
+    """A junction where `commit` has a folder goes, and what it leads to
+    stays: git on Windows would lay its files through it, over a person's of
+    the same names. A link elsewhere git parts by itself."""
+    if sys.platform != "win32":
+        return
+    tree = _top(cwd)
+    for folder in _listed(["ls-tree", "-r", "-d", "-z", "--name-only", commit], cwd):
+        if (tree / folder).is_junction():
+            (tree / folder).unlink()
+            logger.warning(f"{folder} led out of the tree: the link is removed, what it led to is not")
 
 
 def _flush(tree: Path, names: List[str]) -> None:
@@ -519,6 +557,7 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
         # A first checkout has no HEAD to reset yet
         there = ["reset", "--hard", commit] if head else ["checkout", "--force", "-B", "main", commit]
         try:
+            _part_junctions(commit, cwd)
             result = _git_cmd(there, cwd, timeout=_MOVE_SECONDS, flushed=True)
         except UpdateError as exc:
             said = str(exc)
@@ -528,7 +567,8 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
                     # git does not know them at this version, and they would
                     # run beside it: a migration, say
                     for name in _files_between(commit, move["to"], cwd, "--diff-filter=A"):
-                        (tree / name).unlink(missing_ok=True)
+                        if _in_tree(tree, name):
+                            (tree / name).unlink(missing_ok=True)
                 _strike_off(mark, cwd)
                 logger.info(f"a move of the tree that was cut is settled: the tree is at {commit[:12]}")
                 return commit
@@ -536,6 +576,47 @@ def _settle(cwd: Optional[str]) -> Optional[str]:
         logger.warning(f"the tree could not be brought to {commit[:12]}: {said}")
         _drop_locks(_left_locks(git_dir))       # of a git that _end killed
     raise TreeCut(said)
+
+
+def _mend_repository() -> None:
+    """What git can no longer read of OUR checkout is made again. A power cut
+    leaves a file of .git empty or full of zeroes, and one was enough: no
+    update was ever offered again, and the window sent the person to look at
+    the internet connection (until 2026-12-26). HEAD, the config and the index
+    say what every installed tree's do; a lost branch is at the release the
+    files state, by origin's signed tag of it. RecordsDamaged where that was
+    lost with it: which release a tree is of is never guessed."""
+    root = get_project_root()
+    head, config = root / ".git" / "HEAD", root / ".git" / "config"
+    if not re.fullmatch(r"ref: refs/\S+|[0-9a-f]{40}", _small(head) or ""):
+        head.unlink(missing_ok=True)
+    origin_lost = _git_cmd(["config", "--file", str(config), "remote.origin.url"]).returncode != 0
+    if origin_lost:
+        config.unlink(missing_ok=True)
+    if origin_lost or not head.exists():
+        logger.warning("HEAD or the config of .git was damaged: made again")
+        _done(["init", "--quiet", "--initial-branch=main"])
+    if origin_lost:
+        _done(["config", "remote.origin.url", REPOSITORY])
+    commit = _rev("HEAD^{commit}")
+    if commit is None:
+        commit = _rev(f"{RELEASE_REFS}{_stated_release(root)}^{{commit}}")
+        if commit is None:
+            raise RecordsDamaged(RECORDS_DAMAGED)
+        logger.warning(f"the branch was damaged: put back at {commit[:12]}, the release of these files")
+        (root / ".git" / "refs" / "heads" / "main").unlink(missing_ok=True)     # git moves none it cannot read
+        _done(["update-ref", "HEAD", commit])
+    if _git_cmd(["ls-files", "--", SIGNERS_PATH]).returncode != 0:
+        logger.warning("the index of .git was damaged: made again")
+        (root / ".git" / "index").unlink()
+        _index_anew(commit)
+
+
+def _index_anew(commit: str) -> None:
+    """The index of `commit` where OUR tree has none, each file read against it."""
+    _done(["read-tree", commit])
+    # Fails where a file differs, as an edit does
+    _git_cmd(["update-index", "-q", "--refresh"], timeout=300, flushed=True)
 
 
 def _drop_locks(left: Dict[Path, int]) -> None:
@@ -754,11 +835,17 @@ def _probe(names: List[str], cwd: Optional[str]) -> dict:
     no trees, no history. What a tag object names is still sent whole — a
     pusher's tag on a large blob costs that blob once, kept in the probe, and
     the long timeout lets a slow line finish it rather than fail every check."""
-    git = _probe_repository(cwd)
     refspecs = "".join(f"+refs/tags/{name}:refs/tags/{name}\n" for name in names).encode()
-    fetched = _ask_origin(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
-                                 "origin"], cwd, refspecs, timeout=1800)
-    if fetched.returncode != 0:
+    for _ in range(2):
+        git = _probe_repository(cwd)
+        fetched = _ask_origin(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
+                                     "origin"], cwd, refspecs, timeout=1800)
+        if fetched.returncode == 0:
+            break
+        # The power may have damaged it, and it holds nothing but what is
+        # fetched here: once more into a new one
+        _remove_repository(_git_dir(cwd) / PROBE_DIR)
+    else:
         raise UpdateError(f"git fetch of the release tags failed: {fetched.stderr.decode(errors='replace').strip()}")
     objects = _objects([f"refs/tags/{name}" for name in names], git, cwd)
     return {name: objects[f"refs/tags/{name}"] for name in names}
@@ -1447,7 +1534,11 @@ def _adopt_copy() -> None:
     repository = root / ".git"
     if repository.is_symlink() or repository.is_file():     # init would take the one it names for this one
         _remove_repository(repository)
-    if _git_cmd(["init", "--quiet"]).returncode != 0:       # one cut half-way
+    (repository / "index").unlink(missing_ok=True)          # a try's that was cut: it may be damaged
+    # One cut half-way, or damaged since: it holds nothing that is not fetched
+    # again. The second git reads HEAD, the config, and what each ref names.
+    if any(_git_cmd(args).returncode != 0 for args in (
+            ["init", "--quiet"], ["--git-dir", str(repository), "for-each-ref", "--format=%(objecttype)"])):
         _remove_repository(repository)
         _done(["init", "--quiet"])
     _free_locks()
@@ -1455,14 +1546,13 @@ def _adopt_copy() -> None:
     _done(["config", "remote.origin.url", REPOSITORY])
     signers = release_verify.parse_allowed_signers(
         (root / SIGNERS_PATH).read_text(encoding="utf-8"), SIGNERS_PATH)
-    version = _stated_version((root / "desktop" / "build_common.py").read_text(encoding="utf-8"))
-    survey(signers, None, min_version=version)
-    name = "v%d.%d.%d" % version
+    name = _stated_release(root)
+    survey(signers, None, min_version=release_verify.parse_version(name))
     commit = _rev(f"{RELEASE_REFS}{name}^{{commit}}")       # the survey keeps the chain's own refs alone
     if commit is None:
         raise NotARelease(NOT_A_RELEASE)
-    _done(["read-tree", commit])
-    _git_cmd(["update-index", "-q", "--refresh"], timeout=300)      # fails where a file differs, as an edit does
+    _part_junctions(commit, None)
+    _index_anew(commit)
     beside = [".", *(f":(exclude){folder}" for folder in PAYLOAD_ROOTS)]
     wanting = sorted({*_listed(["ls-files", "-z", "--deleted"], None),
                       *_listed(["diff-files", "-z", "--name-only", "--", *beside], None)})
@@ -1515,6 +1605,8 @@ def check_for_updates() -> Optional[Survey]:
                 _adopt_copy()
             except OSError as exc:
                 raise UpdateError(f"the bundled copy could not be made a checkout: {exc}") from exc
+        elif is_managed_install() and not tree_cut():
+            _mend_repository()
         if not is_git_repo():
             return None
         _free_locks()
@@ -1625,6 +1717,11 @@ def _stated_version(text: str) -> Tuple[int, int, int]:
     it states none."""
     match = _STATED_VERSION.search(text)
     return (release_verify.parse_version("v" + match.group(1)) if match else None) or (0, 0, 0)
+
+
+def _stated_release(root: Path) -> str:
+    """The name of the release the files under `root` say they are."""
+    return "v%d.%d.%d" % _stated_version((root / "desktop" / "build_common.py").read_text(encoding="utf-8"))
 
 
 def installer_version() -> Tuple[int, int, int]:

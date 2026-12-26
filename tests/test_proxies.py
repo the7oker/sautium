@@ -217,7 +217,7 @@ def test_windows_git_takes_a_certificate_whose_revocation_nobody_answers_for(mon
     for road in (None, {}):
         with pytest.raises(OSError):
             updater._git_bytes(["fetch"], str(tmp_path), road=road)
-    assert asked == [["git", "fetch"], ["git", "-c", "http.schannelCheckRevoke=best-effort", "fetch"]]
+    assert asked[0] == ["git", "fetch"] and asked[1][-3:] == ["-c", "http.schannelCheckRevoke=best-effort", "fetch"]
 
 
 def test_a_model_server_of_the_owners_own_is_asked_straight_and_a_public_one_by_the_proxy(server, proxy):

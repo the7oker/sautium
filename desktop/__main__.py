@@ -5,14 +5,66 @@ to send to support. Here the error is logged, and a bare window offers the
 report the node-down panel offers (diag_bundle.save_and_show). Plain Tk: what
 broke may be the launcher's own widgets."""
 
+import contextlib
 import logging
+import os
 import queue
+import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger("desktop")
+
+
+def back_to_one_version() -> None:
+    """An update cut while git laid its files leaves modules of two releases,
+    which cannot import each other: under an installer's bootstrap from before
+    0.3.20, which looks for no cut, each start ended in cannot_start until the
+    next installer. git lays this file before the launcher's own, so it uses
+    none of them: the files go back to the version HEAD names, what differed is
+    kept as a patch (as updater.settle does), and that version's launcher goes
+    on from there. git's own lock is the word that a move was cut, and goes
+    last: the mending may be cut too."""
+    tree = Path(__file__).resolve().parent.parent
+    lock = tree / ".git" / "index.lock"
+    # Only a tree a bootstrap started: a developer's is his to look at
+    if "SAUTIUM_BOOTSTRAP" not in os.environ or not lock.exists():
+        return
+    import psutil
+    for process in psutil.process_iter(["name"]):
+        if (process.info["name"] or "").lower().startswith("git"):
+            with contextlib.suppress(psutil.Error):         # it ended, or is another account's
+                if Path(process.cwd()).is_relative_to(tree):
+                    process.wait()                          # it outlived its launcher, and lays files yet
+
+    def git(*args, **env):
+        return subprocess.run(["git", *args], cwd=tree, env={**os.environ, **env}, capture_output=True,
+                              encoding="utf-8", errors="replace",
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    head = git("rev-parse", "--verify", "--quiet", "HEAD").stdout.strip()
+    if not lock.exists() or not head:       # no HEAD: the bundled copy, whole, on its way to a checkout
+        return
+    kept = tree.parent / "local-edits"
+    kept.mkdir(exist_ok=True)
+    git("diff", "--binary", f"--output={kept / time.strftime(f'%Y%m%d-%H%M%S-{head[:12]}.patch')}", "HEAD")
+    index = tree / ".git" / "index.whole"
+    for left in index.parent.glob(index.name + "*"):
+        left.unlink()
+    put = git("reset", "--hard", "HEAD", GIT_INDEX_FILE=str(index))
+    if put.returncode != 0:
+        raise RuntimeError(f"an update was cut short, and its files could not be put back: {put.stderr.strip()}")
+    # What it had laid that this version has not would run beside it: a
+    # migration, say. The newest release fetched is the one it was laying.
+    coming = git("for-each-ref", "--count=1", "--sort=-v:refname", "--format=%(refname)", "refs/sautium/releases")
+    laid = git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", coming.stdout.strip())
+    for file in (tree / name for name in laid.stdout.split("\0") if name):
+        if file.parent.resolve().is_relative_to(tree):
+            file.unlink(missing_ok=True)
+    os.replace(index, tree / ".git" / "index")
+    lock.unlink()
 
 
 def cannot_start(error: Exception) -> None:
@@ -124,6 +176,7 @@ def _offer_report(data_dir: Optional[Path], detail: str) -> None:
 
 if __name__ == "__main__":
     try:
+        back_to_one_version()
         from desktop.launcher import main
         main()
     except Exception as error:
