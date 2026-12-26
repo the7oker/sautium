@@ -1722,40 +1722,80 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
 
 
 def _give_up_names(db: Session, moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]],
-                   sink: FileSink) -> Set[int]:
-    """Before the copies of a walk move one by one: an album every copy of
-    which leaves its name, a name another copy takes, waits under an id nobody
-    asks for, as canon.identity.rename_albums has it wait. So whoever goes
-    first, no card is met that is about to go itself, and the rating, the
-    evenings and the picks of each stay with its files. One that holds
-    MusicBrainz's tracklist keeps its id, for it stays behind (move_albums).
-    Returns the copies that leave their group with every file: none is what
-    the group's album is found by (_Albums.apart)."""
+                   sink: FileSink) -> Tuple[Set[int], Dict[str, Optional[int]]]:
+    """Before the copies of a walk move one by one, what becomes of the albums
+    whose names other copies take. One that every copy leaves goes with them:
+    it waits under an id nobody asks for, as canon.identity.rename_albums has
+    it wait, so whoever goes first, no card is met that is about to go itself,
+    and the rating, the evenings and the picks of each stay with its files.
+    One stands that holds MusicBrainz's tracklist, another copy or the rest of
+    a copy's files, or that the seed picked and that comes apart.
+
+    Where one of a trade stands, it is a trade of copies: the album that goes
+    to that name would be merged into the card, one of two ratings gone, and
+    its own name left to files no row comes with. So it stands too, and so
+    does the next of the ring: each keeps its name with what hangs on it, as a
+    card known elsewhere by its id does (canon.card_names), and the files
+    move. An album whose own name nobody's files take so has no card to stay:
+    it joins the one that stands.
+
+    Returns the copies that leave their group with every file, none of which
+    is what the group's album is found by (_Albums.apart), and the albums that
+    trade copies: each that stands for the trade with a file that is to take
+    its name, and those that stood and gave it files."""
     from canon.identity import _update_album_uuid
-    leaving: Set[int] = set()
+    holds: Dict[int, int] = {}
     for part in id_batches(sorted(moves)):
-        leaving.update(v for v, n in db.execute(text(f"""
-            SELECT album_variant_id, count(*) FROM {sink.files_table}
-             WHERE album_variant_id = ANY(:v) GROUP BY 1"""), {"v": part}) if n == len({f for f, *_ in moves[v]}))
-    named = {v: {str(album_uuid(t, c, loose=t == LOOSE)) for _f, t, c, _d in moves[v]} for v in moves}
-    taken = set().union(*named.values())
-    for part in id_batches(sorted(_albums_of(db, leaving) & taken)):
-        for album, copies, picked in db.execute(text("""
-                SELECT a.id::text, array_agg(av.id), EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = a.id)
-                  FROM albums a JOIN album_variants av ON av.album_id = a.id
+        holds.update(db.execute(text(f"SELECT album_variant_id, count(*) FROM {sink.files_table} "
+                                     "WHERE album_variant_id = ANY(:v) GROUP BY 1"), {"v": part}).all())
+    leaving = {v for v, n in holds.items() if n == len({f for f, *_ in moves[v]})}
+    named: Dict[int, Counter] = {v: Counter() for v in moves if v in holds}
+    comes: Dict[str, int] = {}
+    for v in named:
+        for f, title, credit, _disc in moves[v]:
+            name = str(album_uuid(title, credit, loose=title == LOOSE))
+            named[v][name] += 1
+            comes[name] = f
+    left = _albums_of(db, named)
+    if left.isdisjoint(comes):
+        return leaving, {}
+    going, standing, album_of = set(), set(), {}
+    for part in id_batches(sorted(left | comes.keys())):
+        for album, copies, listed, picked in db.execute(text("""
+                SELECT a.id::text, coalesce(array_agg(av.id) FILTER (WHERE av.id IS NOT NULL), '{}'),
+                       EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = a.id),
+                       EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = a.id)
+                  FROM albums a LEFT JOIN album_variants av ON av.album_id = a.id
                  WHERE a.id = ANY(CAST(:a AS uuid[]))
-                   AND NOT EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = a.id)
-                 GROUP BY a.id"""), {"a": part}).all():
+                 GROUP BY a.id HAVING count(av.id) > 0 OR a.user_rating IS NOT NULL"""), {"a": part}):
+            album_of.update(dict.fromkeys(copies, album))
             # a copy of several groups leaves a picked album file by file, and the row stays
-            if leaving.issuperset(copies) and not any(
-                    album in named[v] or picked and len(named[v]) > 1 for v in copies):
-                _update_album_uuid(db, album, str(uuid4()))
-    return leaving
+            stands = listed or not copies or not leaving.issuperset(copies) or any(
+                album in named[v] or picked and len(named[v]) > 1 for v in copies)
+            (standing if stands else going).add(album)
+    # a row goes with its last copy, and that with its larger part
+    row_to = {album_of[v]: names.most_common(1)[0][0] for v, names in named.items()}
+    # the names files take that no row goes to with them, and so on from those
+    due = [name for v, names in named.items() for name in names
+           if album_of[v] in standing or name != row_to[album_of[v]]]
+    given: Set[str] = set()
+    while due:
+        name = due.pop()
+        if name in going and name not in given:
+            given.add(name)
+            due.append(row_to[name])
+    between: Set[str] = set()
+    while more := {a for a in given - between if row_to[a] in standing or row_to[a] in between}:
+        between |= more
+    for album in sorted(going & comes.keys() - between):
+        _update_album_uuid(db, album, str(uuid4()))
+    gave = {album_of[v] for v, names in named.items() if not between.isdisjoint(names)}
+    return leaving, {**dict.fromkeys(gave & standing), **{a: comes[a] for a in between}}
 
 
 def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sink: FileSink,
                 touched_albums: Set[str], db: Optional[Session] = None,
-                apart: Iterable[int] = ()) -> int:
+                apart: Iterable[int] = (), standing: Collection[str] = ()) -> int:
     """Rows whose folder now assigns them another album (a tag changed, or
     the folder's shape did) move to the album of their new group, by the
     folder rule (_Albums.resolve). A copy all of whose files move to one
@@ -1781,12 +1821,26 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     stay two, whichever copy goes first (_give_up_names). `apart` names copies
     among `moves` that sit in an album their own group does not name
     (canon.album_titles): none is what a group's album is found by before it
-    has moved."""
+    has moved. An album of `standing` follows no copy."""
     if db is None:
+        from canon.album_titles import _sessions_follow
         from canon.content import files_went
+        from canon.identity import _update_album_uuid
         with get_db_context() as db:
             left = _albums_of(db, moves)
-            moved = move_albums(moves, sink, touched_albums, db, _give_up_names(db, moves, sink))
+            leaving, standing = _give_up_names(db, moves, sink)
+            moved = move_albums(moves, sink, touched_albums, db, leaving, standing)
+            if standing:
+                _sessions_follow(db, sink, [f for files in moves.values() for f, *_ in files], sorted(standing))
+                # a name a disc was to take, had the disc before it not made their album under its own
+                for album, theirs in db.execute(text(f"""
+                        SELECT s.album, av.album_id::text
+                          FROM unnest(CAST(:a AS text[]), CAST(:f AS int[])) s(album, file)
+                          JOIN {sink.files_table} f ON f.id = s.file
+                          JOIN album_variants av ON av.id = f.album_variant_id
+                         WHERE NOT EXISTS (SELECT 1 FROM album_variants x WHERE x.album_id = CAST(s.album AS uuid))"""),
+                        {"a": list(standing), "f": list(standing.values())}).all():
+                    _update_album_uuid(db, album, theirs, retagged=True)
             files_went(db, left)
             name_by_discs(db, touched_albums | _albums_of(db, moves), touched_albums)
             db.commit()
@@ -1828,7 +1882,7 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                     # An album that holds MusicBrainz's tracklist stays
                     # behind its re-tagged copy; one that held only the
                     # copy goes into the target whole.
-                    alone = not db.execute(text("""
+                    alone = v.album_id not in standing and not db.execute(text("""
                         SELECT EXISTS (SELECT 1 FROM album_variants WHERE album_id = :a AND id <> :v)
                             OR EXISTS (SELECT 1 FROM album_tracks at WHERE at.album_id = :a)"""),
                         {"a": v.album_id, "v": vid}).scalar()

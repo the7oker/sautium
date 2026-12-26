@@ -301,8 +301,15 @@ within one: the files whose album tag changed are read name by name, wherever
 they lie, and the others after them (`scanner.reread_metadata`, since
 2026-12-25, CANON-ROADS-2). Two that trade their whole titles in one walk, or
 a chain of them, are one answer as well (`scanner._give_up_names`, since
-2026-12-26, SCAN-CANON-1), but for one that holds MusicBrainz's tracklist,
-which stays behind its copies with what is on it. Where another card has the name already the two are one
+2026-12-26, SCAN-CANON-1): each row goes with its files. A row cannot go that
+holds MusicBrainz's tracklist, another copy (a second folder's, an
+HQPlayer's) or the rest of a copy's files, or that the seed picked and that
+comes apart. A ring with such a row in it, or a chain from one to a card that
+stays, trades copies: every album of it keeps its name with its rating and
+its evenings, the files change cards, and the evenings' songs name the card
+their files are on. An album that takes the name of a card that stays, while
+no files take its own, joins that card, and of two ratings the card's stays.
+Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something
