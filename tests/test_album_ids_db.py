@@ -125,9 +125,10 @@ def test_a_card_nothing_has_the_id_of_takes_it(node):  # noqa: F811
     node.bring(TAG, ALBUM, SONGS)
     _rest(node)
     assert _cards(node) == [(_id(LEAD), 1, 0, 0, False)]
-    album = _row_lands(node)
-    node.whole_pass()
-    assert _cards(node) == [(album, 1, 4, 4, True)]
+    for _ in range(2):                  # the seed, and the same seed again
+        album = _row_lands(node)
+        node.whole_pass()
+        assert _cards(node) == [(album, 1, 4, 4, True)]
 
 
 def _row_lands(node) -> str:  # noqa: F811
