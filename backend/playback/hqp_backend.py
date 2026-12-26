@@ -2837,7 +2837,7 @@ class HqpBackend(PlayerBackend):
                 if self._mirror == "step" and any(not self.gave(t.get("uri") or "") for t in playlist):
                     # Put there in HQPlayer's own window, or by another controller: its
                     # Clear is a person's Play's. A tail stopped is taken afresh as before
-                    self._drifted("HQPlayer holds an entry Sautium did not put there")
+                    self._drifted("HQPlayer holds an entry Sautium did not put there", theirs=True)
                     self._reshaped.add(token)
                     press = True
                     return
@@ -3143,13 +3143,15 @@ class HqpBackend(PlayerBackend):
         return self._move_mirror("step", expect=expect)
 
     def _drifted(self, why: str, *, expect: Optional[int] = None,
-                 only_from: tuple = ("step", "tail")) -> None:
+                 only_from: tuple = ("step", "tail"), theirs: bool = False) -> None:
         """HQPlayer's playlist differs from the queue by an edit made outside
         this node, or a mirror step it did not take: never reconciled on its
-        own (a lost mirror stays lost — but on another controller's
-        playlist, read at a return (_judge_mirror) or by the reconverge
-        (_follow_queue))."""
-        self._move_mirror("drift", only_from=only_from, expect=expect)
+        own (a lost mirror stays lost — but on a playlist read to hold an
+        entry the node never gave: _holds_theirs, and _judge_mirror at a
+        return). `theirs`: it was read to hold one — known from now on
+        (_edited), not from the canary's next turn."""
+        if self._move_mirror("drift", only_from=only_from, expect=expect) and theirs:
+            self._edited = True
         if not self._drift_logged:
             logger.warning("%s — the Sautium queue is authoritative", why)
             self._drift_logged = True
@@ -3166,9 +3168,9 @@ class HqpBackend(PlayerBackend):
         queue back, under the queue lock, as background work (a build met is
         waited out). Playing or paused on an entry of ours, what lies behind
         it is replaced, the sound never stopped; stopped, it takes the queue
-        afresh and the play press resumes its slot — never stopped on another
-        controller's playlist, which drifts (_follow_queue); on an entry not
-        ours it stays lost, and the play press re-mirrors. After a Play that resumed
+        afresh and the play press resumes its slot. Never on a playlist that
+        holds an entry the node never gave: that one drifts (_holds_theirs),
+        and the play press re-mirrors. After a Play that resumed
         a pause a drifted playlist is repaired the same way. Its end asks the
         poller for a read at once — of what it sent or found — but not where
         it waits (`_local.waits`) and stays due: what it asked HQPlayer for
@@ -3276,35 +3278,54 @@ class HqpBackend(PlayerBackend):
                 self._drifted("HQPlayer's playlist was changed since the Play that was to mend it",
                               only_from=("lost",))
                 return
-        if status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
-            if self._follow_behind(status, playlist, press=owed == "press") is None:
-                self._handed_back(owed)         # not one entry of ours: the play press re-mirrors
-        elif status.state == PlaybackState.STOPPED:
+        stopped = status.state == PlaybackState.STOPPED
+        if not stopped and self._follow_behind(status, playlist, press=owed == "press") is not None:
+            return
+        if self._holds_theirs(playlist, status, layout) or not stopped:
+            self._handed_back(owed)     # the play press re-mirrors
+        else:
             playing = self._playing(status, mutating=True)
             # The same file at more than one slot it holds: which one HQPlayer
             # reads is no spot to resume at
             twice = len(self._named(status, layout.handed)) > 1
-            named = set().union(*(_names_read(r) for t in playlist
-                                  for r in self._readings(t.get("uri") or "")))
-            if (any(not self.gave(t.get("uri") or "", layout) for t in playlist)
-                    and ((self._mirror == "lost" and self._lost_from != "tail") or not layout.handed
-                         or any(_names_of(it).isdisjoint(named) for it in layout.handed))):
-                # Stopped on another controller's playlist — an entry the node
-                # never gave HQPlayer in a mirror lost from anything but a tail
-                # (only a tail mirror holds HQPlayer's own entries beside ours),
-                # or while a slot of the queue it held is gone from it, or the
-                # queue holds none: its Clear and its own entry, the owed adds
-                # of ours landed behind them — all the queue holds among them.
-                # The reconverge writes nothing over it, whatever road lost the
-                # mirror (ROON-COEX §6.1 P1: never over another controller's
-                # playback without a person's word); the person's Play takes
-                # HQPlayer back through the play press. A tail mirror's own
-                # entries beside all of ours are taken afresh as before
-                self._handed_back(owed)
-                self._drifted("HQPlayer holds another controller's playlist", only_from=("lost",))
-                return
             self._remirror(at=playing[1] if playing is not None and not playing[2]
                            and not twice else None)
+
+    def _holds_theirs(self, playlist: list, status, layout: _Layout, *,
+                      expect: Optional[int] = None) -> bool:
+        """Is HQPlayer's playlist, read while the mirror is lost or a Play's
+        repair of a drifted one is due, theirs: an entry in it the node never
+        gave HQPlayer — another controller's, or put there in HQPlayer's own
+        window? Then a lost mirror drifts, whatever it was lost through,
+        whether HQPlayer plays, and whether a hand-over is due: the one place
+        that says so, for the canary and for the reconverge that found no
+        entry of the queue's to go on from (what lies before one is the past:
+        the queue goes behind it, a tail mirror) — nothing is written over it
+        without a person's word (ROON-COEX §6.1 P1), and their Play takes
+        HQPlayer back (since 2026-12-26: read as it played, or with nothing
+        due, it stayed lost, and the next queue not started was sent over
+        it). HQPlayer's own entries stand beside ours in what
+        was a tail mirror, and in a drifted playlist a Play resumed: there it
+        is theirs where one lies at the entry HQPlayer reads or behind it —
+        stopped, where a slot of the queue it held is gone from it, or the
+        queue holds none: their Clear and their own entry, the owed adds of
+        ours landed behind them."""
+        theirs = [n for n, t in enumerate(playlist, 1) if not self.gave(t.get("uri") or "", layout)]
+        if not theirs:
+            return False
+        if self._mirror != "lost" or self._lost_from == "tail":
+            if status.state == PlaybackState.STOPPED:
+                named = set().union(*(_names_read(r) for t in playlist
+                                      for r in self._readings(t.get("uri") or "")))
+                if layout.handed and not any(_names_of(it).isdisjoint(named) for it in layout.handed):
+                    return False
+            else:
+                reads = _entry_in(status, playlist)
+                if reads is not None and theirs[-1] < reads.n:
+                    return False
+        self._drifted("HQPlayer holds another controller's playlist", only_from=("lost",),
+                      expect=expect, theirs=True)
+        return True
 
     def _follow_behind(self, status, playlist: list, *, press: bool = False) -> Optional[bool]:
         """HQPlayer plays or pauses: what lies behind the entry it reads is
@@ -3386,7 +3407,7 @@ class HqpBackend(PlayerBackend):
         keep = min(len(after), len(want)) if first is None else first - 1
         if not press and any(not self.gave(t.get("uri") or "", layout) for t in after[keep:]):
             self._drifted("HQPlayer holds an entry Sautium did not put there behind the one it reads",
-                          only_from=("step", "tail", "lost"))
+                          only_from=("step", "tail", "lost"), theirs=True)
             return False
         items = want[keep:]
         uris = [self._uri_for(it) for it in items]
@@ -6596,9 +6617,10 @@ class HqpBackend(PlayerBackend):
         left there (HqpLink.left_so), the queue having moved on while another
         output played, is lost, the node's to hand over; any other difference
         is drift — an edit made outside this node, one of the node's own
-        entries only, too — never reconciled on its own (a lost mirror
-        stays lost). A verdict a change of the mirror overtook is not
-        applied. Returns whether the verdict stands. A playlist that holds
+        entries only, too — never reconciled on its own. A lost mirror
+        stays lost, but on an entry the node never gave (_holds_theirs). A
+        verdict a change of the mirror overtook is not applied. Returns
+        whether the verdict stands. A playlist that holds
         an entry the node never gave HQPlayer is another controller's edit
         (`_edited`, ROON-COEX F7) — never the node's own tail, its playlist
         from before a queue edit HQPlayer has yet to be handed, nor one only
@@ -6664,6 +6686,10 @@ class HqpBackend(PlayerBackend):
                 return False
         elif self._mirror == "tail" and self._tail_holds(playlist, layout, status):
             return True
+        elif self._mirror == "lost":
+            if self._edited and not self._reconverge_due:
+                # (a hand-over due reads the playlist itself)
+                self._holds_theirs(playlist, status, layout, expect=expect)
         elif left and self._mirror in ("step", "tail"):
             return self.lose_mirror("HQPlayer holds what Sautium left there, not the queue as it is now",
                                     by="behind", expect=expect)

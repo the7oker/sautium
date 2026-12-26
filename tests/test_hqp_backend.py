@@ -12643,6 +12643,15 @@ def _tail(mgr, b, fake):
     fake.commands.clear()
 
 
+def test_an_entry_of_theirs_before_the_track_that_plays_is_the_past_whoever_reads_it(fake, output, monkeypatch):
+    """The canary reads the playlist on the very tick a hand-over is due at:
+    the queue goes behind the entry that plays all the same, theirs before it
+    left where it is."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _tail(mgr, b, fake)
+
+
 def test_a_removal_of_the_slot_hqplayer_plays_lets_it_play_out(fake, output, listens, monkeypatch):
     """HQPlayer plays the queue's first slot, and the person removes that
     slot — the sheet a moment behind HQPlayer, or the assistant. Nothing
@@ -13812,7 +13821,7 @@ def test_a_play_press_whose_queue_emptied_takes_hqplayer_back_from_another_contr
     assert mgr._latest_status.get("state") == "stopped" and not mgr._latest_status.get("source")
 
 
-def _left_alone(mgr, b, fake, playlist, mirror="drift"):
+def _left_alone(mgr, b, fake, playlist):
     """Ticks on, the poller judging at every one: the playlist an edit
     elsewhere left stays as it is — nothing sent to mend it."""
     _polled(b)
@@ -13820,7 +13829,7 @@ def _left_alone(mgr, b, fake, playlist, mirror="drift"):
     assert _read_on(fake, lambda: _statuses_after(fake, n, 4), limit=8)
     assert not [c for c, _ in fake.commands[n:] if c in ("PlaylistRemove", "PlaylistAdd",
                                                          "PlaylistClear", "Stop")]
-    assert b._mirror == mirror and fake.playlist == playlist, (b._mirror, fake.playlist)
+    assert b._mirror == "drift" and fake.playlist == playlist, (b._mirror, fake.playlist)
 
 
 def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
@@ -13830,8 +13839,9 @@ def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
     The entry it reads is named by its URI — not the queue's — so nothing is
     removed by the place (the entry there plays on), nor is it taken for the
     node's own removal playing out: the removal is the queue's alone, the
-    mirror lost, as a play next has it — and on another controller's entry
-    the reconverge sends nothing."""
+    mirror lost, as a play next has it — and drifted (lost still till
+    2026-12-26) from the reconverge's read on, which finds an entry of
+    theirs and sends nothing."""
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
     mgr, b = output
     _unpolled(b)                            # no tick between the takeover and the removal
@@ -13844,7 +13854,7 @@ def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     assert b._mirror == "lost" and b._passing is None, b._mirror
     assert fake.track == 2 and fake.state == int(PlaybackState.PLAYING)
-    _left_alone(mgr, b, fake, left, mirror="lost")
+    _left_alone(mgr, b, fake, left)
 
 
 def test_a_removal_in_step_after_an_edit_in_hqplayers_own_window_never_removes_the_entry_playing(
@@ -15025,6 +15035,33 @@ def test_a_stream_landed_in_another_shape_takes_no_entry_of_theirs(fake, monkeyp
         b.shutdown()
 
 
+@pytest.mark.parametrize("state", ["playing", "stopped"])
+def test_an_entry_of_theirs_a_stream_found_is_known_as_theirs_at_once(fake, monkeypatch, state):
+    """The same with the poller reading on, and HQPlayer stops: a queue not
+    started right after leaves the playlist too, not only from the canary's
+    next turn, half a minute later."""
+    mgr, b, prov, toks = _streams_on_hqplayer(fake, monkeypatch, dropped=4)
+    try:
+        if state == "stopped":
+            assert b.stop()
+            _stopped(mgr, fake)
+        _polls(fake, 2)
+        with fake.world.stepping():
+            _their_entry(fake, 5)
+            left = list(fake.playlist)
+            b.stream_landed(toks[3], True)
+            assert _wait(lambda: b._mirror == "drift"), b._mirror
+            fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+            fake.world.reads(2)
+            n = len(fake.commands)
+            mgr.replace_queue([_item("E:/Music/A/08.flac", 8)], play=False)
+        _settled(fake, timeout=30)
+        assert _edits_sent(fake, n) == [] and fake.playlist == left, (fake.playlist, _edits_sent(fake, n))
+    finally:
+        prov.go.set()
+        b.shutdown()
+
+
 @pytest.mark.parametrize("files", [(1, 2, 3, 4), (1, 2)], ids=["a track added", "a track removed"])
 def test_a_hand_back_whose_own_adds_hqplayer_leaves_unanswered_comes_again(fake, output, monkeypatch, files):
     """Stopped, HQPlayer is given the queue back, stops answering at the first
@@ -15460,6 +15497,78 @@ def test_a_word_with_no_place_in_the_queue_moves_nothing_in_the_older_queue(fake
         assert not {c for c, _ in fake.commands[n:]} - _QUESTIONS
     finally:
         b.shutdown()
+
+
+_THEIR_LIST = ["file:///Elsewhere/a.flac", "file:///Elsewhere/b.flac"]
+
+
+@pytest.mark.parametrize("then", ["a queue not started", "a radio"])
+@pytest.mark.parametrize("plays", [True, False], ids=["read as it plays", "read stopped"])
+@pytest.mark.parametrize("lost", ["behind", "silence", "refusal"])
+def test_a_list_of_theirs_read_on_a_lost_mirror_is_left_till_a_play(fake, output, monkeypatch, lost, plays, then):
+    """The person puts a list of their own into HQPlayer's window, plays it
+    or not and stops, while the mirror is lost: to an older queue HQPlayer
+    went on with, to a silence, or — nothing due, only the canary reads it —
+    to a refusal. It is theirs from the read that finds it, playing or
+    stopped: a queue put together and not started, or a radio's start, leaves
+    it, and a Play takes HQPlayer back. Till 2026-12-26 the mirror stayed
+    lost there, and both cleared it."""
+    if lost == "refusal":
+        monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    b = _attached_again(mgr, b, [4, 5]) if lost == "behind" else b
+    try:
+        _polls(fake, 2)
+        with fake.world.stepping():
+            with fake._lock:
+                fake.playlist, fake.track, fake.position = list(_THEIR_LIST), int(plays), 0
+                if plays:
+                    fake.track_serial += 1
+                else:
+                    fake.state = int(PlaybackState.STOPPED)
+            if lost != "behind":
+                b.lose_mirror("HQPlayer did not take the queue", by=lost)
+            fake.world.reads(3)
+            assert b._mirror == "drift", (b._mirror, b._lost_by)
+            fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+            fake.world.reads(2)
+            n = len(fake.commands)
+            if then == "a radio":
+                mgr.clear_for_radio(lambda: None, station=lambda: None)
+            else:
+                mgr.replace_queue([_item("E:/Music/A/08.flac", 8)], play=False)
+        _settled(fake, timeout=30)
+        _polls(fake, 2)
+        assert fake.playlist == _THEIR_LIST and _edits_sent(fake, n) == [], (fake.playlist, _edits_sent(fake, n))
+        if then != "a radio":
+            assert b.play()
+            _settled(fake, timeout=30)
+            assert _read_on(fake, lambda: fake.playlist == [_A.format(8)] and b._mirror == "step"), fake.playlist
+    finally:
+        if lost == "behind":
+            b.shutdown()
+
+
+@pytest.mark.parametrize("lost", ["silence", "refusal"])
+def test_an_entry_of_theirs_before_a_tail_mirror_is_no_news_once_it_is_lost(fake, output, monkeypatch, lost):
+    """A Play took the playlist back behind the entry that plays; the person's
+    own entry before it stays, in a tail mirror. Lost, that one is the node's
+    still: an append made since goes to it, or waits for the next Play where
+    HQPlayer refused the queue whole."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _paused_on_theirs(fake, mgr, b, [_THEIR_ENTRY, _A.format(1), _A.format(2), _THEIR_MORE, _A.format(3)], track=2)
+    assert b.play()
+    assert _read_on(fake, lambda: b._mirror == "tail"), b._mirror
+    with fake.world.stepping():
+        b.lose_mirror("HQPlayer did not take the queue", by=lost)
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+        fake.world.reads(3)
+    if lost == "refusal":
+        assert b._mirror == "lost", b._mirror
+    else:
+        assert _read_on(fake, lambda: b._mirror == "tail"), b._mirror
+        assert fake.playlist == [_THEIR_ENTRY] + [_A.format(i) for i in (1, 2, 3, 4)], fake.playlist
 
 
 def test_the_older_queue_a_playing_hqplayer_goes_on_with_is_known_after_another_was_driven(fake, fake_b, output):

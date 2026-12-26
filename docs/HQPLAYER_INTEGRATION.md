@@ -995,9 +995,16 @@ comes after the control port answers again — so neither can end the wait.
     one that moved on is repaired at its next answer. Stopped, it takes the
     queue afresh. Nothing is sent where its playlist holds an entry the node
     never gave it (since 2026-12-25, B-649): drifted, the next Play takes
-    HQPlayer back. Playing or paused on an entry not ours, or on a file queued
-    at more than one slot, it stays lost; stopped there it takes the queue, at
-    no spot.
+    HQPlayer back — whatever lost the mirror, whether HQPlayer plays, and
+    whether a hand-over is due or not (`_holds_theirs`, the one place that says
+    so for the reconverge and the canary, since 2026-12-26: read as it played,
+    or with nothing due, it stayed lost, and the next queue not started was
+    sent over the person's list). What lies before a slot of the queue that
+    HQPlayer plays or pauses is the past, theirs too: a hand-over due goes
+    behind it, a tail mirror. Playing or paused on an entry of the node's the
+    queue has no slot of (an older queue's), or on a file queued at more than
+    one slot, HQPlayer is sent nothing and the mirror stays lost, the next
+    Play's; stopped there it takes the queue, at no spot.
 
     The hand-over has one owner at a time (since 2026-12-25, B-649, B-528): a
     play press under way; else the words and the start of the queue mutation
@@ -2299,7 +2306,7 @@ whose tail still holds — HQPlayer's own entries before the one it reads — st
 the node's: lost and reconverged at a return that may be a restart, kept at one
 that is not. The reconverge holds to the same
 rule whatever road lost the mirror (an add HQPlayer owed and carried out into
-Roon's playlist, no return at all): a stopped HQPlayer whose playlist holds an entry
+Roon's playlist, no return at all): an HQPlayer whose playlist holds an entry
 the node never gave — in a mirror lost from anything but a tail, or while a slot
 of the queue is gone from it, or with the queue holding none — drifts and is sent
 nothing; a tail mirror's own entries beside all of ours are taken afresh as before.
