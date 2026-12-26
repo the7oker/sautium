@@ -17953,6 +17953,34 @@ def test_a_next_in_a_radio_whose_seed_was_removed_before_hqplayer_reached_it_sta
                     ), (fake.playlist, fake.track)
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("under", ["a tap that builds", "a Next that builds", "between two tracks",
+                                   "between two, the stop read"])
+def test_a_play_in_a_radio_whose_seed_was_removed_before_hqplayer_reached_it_plays_the_radio(
+        fake, output, under, protocol):
+    """The radio keeps the track a start goes to, HQPlayer still builds it,
+    and the person removes it too: Play starts what the queue holds, the
+    radio's batch. It was taken for that start, and HQPlayer played the
+    removed track and the old list behind it."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _polls(fake, 2)
+    if under.startswith("between"):
+        _between_two_tracks(fake, b, read=under.endswith("read"))
+    else:
+        _another_rate(fake, 2)
+        assert b.select(2, "track-2") if under.startswith("a tap") else b.next()
+        _polls(fake, 1)
+    _a_radio(mgr)
+    assert mgr.remove(1, "track-2")
+    assert b.play(), b.refusal()
+    _settled(fake)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING)
+                    and fake.playlist[fake.track - 1:] == [f"file:///E:/Music/R/0{i}.flac" for i in (1, 2)],
+                    limit=20), (fake.playlist, fake.track)
+
+
 def test_a_next_that_waits_its_turn_behind_a_radios_clear_stays_out_of_the_old_list(fake, output, monkeypatch):
     """Next is pressed as the radio's clear goes, under a tap Status does not
     name yet: its turn come, the queue has left HQPlayer's list, and it counts

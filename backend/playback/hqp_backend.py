@@ -6542,8 +6542,18 @@ class HqpBackend(PlayerBackend):
         pressed = self.pressing()
         if pressed is not None:
             return bool(pressed)
+        return not self._taken() and self._watched_starts(play)
+
+    def _watched_starts(self, play: Optional[int]) -> bool:
+        """Is the attempt watched a start under way (diag.Attempt.under_way,
+        with `play`)? Not one whose track the queue holds no more, on a list
+        it has left: that start brings nothing of the queue, and a Play taken
+        for it left HQPlayer on the old list to its end."""
         att = self._attempt
-        return att is not None and not self._taken() and att.under_way(play=play)
+        if att is None or (self._left_behind() and att.target is not None
+                           and self._queue.index_of(att.target[0]) is None):
+            return False
+        return att.under_way(play=play)
 
     def _start_on_its_way(self) -> bool:
         """Is a start on its way into an HQPlayer read stopped just now? One
@@ -6624,8 +6634,7 @@ class HqpBackend(PlayerBackend):
                     return start is not None and (n is None or start.item.n > n)
         # No start of a mutation's, which holds words that start nothing — a
         # play next, a removal, a reorder: the attempt watched decides
-        att = self._attempt
-        return att is not None and att.under_way(play=n if word is None else word.n)
+        return self._watched_starts(n if word is None else word.n)
 
     def _plays_on(self, att: diag.Attempt) -> None:
         """The Play, or the tap, taken for a start that left HQPlayer paused
