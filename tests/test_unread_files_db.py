@@ -434,7 +434,8 @@ def test_a_renamed_file_keeps_its_row_and_all_that_names_it(cur, main_module, al
     assert _ids(cur) == ids and all(" - renamed" in name for name in _rows(cur))
     assert all(_queued(cur, t) == DONE for t in TITLES)
     assert _figures(main_module) == (5, 5, 5, 5, {})
-    listener.poll()
+    # a round trip: every notice committed before it is here, which a bare poll() may miss
+    listener.cursor().execute("SELECT 1")
     assert [n.channel for n in listener.notifies] == ["sautium_files_removed"]
     listener.close()
     (moved,) = rebind_origins([slot])
