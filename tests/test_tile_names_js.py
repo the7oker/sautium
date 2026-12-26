@@ -3,7 +3,8 @@ B-674), under Node on a page that runs app-shell's code as written
 (tests/dom_page.js): a Listening-history page heads each album's run of rows
 as that album's page does, and a row names its artist wherever the header has
 not said him; the editions' page writes MusicBrainz's credit, each name a
-link to its artist, "Various Artists" text. Skipped where Node is not."""
+link to its artist, "Various Artists" text; an address it had for what is now
+one album opens the album (TILE-GROUP-1). Skipped where Node is not."""
 
 import json
 import shutil
@@ -38,7 +39,7 @@ const { Window } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const win = new Window({ innerWidth: 360, innerHeight: 800 });
 const document = win.document;
-const opened = [];
+const opened = [], albums = [];
 const ctx = {
   window: win, document, console, encodeURIComponent,
   escapeHtml: s => String(s ?? ''),
@@ -48,6 +49,7 @@ const ctx = {
   fmtSessionDate: () => '', fmtDuration: () => '', fmtDurationLong: () => '', modeShort: m => m,
   outAnchor: () => '', wireDetailHandlers() {}, wireSessionDot() {}, followAlbumMarks() {}, goBack() {},
   navigateToEntity: (kind, id) => opened.push([kind, id]),
+  renderAlbum: async (_root, id) => { albums.push(id); },
   drawUnread(_screen, err) { throw err; }, httpError: r => new Error(String(r.status)),
   SVG_BACK: '', SVG_PLAY: '', SVG_RADIO: '', SVG_DISC: '', SVG_PLUS: '',
   fetch: async url => ({ ok: true, json: async () => input.pages[url] }),
@@ -75,6 +77,9 @@ vm.runInContext(input.code + '\nthis.__api = { renderSession, renderReleaseGroup
   out.links = [...root.querySelectorAll('[data-artist-id]')].map(el => el.textContent);
   root.querySelectorAll('[data-artist-id]').forEach(el => el.click());
   out.opened = opened;
+  await ctx.__api.renderReleaseGroup(document.createElement('div'), 'alone');
+  await ctx.__api.renderReleaseGroup(document.createElement('div'), 'two');
+  out.albums = albums;
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -107,6 +112,10 @@ def drawn():
         # `artist`: what the page before read
         "/api/release-groups/g": {"id": "g", "name": "Salt Flats", "credit": PAIR + VARIOUS,
                                   "artist": {"id": "v", "name": "Vela Strand"}, "editions": []},
+        "/api/release-groups/alone": {"id": "x", "name": "Salt Flats", "credit": PAIR,
+                                      "editions": [{"album_id": "x", "track_count": 9}]},
+        "/api/release-groups/two": {"id": "y", "name": "Salt Flats", "credit": PAIR,
+                                    "editions": [{"album_id": a, "track_count": 9} for a in "yz"]},
     }
     run = subprocess.run([NODE, "-e", DRIVER, str(PAGE)], input=json.dumps({"code": CODE, "pages": pages}),
                          capture_output=True, text=True, timeout=60)
@@ -137,3 +146,7 @@ def test_the_editions_page_links_every_name_of_the_credit_and_no_nobody(drawn):
     assert drawn["editions"] == "Vela Strand & Kael MorrowVarious Artists"
     assert drawn["links"] == ["Vela Strand", "Kael Morrow"]
     assert drawn["opened"] == [["artist", "v"], ["artist", "k"]]
+
+
+def test_an_address_of_editions_that_are_now_one_album_opens_the_album(drawn):
+    assert drawn["albums"] == ["x"]

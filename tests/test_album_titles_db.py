@@ -86,6 +86,37 @@ def _old_residual(title, group_name):
     return None
 
 
+def _old_same_group(a, b):
+    """release_groups._same_group as it stood, asked of every pair."""
+    if a["mbid"] and a["mbid"] == b["mbid"]:
+        return True
+    if a["loose"] or b["loose"] or not set(a["arts"]) & set(b["arts"]):
+        return False
+    return bool(release_match_key(a["title"]) and release_match_key(a["title"]) == release_match_key(b["title"])
+                or title_residual(a["title"], b["title"]) or title_residual(b["title"], a["title"]))
+
+
+def test_the_canon_reads_the_neighbours_it_read():
+    """The pairs are found by key since 2026-12-26 (TILE-GROUP-1), not each asked."""
+    rnd = random.Random(3)
+    names = ["Tide", "Tide", "Night", "The Night", "÷", "CD 2", "", "Берег", "春の歌", "Tide & Night"]
+    marks = ["", "", " (Live)", " [2003]", " - Live", ": Two", " (Deluxe Edition)", " (Disc 1)", " Disc 2", "()", " ( )",
+             " – Remixes (Vol. 1)", "（ライブ）", " (Deluxe) (Live)", " -", " (Live) "]
+    for _ in range(3000):
+        rows = [{"id": str(n), "title": rnd.choice(names) + rnd.choice(marks) + rnd.choice(["", "", rnd.choice(marks)]),
+                 "mbid": rnd.choice([None, None, None, "g1", "g2"]), "loose": rnd.random() < .05,
+                 "arts": rnd.sample("abc", rnd.choice([0, 1, 1, 2]))} for n in range(rnd.randint(2, 9))]
+        parts = [{n} for n in range(len(rows))]
+        for n, a in enumerate(rows):
+            for k in range(n):
+                x, y = (next(p for p in parts if i in p) for i in (n, k))
+                if x is not y and _old_same_group(a, rows[k]):
+                    parts.remove(y)
+                    x |= y
+        assert sorted(sorted(int(a["id"]) for a in c) for c in release_groups.edition_clusters(rows)) \
+            == sorted(map(sorted, parts)), rows
+
+
 def test_no_ascii_title_with_a_letter_or_a_digit_changed_its_key():
     titles = [t for t in _ascii_titles(1, 40000) if re.search("[A-Za-z0-9]", t)]
     assert len(titles) > 35000
@@ -723,12 +754,11 @@ def test_the_missing_albums_of_every_script_are_offered(cur):
         assert cur.fetchone()["titles"] == sorted(set(all_) - set(owned))
 
 
-def test_the_tiles_of_an_artist_are_his_albums():
-    rows = [{"id": str(n), "title": t, "musicbrainz_id": None} for n, t in enumerate(
-        ["Берег", "Берег (Deluxe Edition)", "Повінь (Live)", "春の歌", "春の歌（ライブ）", "秋の月", "÷", "×"])]
-    got = release_groups.collapse_to_groups(rows, artist_id=str(artist_uuid(BAND)))
-    assert {r["title"]: r["edition_count"] for r in got} == {
-        "Берег": 2, "Повінь (Live)": 1, "春の歌": 2, "秋の月": 1, "÷": 1, "×": 1}
+def test_the_titles_of_every_script_say_whose_group_an_album_may_have():
+    rows = [{"id": t, "title": t, "arts": [str(artist_uuid(BAND))]} for t in
+            ["Берег", "Берег (Deluxe Edition)", "Повінь (Live)", "春の歌", "春の歌（ライブ）", "秋の月", "÷", "×"]]
+    assert [[a["id"] for a in c] for c in release_groups.edition_clusters(rows)] == [
+        ["Берег", "Берег (Deluxe Edition)"], ["Повінь (Live)"], ["春の歌", "春の歌（ライブ）"], ["秋の月"], ["÷"], ["×"]]
     assert [release_groups.simplify_edition_name(*a) for a in (
         ("Берег (Повна версія)", "Берег"), ("春の歌（ライブ）", "春の歌"), ("Берег", "Берег"), ("Повінь (Live)", "Берег"))] \
         == ["Повна версія", "ライブ", None, "Повінь (Live)"]
