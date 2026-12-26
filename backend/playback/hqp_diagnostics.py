@@ -362,7 +362,7 @@ class Attempt:
         with _lock:
             # An advance stops by its first tick: HQPlayer decides after its tail
             if (self.stop_asked or self.t0 is None or self.advance is not None or not self.ticks
-                    or started(self.ticks, None, self.meter, self.take, self.seeks)
+                    or started(self._of_its_own(), None, self.meter, self.take, self.seeks)
                     or self._yet_to_take()):
                 return False
             last = self.ticks[-1]
@@ -436,7 +436,7 @@ class Attempt:
         started a play), or it has yet to take the start (_yet_to_take: a
         build it answers through). Refused or closed is HQPlayer away, judged
         at the window. Called under _lock."""
-        if started(self.ticks, self._serial(), self.meter, self.take, self.seeks):
+        if started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks):
             return False
         last_tick = self.ticks[-1] if self.ticks else None
         last_miss = self.misses[-1] if self.misses else None
@@ -506,7 +506,7 @@ class Attempt:
     def moved(self) -> bool:
         """HQPlayer started it: audio left (started)."""
         with _lock:
-            return started(self.ticks, self._serial(), self.meter, self.take, self.seeks)
+            return started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)
 
     def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False) -> bool:
         """Its start is under way: nothing ended it, HQPlayer has not started
@@ -527,7 +527,7 @@ class Attempt:
             if of is not None and (self.target is None or self.target[0] is not of[0]
                                    or self.target[1] != float(of[1])):
                 return False
-            return not started(self.ticks, self._serial(), self.meter, self.take, self.seeks)
+            return not started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)
 
     def heard_at(self, serial: Optional[int]) -> Optional[float]:
         """When the meter heard the start of the take `serial` names
@@ -536,6 +536,15 @@ class Attempt:
         take of the window."""
         with _lock:
             return heard_start(self.ticks, serial, self.meter, self.take)
+
+    def _of_its_own(self) -> list:
+        """Its ticks but those of the entry it left: sent to another entry
+        while one played, HQPlayer may name that one, on the take before the
+        command (serial_before), for a status or more. Called under _lock."""
+        jumped = self.from_playing and any(s["command"] == "SelectTrack" for s in self.steps)
+        if not jumped or self.serial_before is None:
+            return self.ticks
+        return [t for t in self.ticks if t["state"] != "playing" or t.get("serial") != self.serial_before]
 
     def _serial(self) -> Optional[int]:
         """An advance's take; None for a play. Called under _lock."""

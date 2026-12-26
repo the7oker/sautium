@@ -2805,7 +2805,9 @@ stays at 0, its sound from its first after the take that ran its length
 moves judges the end itself. The entry a jump leaves, sounding on for a
 moment past the take, and a build or a tail before the entry's first
 sound are none of it, and a status of that entry read before the new
-one's first sound moves no position. So the window lasts to the
+one's first sound moves no position — nor is one on the take
+before the jump a start of the new one (since 2026-12-26; HQPlayer 5 names no
+take). So the window lasts to the
 attempt's close: the meter sees an
 end its Status may not show. A start window does not ask a port that
 refused at this attach again (HQPlayer's return or the next attach does),

@@ -508,6 +508,28 @@ def test_the_start_signal_counts_an_advances_own_take_only():
     assert not diag.started([tick("stopped", 0.0, 5), tick("playing", 2.0, 6)], 5)
 
 
+def test_a_status_of_the_track_a_jump_left_is_no_start_of_the_new_one():
+    """HQPlayer answers a jump from the track it plays, and its status names
+    that one, on the take before, for a read or two more: the start is under
+    way till a status names a take of its own."""
+    def playing(serial, track, position):
+        return SimpleNamespace(**{**vars(_stopped_status(serial)), "track_index": track, "position": position})
+    att = diag.Attempt(intent="select", slot=2)
+    att.tick(playing(4, 1, 120.0), "playing", 9.0)
+    att.record(CommandOutcome(10.0, "h", 1, "SelectTrack", {"index": "2"}, "OK", sent=9.9, at=10.0))
+    att.tick(playing(4, 1, 121.0), "playing", 10.2)
+    att.tick(playing(4, 1, 121.5), "playing", 10.7)
+    assert att.under_way() and not att.moved()
+    att.tick(playing(5, 2, 1.5), "playing", 12.2)
+    assert att.moved() and not att.under_way()
+    # a Play that resumes a paused track moves no take: its status is the start's
+    resumed = diag.Attempt(intent="play", slot=1)
+    resumed.tick(playing(4, 1, 120.0), "paused", 9.0)
+    resumed.record(CommandOutcome(10.0, "h", 1, "Play", {}, "OK", sent=9.9, at=10.0))
+    resumed.tick(playing(4, 1, 121.0), "playing", 10.7)
+    assert resumed.moved()
+
+
 def test_a_start_hqplayer_has_yet_to_take_is_watched_past_the_window_and_one_it_stopped_is_under_way_no_more():
     def playing(serial):
         return SimpleNamespace(**{**vars(_stopped_status(serial)), "track_index": 1})
