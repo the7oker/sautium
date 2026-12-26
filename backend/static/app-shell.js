@@ -7324,7 +7324,8 @@
 
   function discographyNoteHtml(waits) {
     if (waits === 'network') return `<p class="card-note" data-discography-pending>${discographyPendingText()}</p>`;
-    return waits ? '<p class="card-note">Discography is on its way.</p>' : '';
+    return waits
+      ? '<p class="card-note">Discography is on its way: MusicBrainz is being asked about each album.</p>' : '';
   }
 
   /* An artist's missing albums while his page is open: asked of the node now,

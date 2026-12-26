@@ -70,6 +70,9 @@ def _page(run: str):
     return json.loads(out.stdout)
 
 
+ASKED_OF_MB = "Discography is on its way: MusicBrainz is being asked about each album."
+
+
 def test_the_end_of_his_discography_brings_the_albums_to_the_open_page():
     out = _page(r"""async () => {
       const out = [];
@@ -81,7 +84,7 @@ def test_the_end_of_his_discography_brings_the_albums_to_the_open_page():
       await word({ ids: ['a1'] }); out.push(asked);               // nothing waits: asked no more
       return out;
     }""")
-    assert out == [["the network", False, []], 1, ["Discography is on its way.", False, []],
+    assert out == [["the network", False, []], 1, [ASKED_OF_MB, False, []],
                    ["", True, ["Low", "Heroes"]], [ASK] * 3]
 
 
@@ -95,7 +98,7 @@ def test_a_word_during_an_ask_is_taken_after_it_and_a_lost_answer_waits_for_the_
       await word({ all: true }); await answer(null, 'Low'); out.push([asked.length, shown()]);
       return out;
     }""")
-    assert out == [1, 2, [2, ["Discography is on its way.", False, []]], [3, ["", True, ["Low"]]]]
+    assert out == [1, 2, [2, [ASKED_OF_MB, False, []]], [3, ["", True, ["Low"]]]]
 
 
 def test_a_page_left_asks_no_more():
