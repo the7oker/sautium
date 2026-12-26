@@ -1666,8 +1666,9 @@ the owner's design.
   steps and read 0.0 at every pause of the lab run. The resume waits for
   the meter's first frame (the build's end). The onset and the end are a
   frame's own time in its read plus Status's `output_delay` for the
-  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM (but see below: Status's
-  `output_delay` is not always the real one); a read the reader came to
+  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM, the spread between plays
+  and never the distance from the truth (see below: `output_delay` is a
+  reckoned figure); a read the reader came to
   late reads late (a check long: since AB-3 a pair round uncounted), and
   each slip in the record
   (`hqp_ab_slips`) says what read it.
@@ -1682,6 +1683,30 @@ the owner's design.
   and whether Status's figure converges through a play, is open (B-319).
   On the development machine SDM sinc-L's start (12.6 s) leaves it out of
   a sitting anyway.
+- **`output_delay` is reckoned, not measured** (2026-12-26, AB-BAR-1, the
+  records of AB-1's and AB-3's lab evenings read again): on HQPlayer's null
+  output it names the same figure to the microsecond as through a network
+  adapter, 1.000 s and the filter's own (1.001315 s, 3.229092 s). Against
+  the capture's own clock (PCM 16x, engines 6.3.3 and 6.4.2, a network
+  adapter into a loopback device) the sound left about 0.4 s after the
+  moment the sitting reckons for a resumed fragment and about 0.1 s after
+  it for one begun with no lead, whose first frame reaches the meter about
+  0.3 s late (HQPlayer fills its buffers at a Play). What another way to
+  the DAC adds or takes is not measured. An error that is the way's own is the same for every
+  filter, so it falls out of the silence between two fragments; it moves
+  the sheet's bar, and the first silence after a tap. No fragment is cut
+  by it: a fragment's end is the meter's quiet and Status stopped, never a
+  reckoned moment (in those captures at least 1.3 s after the sound was
+  out on 6.4.2; on 6.3.3, for a short filter, 0.04–0.09 s).
+- **The sheet's bar** (since 2026-12-26, AB-BAR-1): each fragment heard has
+  a number and the moment its sound leaves the output on the sitting's
+  clock (`sounding`: `play`, `at_s`, `length_s`), said when its first
+  sound shows on the meter, in the hold's progress on the status stream
+  and in the view, each with that clock's time as it is made (`clock_s`).
+  The page bounds the distance between the two clocks by when each reading
+  was asked for and came, so the bar needs no answer to start, a slow link
+  does not move it, and a sheet opened in the middle of a fragment stands
+  where the sound is.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   after Start since 2026-12-10 (AB-5; before the sheet until then) — plays every filter the sitting may play once and
   measures its delay, its start, its resume's way to the output and how
