@@ -1567,7 +1567,19 @@ layer's artists, in batches too, for its stamp reads the groups of the whole
 pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
-are not seen yet: what an import brings while the pass runs is due. A batch
+are not seen yet: what an import brings while the pass runs is due. An album
+still arriving (`content.arriving_albums`) is left by a watcher's pass and
+the trigger's, and taken as it stands by a whole pass a person's scan, the
+start, a Rescan or a loaded dump runs: once, and again when that changed
+(`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
+pass took all their artists, 170 at each press of Scan on one library). The
+pass keeps when it began and what MusicBrainz's rows were (`user_settings`,
+`canon.arriving_asked`), and all its marks say a moment before that. So the
+next one asks an artist of such an album where he is marked later than that
+(a pass that leaves the album had him), where a file of it is newer, or all
+of them where MusicBrainz's rows are others. Files that went leave nothing
+newer behind: what removes them or moves them to another album clears the
+marks of those who stay, in its transaction (`files_went`). A batch
 holds its artists at 'epoch', which is due to every reader, and marks only
 those still there, so a wake (NULL) that comes meanwhile stays one. The
 track layer holds its artists anew, for the group that woke one since is

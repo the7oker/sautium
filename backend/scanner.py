@@ -1748,8 +1748,11 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     album their own group does not name (canon.album_titles): none is what a
     group's album is found by before it has moved."""
     if db is None:
+        from canon.content import files_went
         with get_db_context() as db:
+            left = _albums_of(db, moves)
             moved = move_albums(moves, sink, touched_albums, db, apart)
+            files_went(db, left)
             name_by_discs(db, touched_albums | _albums_of(db, moves), touched_albums)
             db.commit()
         return moved
@@ -3356,6 +3359,8 @@ class LibraryScanner:
                         DELETE FROM albums al WHERE al.id = ANY(CAST(:aids AS uuid[]))
                           AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
                     """), {"aids": [str(a) for a in affected_albums]})
+                    from canon.content import files_went
+                    files_went(db, affected_albums)
                     name_by_discs(db, affected_albums)
 
                 db.commit()
@@ -4251,6 +4256,8 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
+        from canon.content import files_went
+        files_went(db, albums_named)
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)

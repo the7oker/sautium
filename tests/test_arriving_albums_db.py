@@ -22,7 +22,7 @@ if str(BACKEND) not in sys.path:
 pytest.importorskip("psycopg2")
 
 from canon import content, post_import  # noqa: E402
-from tests.test_library_reread_db import _clean, _flac, _scan, template  # noqa: E402,F401
+from tests.test_library_reread_db import _clean, _flac, _scan, _tag, template  # noqa: E402,F401
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
 from uuid_utils import album_uuid, artist_uuid  # noqa: E402
 
@@ -75,6 +75,41 @@ def test_a_watcher_s_canon_leaves_an_arriving_album_and_an_explicit_one_takes_it
     assert watched == {_album("Y")}
     taken = {a["album_id"] for a in content.resolve_artist(aid, "Aurora")["albums"]}
     assert taken == {_album("X"), _album("Y")}
+
+
+@pytest.mark.parametrize("how", ["removed", "retagged", "all retagged", "a sheet cut it"])
+def test_files_that_leave_an_arriving_album_wake_who_is_on_it(cur, library, template, how):
+    """Nothing left behind is newer for it, and it is not what the canon was
+    asked with. A whole one loses its files as quietly: it arrives from then."""
+    _clean(cur)
+    lp = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", f"Singer {i}", "LP", albumartist="Aurora",
+                track=f"{i}/4") for i in (1, 2, 3, 4)]
+    _flac(template, library / "B" / "Plain" / "01.flac", "P1", "Birch", "Plain", track=1)      # declares nothing
+    _flac(template, library / "B" / "Plain" / "02.flac", "P2", "Birch", "Plain", track=2)
+    _scan()
+    cur.execute("UPDATE artists SET last_mb_sync = clock_timestamp()")
+    if how == "removed":
+        cur.execute("SELECT id FROM media_files WHERE file_path LIKE '%/LP/01.flac' OR file_path LIKE '%/Plain/01.flac'")
+        import scanner
+        gone = [i for i, in cur.fetchall()]
+        scanner._prune_files(gone, scanner._prune_stats(), dry_run=False, progress_cb=None, cancel_check=None)
+    elif how == "a sheet cut it":
+        (library / "A" / "LP" / "01.cue").write_text(
+            'PERFORMER "Singer 1"\nTITLE "Another"\nFILE "01.flac" WAVE\n'
+            '  TRACK 01 AUDIO\n    TITLE "S1"\n    INDEX 01 00:00:00\n'
+            '  TRACK 02 AUDIO\n    TITLE "S2"\n    INDEX 01 00:01:00\n')
+        _scan()
+    else:
+        for n, f in enumerate(lp if how == "all retagged" else lp[2:], 1):
+            _tag(f, album="Another", tracknumber=f"{n}/4")
+        _scan()
+    cur.execute("""SELECT DISTINCT ar.name FROM artists ar JOIN track_artists ta ON ta.artist_id = ar.id AND ta.role = 'primary'
+                     JOIN media_files f ON f.track_id = ta.track_id
+                    WHERE ar.last_mb_sync IS NULL OR f.content_at > ar.last_mb_sync ORDER BY 1""")
+    gone = {"Singer 1"} if how == "removed" else set()
+    assert {n for n, in cur.fetchall()} == {f"Singer {i}" for i in (1, 2, 3, 4)} - gone
+    if how == "retagged":
+        assert content.arriving_albums([_album("LP"), _album("Another")]) == {_album("LP"), _album("Another")}
 
 
 def test_the_ai_tier_waits_for_an_explicit_scan_and_then_takes_the_deferred_files(cur):

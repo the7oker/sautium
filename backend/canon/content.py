@@ -19,10 +19,12 @@ The artist's candidate recordings are materialised ONCE into a session TEMP TABL
 Read-only `resolve_artist`; apply is separate. Indexes: `mb_recording(artist_credit)`,
 `mb_recording(gid)`, `mb_track(recording)`, `mb_artist(lower(name))`.
 """
+import json
 import logging
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Optional
 
 import psycopg2.extras
@@ -31,7 +33,7 @@ from sqlalchemy import text as _sql
 import mb_backend as mb
 from database import SessionLocal
 from album_identity import dir_disc as _dir_disc
-from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
+from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches, transaction
 from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm, versions
@@ -1098,6 +1100,27 @@ def arriving_albums(album_ids) -> set:
                 out.add(album)
                 break
     return out
+
+
+def files_went(db, album_ids) -> int:
+    """Albums some files of which left them — removed, or tagged into another
+    album: the artists of an album that has others, whose files declare
+    positions, are due again, in the caller's transaction. It is still arriving
+    by its own files' words from here on, and was decided with files it has no
+    more; of those that stay none is newer for it. Returns how many artists."""
+    woken = 0
+    for part in id_batches(sorted({str(a) for a in album_ids})):
+        woken += db.execute(_sql("""
+            UPDATE artists ar SET last_mb_sync = NULL
+             WHERE ar.last_mb_sync IS NOT NULL AND ar.id IN (
+                   SELECT ta.artist_id FROM albums a
+                     JOIN album_variants av ON av.album_id = a.id JOIN media_files f ON f.album_variant_id = av.id
+                     JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+                    WHERE a.id = ANY(CAST(:a AS uuid[])) AND NOT a.loose AND EXISTS (
+                          SELECT 1 FROM album_variants y JOIN media_files x ON x.album_variant_id = y.id
+                           WHERE y.album_id = a.id AND (x.track_total IS NOT NULL OR x.disc_total IS NOT NULL)))"""),
+            {"a": part}).rowcount
+    return woken
 
 
 # The names an album (`a`, its copies `av` that hold files) goes by: its files'
@@ -3867,6 +3890,64 @@ _CANON_CLOCK_SQL = """
       FROM pg_stat_activity
      WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()"""
 
+# What the last whole pass that took the arriving albums as they stood wrote of
+# itself (user_settings): `since`, the clock it began at, and `mb_data`,
+# MusicBrainz's rows then (mb_backend.MB_DATA_MARK_SQL)
+ARRIVING_ASKED_KEY = "canon.arriving_asked"
+
+# The artists of the albums that arrive (`albums`), due again: of an album a
+# file of which came or changed since that pass, and those a pass has marked
+# since — one that leaves such albums (a watcher's, the trigger's), whatever
+# woke him for it. Every one where MusicBrainz's rows are others now (`anew`)
+_WAKE_THE_ARRIVING_SQL = """
+    WITH f AS (
+        SELECT av.album_id, mf.track_id, max(mf.content_at) OVER (PARTITION BY av.album_id) AS came
+          FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
+         WHERE av.album_id = ANY(%(albums)s::uuid[])),
+    his AS (
+        SELECT ta.artist_id, max(f.came) AS came
+          FROM f JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+         GROUP BY ta.artist_id)
+    UPDATE artists ar SET last_mb_sync = NULL FROM his
+     WHERE ar.id = his.artist_id AND ar.last_mb_sync IS NOT NULL
+       AND (%(anew)s OR greatest(his.came, ar.last_mb_sync) >= %(since)s::timestamptz)"""
+
+
+def _ask_the_arriving() -> datetime:
+    """The artists of the albums still arriving (arriving_albums) that are not
+    asked yet as they stand: their marks cleared. Returns the time every mark
+    of the pass that calls it will say, a moment before the clock it leaves
+    for the next.
+
+    An album that never becomes whole is asked as it stands once, and again
+    when that changed: a file of it came or changed (content_at), files of it
+    went (files_went), MusicBrainz's rows here are others, or a pass that
+    leaves such albums has decided its artist since. That a scan ended is no
+    cause (until 2026-12-26 it was: each press took every such artist, B-670).
+
+    The marks are cleared in the transaction that writes the clock, so a pass
+    cut anywhere leaves whom it did not reach due by his own mark, to whichever
+    pass is next; where that one leaves the album, its mark is no older than
+    the clock, and the next that takes such albums takes this one."""
+    began = db_query_one(_CANON_CLOCK_SQL)["since"]
+    albums = arriving_albums(r["id"] for r in db_query("""
+        SELECT DISTINCT av.album_id::text AS id FROM album_variants av
+          JOIN media_files mf ON mf.album_variant_id = av.id
+         WHERE mf.track_total IS NOT NULL OR mf.disc_total IS NOT NULL"""))
+    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(mb.MB_DATA_MARK_SQL)
+        mb_data = cur.fetchone()["v"]
+        cur.execute("""SELECT (value->>'since')::timestamptz AS since, value->>'mb_data' AS mb_data
+                         FROM user_settings WHERE key = %s""", (ARRIVING_ASKED_KEY,))
+        last = cur.fetchone()
+        cur.execute(_WAKE_THE_ARRIVING_SQL, {"albums": sorted(albums), "since": last and last["since"],
+                                             "anew": last is None or last["mb_data"] != mb_data})
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP""",
+                    (ARRIVING_ASKED_KEY, json.dumps({"since": began.isoformat(), "mb_data": mb_data})))
+    return began - timedelta(microseconds=1)
+
+
 # The copies of the artists' tracks …
 _COPIES_OF_SQL = """
     SELECT DISTINCT f.album_variant_id AS v FROM owned_files f
@@ -3886,6 +3967,7 @@ class _Pass:
     st: dict
     artist_ids: Optional[list]
     take_arriving: bool
+    began: Optional[datetime] = None                # what every mark will say, of a whole pass that takes the arriving
     since: dict = field(default_factory=dict)       # what each artist's mark will say (_hold)
     waiting: set = field(default_factory=set)       # his decisions wait for MusicBrainz's answers
     again: set = field(default_factory=set)         # an import changed a copy his lift waited for (_lift)
@@ -3918,7 +4000,7 @@ def _hold(p: _Pass, artists: list, track_layer: bool = False) -> list:
     is held anew. One who has an album, or was brought one meanwhile, keeps
     the hold of his batch and any wake that came: the cascade has not seen it.
     So does everyone on a node fed by slices, where one may have come."""
-    clock = db_query_one(_CANON_CLOCK_SQL)["since"]
+    clock = p.began or db_query_one(_CANON_CLOCK_SQL)["since"]
     rows = db_query(f"""
         WITH here AS (
             SELECT ar.id, EXISTS (SELECT 1 FROM album_artists aa
@@ -4217,7 +4299,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
 
     MB-OPTIONAL — a NO-OP without the local dump (sync/enrich proceed on tier-3 deterministic
     names; MB never blocks). Idempotent, in batches (CANON_BATCH), each whole with its settle:
-    an artist's mark (last_mb_sync) is the time read before the batch read his files, and the
+    an artist's mark (last_mb_sync) is a time read before the batch read his files — the
+    pass's beginning, where it is whole and takes the arriving albums —, and the
     last thing the batch writes, so a stable re-scan is free, a file that came meanwhile is
     still due, and a cut leaves its batch to retry (L2, M4). On a node fed by slices, an artist the
     MB rows here name no candidate for, and whose name no slice has answered yet
@@ -4235,26 +4318,16 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     `take_arriving` False (a scan a folder watcher started, the canon
     trigger, the background distill) leaves the
     albums still arriving by their own files' words to a later pass; True
-    (an explicit scan, the node's start) takes them as they are — with the
-    artists that hold them, whose watermark the earlier pass stamped."""
+    (an explicit scan, the node's start) takes them as they are, and whole —
+    `artist_ids` none — asks again for those not asked yet as they stand
+    (_ask_the_arriving)."""
     if not mb.LOCAL_DUMP:
         mb.refresh()   # the dump may have been loaded since this process started
         if not mb.LOCAL_DUMP:
             return {"skipped": "no local MB dump", "artists": 0}
 
     va = _canonicalize_va()   # cheapest layer first
-    if take_arriving and artist_ids is None:
-        waiting_albums = arriving_albums(r["id"] for r in db_query("""
-            SELECT DISTINCT av.album_id::text AS id FROM album_variants av
-              JOIN media_files mf ON mf.album_variant_id = av.id
-             WHERE mf.track_total IS NOT NULL OR mf.disc_total IS NOT NULL"""))
-        if waiting_albums:
-            woken = list(woken) + [r["a"] for r in db_query("""
-                SELECT DISTINCT ta.artist_id::text AS a FROM track_artists ta
-                  JOIN media_files mf ON mf.track_id = ta.track_id
-                  JOIN album_variants av ON av.id = mf.album_variant_id
-                 WHERE ta.role = 'primary' AND av.album_id = ANY(%(ids)s::uuid[])""",
-                {"ids": list(waiting_albums)})]
+    began = _ask_the_arriving() if take_arriving and artist_ids is None else None
 
     # Track-owned, not album-owned: an artist whose only presence is a track or
     # two on someone else's compilation has no album_artists row at all, yet is
@@ -4293,7 +4366,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0, "regrouped": 0, "unanswered": 0,
           "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
           "va": va, "errors": 0, "held_groups_kept": 0}
-    p = _Pass(st, artist_ids, take_arriving)
+    p = _Pass(st, artist_ids, take_arriving, began)
     from desktop.p2p import mb_slice_queries
     for batch in _batches(pending):
         batch = _hold(p, batch)
