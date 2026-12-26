@@ -104,10 +104,10 @@ def say(text: str = "") -> None:
 
 
 def run(args: List[str], *, timeout: int = 120, check: bool = False, cwd: Path = None,
-        stdin: bytes = None) -> subprocess.CompletedProcess:
+        stdin: bytes = None, env: Dict[str, str] = None) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(args, cwd=str(cwd or ROOT), input=stdin, capture_output=True,
-                              timeout=timeout, check=check)
+                              timeout=timeout, check=check, env=env)
     except FileNotFoundError:
         return subprocess.CompletedProcess(args, 127, b"", f"{args[0]}: not found".encode())
     except subprocess.TimeoutExpired:
@@ -336,7 +336,14 @@ def backend_ids(*status: str) -> List[str]:
     """The backend service's own containers — never a one-off `compose run
     backend` (an identity's import, a restore), which `compose ps` lists
     under the service as well: compose's own label tells them apart."""
-    listed = run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"])
+    # Compose refuses the Linux file whole while .env names no music folder,
+    # and the first setup asks what runs before it has written one: it is
+    # asked with the folder the setup will name (from 2026-12-01 to
+    # 2026-12-27 every new Linux install stopped here)
+    env = None
+    if not agent.read_env(ROOT / ".env").get("MUSIC_LIBRARY_PATH"):
+        env = {**os.environ, "MUSIC_LIBRARY_PATH": NO_LIBRARY}
+    listed = run(agent.compose_cmd(ROOT) + ["ps", "-q", *status, "backend"], env=env)
     if listed.returncode != 0:
         raise Stop("docker compose could not say what runs: " + node_said(listed))
     ids = out(listed).split()

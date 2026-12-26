@@ -58,6 +58,7 @@ def _load():
 
 setup = _load()
 automount_stale = setup.automount_stale       # the function itself, where a fixture replaces it
+node_running = setup.node_running             # the same
 power_read = setup.power_read
 
 
@@ -700,6 +701,51 @@ def test_a_first_run_makes_a_node_that_picks_its_folder(machine_ready, tmp_path)
     assert setup.held_roots(machine_ready.root / "host" / "compose.roots.yml") == [str(music), setup.AUTOMOUNT_BASE]
     assert machine_ready.ran == ["build", "start", ("screen", "nano")]
     assert setup.load_state()["done"] is True
+
+
+# Compose as far as the setup meets it before the node's first start: every
+# command reads the file first, and a ${NAME:?words} with no value in the
+# environment or .env refuses it — words for words as Compose 2.24 to 5.8 do
+COMPOSE_AS_IT_READS = r"""#!{python}
+import os, re, sys
+from pathlib import Path
+args = sys.argv[1:]
+env = Path(".env")
+lines = env.read_text().splitlines() if env.is_file() else []
+held = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+named = args[2:3] if args[1:2] == ["-f"] else held["COMPOSE_FILE"].split(":")
+for name, words in re.findall(r"^\s*- \$\{{(\w+):\?([^}}]*)\}}", Path(named[0]).read_text(), re.M):
+    if not os.environ.get(name, held.get(name)):
+        sys.exit("error while interpolating services.backend.volumes.[]: required variable "
+                 f"{{name}} is missing a value: {{words}}")
+Path("asked").write_text(" ".join(args))
+"""
+
+
+@pytest.mark.parametrize("written", [None, "", "MUSIC_LIBRARY_PATH=\n"],
+                         ids=["no .env", "an empty one", ".env.example's own line"])
+def test_the_first_run_asks_what_runs_before_env_names_a_music_folder(machine_ready, monkeypatch, tmp_path, written):
+    """Every new Linux install stopped at "docker compose could not say what
+    runs" from 2026-12-01 to 2026-12-27: the setup asked compose before it
+    had written the line without which compose reads no file, and each test
+    of the whole run had its own answer to that question."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(COMPOSE_AS_IT_READS.format(python=sys.executable))
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.delenv("MUSIC_LIBRARY_PATH", raising=False)
+    root = machine_ready.root
+    shutil.copy(Path(setup.__file__).resolve().parents[1] / setup.COMPOSE_FILE, root)
+    if written is not None:
+        (root / ".env").write_text(written)
+    refused = subprocess.run(["docker", "compose", "-f", setup.COMPOSE_FILE, "ps"], cwd=root, capture_output=True)
+    assert refused.returncode == 1 and b"required variable MUSIC_LIBRARY_PATH" in refused.stderr
+    monkeypatch.setattr(setup, "node_running", node_running)
+    assert setup.main(["--yes"]) == 0
+    assert (root / "asked").read_text() == "compose -f docker-compose.pi.yml ps -q --status running backend"
+    assert machine_ready.ran == ["build", "start", ("screen", "nano")]
+    assert setup.agent.read_env(root / ".env")["MUSIC_LIBRARY_PATH"] == setup.NO_LIBRARY
 
 
 def _findmnt(answers):
