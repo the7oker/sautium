@@ -489,7 +489,13 @@ class FakeHqp:
     def end_silence(self, seconds: float = 0.0) -> None:
         """The silence it is in, a build's among them, ends `seconds` from now."""
         with self._order:
-            self._silent_until = self.clock.monotonic() + seconds
+            was, self._silent_until = self._silent_until, self.clock.monotonic() + seconds
+            with self._lock:
+                # A command it holds is due then too: said here, or the test's
+                # clock steps past it before the command's own thread wakes
+                for conn, what in self._holding.items():
+                    if what == ("until", was):
+                        self._holding[conn] = ("until", self._silent_until)
             self._order.notify_all()
 
     def _log_wire(self, conn: int, what: str, command) -> None:
