@@ -369,7 +369,7 @@ into `history.state`. The routes:
 #<tab>/artist/<uuid>         → Artist detail
 #<tab>/artist/<uuid>/<mbid>  → Artist detail, one namesake selected
 #<tab>/album/<uuid>          → Album detail
-#<tab>/release-group/<uuid>  → Release group (its editions)
+#<tab>/release-group/<uuid>  → Release group (a record's editions; one album alone opens as the album)
 #<tab>/genre/<uuid>          → Genre detail
 #<tab>/session/<uuid>        → Listening session
 #friends                     → Friends list
