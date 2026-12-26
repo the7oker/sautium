@@ -11,6 +11,7 @@ On a real PostgreSQL built from the migrations, on a node with the dump and on
 one fed by slices; the names are made up. Skipped without a cluster."""
 
 import logging
+import shutil
 import sys
 from pathlib import Path
 
@@ -27,6 +28,7 @@ pytest.importorskip("sqlalchemy")
 from mb_fakes import gid  # noqa: E402
 from tests.test_canon_takes_db import node  # noqa: E402,F401
 from tests.test_copy_removal_db import library  # noqa: E402,F401
+from tests.test_library_reread_db import _flac, _tag, template  # noqa: E402,F401
 
 LEAD, OTHERS = "Vesper Lane", ("Ingrid Moss", "Harbour Choir")
 TAG = "Vesper Lane, Ingrid Moss & Harbour Choir"
@@ -171,9 +173,51 @@ def test_it_stays_one_card_whatever_comes_after(node):  # noqa: F811
     assert node.cur.fetchall() == before
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="no ffmpeg")
+def test_files_read_again_and_tagged_otherwise_find_their_album(node, tmp_path, template):  # noqa: F811
+    """The scanner's own walk of files on the disk: read again whole, a song
+    more, one tagged with the plain name and then all, the album's title
+    changed and put back. One card each time, no copy apart from its files."""
+    import library_root
+    import scanner
+    _catalogue(node)
+    node.cur.execute("UPDATE mb_track SET length = 3000")
+    node.cur.execute("UPDATE mb_recording SET length = 3000")
+    album = _row(node)
+    folder = tmp_path / "music" / "Vesper" / "tide"
+    (tmp_path / "music").mkdir(exist_ok=True)
+    files = [_flac(template, folder / f"{n:02d}.flac", t, TAG, ALBUM, albumartist=TAG, track=n)
+             for n, (t, _s) in enumerate(SONGS[:3], 1)]
+    library_root.apply()
+
+    def scan(**kw):
+        scanner.LibraryScanner().scan_and_import(**kw)
+        _rest(node)
+        return [c[:2] for c in _cards(node) if c[1]]
+    assert scan() == [(album, 1)]
+    assert scan(skip_existing=False) == [(album, 1)]
+    files.append(_flac(template, folder / "04.flac", SONGS[3][0], TAG, ALBUM, albumartist=TAG, track=4))
+    assert scan() == [(album, 1)]
+    _tag(files[0], artist=LEAD, albumartist=LEAD)
+    assert scan() == [(album, 1)]       # (by its tag another album's copy, until the canon has read it)
+    for f in files[1:]:
+        _tag(f, artist=LEAD, albumartist=LEAD)
+    assert scan() == [(album, 1)]
+    for f in files:
+        _tag(f, artist=TAG, albumartist=TAG, album="Ebb")
+    away = scan()
+    assert len(away) == 1 and away[0][1] == 1
+    for f in files:
+        _tag(f, artist=TAG, albumartist=TAG, album=ALBUM)
+    assert scan() == [(album, 1)]
+    assert scan(skip_existing=False) == [(album, 1)]
+    assert [c for c in _cards(node)] == [(album, 1, 4, 4, True)]
+
+
 def test_all_that_hung_on_the_card_is_on_the_album(node):  # noqa: F811
     """The evenings begun from it and their songs, a listen, its rating, its
-    genre; the pick keeps its description and its place among the picks."""
+    genre; the pick keeps its description and its place among the picks, and
+    MusicBrainz's credit is read for a card with files."""
     _catalogue(node)
     album = _row(node)
     node.bring(TAG, ALBUM, SONGS)
@@ -192,6 +236,8 @@ def test_all_that_hung_on_the_card_is_on_the_album(node):  # noqa: F811
                 "SELECT track_id, id, now() - track_number * interval '1 hour', true, 'sautium' FROM media_files")
     _rest(node)
     assert _cards(node) == [(album, 1, 4, 4, True)]
+    from credits import derive_album_credits
+    derive_album_credits([album])           # what the copy's move told its listener (album_credits_copy_due)
     cur.execute("""SELECT (SELECT user_rating FROM albums) AS rating, (SELECT count(*) FROM listening_history) AS listens,
                           (SELECT origin_album_id::text FROM listening_sessions) AS evening,
                           (SELECT count(*) FROM session_tracks st JOIN media_files f ON f.id = st.media_file_id
@@ -200,9 +246,11 @@ def test_all_that_hung_on_the_card_is_on_the_album(node):  # noqa: F811
                           (SELECT count(*) FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
                             WHERE ag.album_id = %(a)s AND g.name = 'tidal') AS genre,
                           (SELECT summary FROM album_descriptions WHERE album_id = %(a)s) AS words,
-                          (SELECT rank FROM seed_picks) AS rank""", {"a": album})
+                          (SELECT rank FROM seed_picks) AS rank,
+                          (SELECT array_agg(name ORDER BY position) FROM album_credits WHERE album_id = %(a)s) AS credited""",
+                {"a": album})
     assert dict(cur.fetchone()) == {"rating": 4.5, "listens": 4, "evening": album, "songs": 4, "genre": 1,
-                                    "words": "Three at one tide.", "rank": 7}
+                                    "words": "Three at one tide.", "rank": 7, "credited": [LEAD, *OTHERS]}
 
 
 def test_of_two_ratings_the_album_s_own_stays_and_the_other_is_said(node, caplog):  # noqa: F811
