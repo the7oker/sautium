@@ -416,12 +416,12 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
     with get_conn() as conn:
         with conn.cursor() as cur:
             _ensure_schema(cur)
+        try:
             # Session-level lock on a POOLED connection — released explicitly
             # (unlock_all in the finally), never on connection close.
             if not locked:
-                with hold.ended_by(ending(conn)):
+                with hold.ended_by(ending(conn)), conn.cursor() as cur:
                     cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
-        try:
             with hold.ended_by(ending(conn)):
                 kept = _stage(conn, path, progress_cb, hold)
                 _aggregate(conn, version, progress_cb, hold)

@@ -1188,7 +1188,10 @@ a transfer that stalls is hung up, and a statement in the server, or a wait
 there for a backup or for the load's lock, ends with its session, as a node's
 end ends the waiting ones (`ended_by`, `db_pool.end_session`). Such a
 statement works on tables nobody reads yet. The plain indexes of a table that
-is in use already are built to the last, minutes for the largest. After the
+is in use already are built to the last, minutes for the largest: the last
+asking stands inside the transaction that puts it in use
+(`Hold.before_commit`), for a Cancel taken behind that COMMIT left an added
+table without them and a whole catalogue on record as cut. After the
 last table, or the statistics' swap, a Cancel is not taken and the row offers
 none (`Hold.finishing`). It belongs to one job (`dump_job._Load`): pressed as
 that job ends it is refused, and it never reaches the next.
@@ -1201,7 +1204,8 @@ the version held is whole and served on. ListenBrainz's change
 place both at once, so the older ones answer. **It is the person's word**
 (`<family>.dump_stopped`, written before anything ends): no start and no
 night's check takes the download or the load up again, and the check does not
-ask the mirror, until Download or Update is pressed. It outlasts Delete, for
+ask the mirror, until Download or Update is pressed; one that was asking it as
+they pressed queues nothing. It outlasts Delete, for
 the one who stopped a download and deleted it wants it no more than before; a
 restore drops it with the wish. What a stopped or a cut download keeps beside
 a database that is loaded is said with its size and deleted without the

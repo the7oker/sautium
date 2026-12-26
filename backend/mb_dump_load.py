@@ -679,12 +679,13 @@ def stream_load(archive: str, version: str,
             conn.autocommit = True
             with conn.cursor() as cur:
                 _ensure_schema(cur, tables)
-                # Session-level lock on a POOLED connection — must be
-                # released explicitly (finally below), not on conn close.
-                if not locked:
-                    with hold.ended_by(ending(conn)):
-                        cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
             try:
+                # Session-level lock on a POOLED connection — must be
+                # released explicitly (finally below), not on conn close: a
+                # Cancel may come as it is taken, and leave the session alive.
+                if not locked:
+                    with hold.ended_by(ending(conn)), conn.cursor() as cur:
+                        cur.execute("SELECT pg_advisory_lock(%s)", (MB_LOAD_LOCK_KEY,))
                 ddl = collect_index_ddl(conn, [t for t, _ in tables], _saved_ddl_path(archive))
                 cum_w = 0.0  # byte-weighted progress accumulated over completed tables
 
@@ -757,6 +758,7 @@ def stream_load(archive: str, version: str,
                             db_init.grant_assistant_read(cur, table)
                             cur.execute("UPDATE user_settings SET value = jsonb_set(value, '{changed}', 'true') "
                                         "WHERE key = %s", (LOADING_KEY,))
+                            hold.before_commit()
                     rebuild_indexes(conn, plain, lambda frac: _on_frac(len(keys) + frac * len(plain)))
                     cum_w += w
                     counts[table] = len(counts) + 1

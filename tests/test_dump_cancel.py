@@ -314,6 +314,32 @@ def test_what_a_start_does_is_cancelled_where_it_loads(monkeypatch, starts):
     assert bool(store.get(STOPPED)) is finishes and not job.state["finishes_cut"]
 
 
+@pytest.mark.parametrize("comes", ["in the block", "behind its commit", "behind the block"])
+def test_a_cancel_ends_the_block_it_comes_in_and_nothing_after_it(monkeypatch, comes):
+    """The block's session goes back to the pool, and serves somebody else by the next press."""
+    job, store = _job(monkeypatch, (loader := _Loader("_cancel_block", latest="v2", loaded="v1")))
+    ended, done = [], []
+
+    def load(progress, force, hold):
+        with hold.ended_by(lambda: ended.append("the block's session")):
+            if comes == "behind its commit":
+                hold.before_commit()
+            if comes != "behind the block":
+                assert job.cancel()
+            done.append("the block")            # it saw nothing of its end
+        done.append("what stands behind it")    # the indexes of a table in use, and the load goes on
+        if comes == "behind the block":
+            assert job.cancel()
+        hold()
+        done.append("the next table")
+    loader.download_and_load = load
+    job.start()
+    assert _ended(job) and _is_stopped(job, store)
+    in_it = comes == "in the block"
+    assert ended == ["the block's session"] * in_it
+    assert done == ["the block"] + ["what stands behind it"] * (not in_it)
+
+
 def test_what_a_cancelled_load_left_is_put_right_at_once_or_said(monkeypatch):
     """The next start may be weeks away."""
     job, store = _job(monkeypatch, (loader := _Loader("_cancel_mends", latest="v2", loaded="v1")))

@@ -189,7 +189,7 @@ class Music(dump_common.Hold):
         try:
             self.cancelled()                # taken before `end` was there to be called
             yield
-            self.cancelled()                # ended, perhaps, behind the block's last word
+            self.before_commit()            # ended, perhaps, behind the block's last word
         except Exception as e:
             if load.cancelled and not isinstance(e, dump_common.Cancelled):
                 raise dump_common.Cancelled() from e
@@ -197,6 +197,13 @@ class Music(dump_common.Hold):
         finally:
             with load.ending:               # `end` is not called for what comes after the block
                 load.end = None
+
+    def before_commit(self) -> None:
+        load = self._job.in_hand
+        with load.ending:
+            in_block, load.end = load.end is not None, None
+        if in_block:
+            self.cancelled()
 
     def offline(self, seconds: float) -> bool:
         return self._job._offline(seconds)

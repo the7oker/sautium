@@ -249,6 +249,13 @@ class Hold:
         makes: a Cancel does not wait for it."""
         yield
 
+    def before_commit(self) -> None:
+        """The last asking of an `ended_by` block that puts in use what it
+        made, inside the transaction that does: raises where a Cancel was
+        taken, and from here on none ends the block. One that comes later is
+        the next hold's to say, or it would leave a table in use without the
+        indexes the block's caller still builds."""
+
     def offline(self, seconds: float) -> bool:
         """The mirror does not answer (`silent`): wait for it, `seconds` or
         until a word that the network is there, then True: it is asked again.

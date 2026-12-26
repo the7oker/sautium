@@ -9,11 +9,16 @@ tests/test_dump_cut_room_db.py; no mirror is asked."""
 import hashlib
 import io
 import tarfile
+import threading
 import time
+import types
 from pathlib import Path
 
+import psycopg2.extensions
+import psycopg2.extras
 import pytest
 
+from tests import test_mb_cut_load_db as cut_db
 from tests.test_dump_cut_room_db import Steps, lb, listenbrainz, load, mb, musicbrainz, until  # noqa: F401
 from tests.test_lb_cut_load_db import statistics  # noqa: F401 (fixture)
 from tests.test_mb_cut_load_db import NEW, OLD, _ended, _mirror, _night, job, node  # noqa: F401 (fixtures)
@@ -108,6 +113,128 @@ def test_a_load_cancelled_at_any_step_leaves_every_table_whole(load, first, monk
         assert load.loader.loaded_version() == load.new and _tables(load)[0] == whole, cut
         assert not load.loader.stats()["cut"] and not job.section()["stopped"], cut
     assert seen == {"loading", "download", "loaded"}, seen
+
+
+class Statements:
+    """A person's Cancel behind the `cut`th statement of the load's own thread, or the first that reads so: what it ends
+    is found so by the next one, as if it had come with that."""
+
+    def __init__(self, job, monkeypatch):  # noqa: F811
+        import db_pool
+        self.job, self.made, self.ended, here, end = job, [], [], self, db_pool.end_session
+
+        def counted(base):
+            class Counted(base):
+                def execute(self, sql, params=None):
+                    return here.make(self, sql, lambda: super(Counted, self).execute(sql, params))
+
+                def copy_expert(self, sql, file, *size):
+                    return here.make(self, sql, lambda: super(Counted, self).copy_expert(sql, file, *size))
+            return Counted
+        monkeypatch.setattr(db_pool, "end_session", lambda pid: self.ended.append(pid) or end(pid))
+        monkeypatch.setattr(psycopg2.extras, "RealDictCursor", counted(psycopg2.extras.RealDictCursor))
+        db_pool._pool._kwargs["cursor_factory"] = counted(psycopg2.extensions.cursor)
+        db_pool._pool._let_rest_go()
+
+    def begin(self, cut=None):
+        self.cut, self.said, self.session = cut, None, None
+        self.made.clear()
+        self.ended.clear()
+
+    def make(self, cur, sql, run):
+        if threading.current_thread().name != "dump-jobs":
+            return run()
+        self.made.append(" ".join(str(sql).split()))
+        done = run()
+        if self.session is None and self.cut in (len(self.made), self.made[-1]):
+            self.session = cur.connection.info.backend_pid
+            self.said = self.job.cancel()
+        return done
+
+
+@pytest.mark.parametrize("what", ["musicbrainz", "listenbrainz", "an added table"])
+def test_a_cancel_behind_any_statement_leaves_every_table_whole(request, what, monkeypatch):
+    """The holds are not the only places a Cancel comes to: it ends the load's session amid a table, and is taken as the
+    server commits its change of place. One table of MusicBrainz's; one added since, into a catalogue that is whole;
+    and both of the statistics."""
+    monkeypatch.setattr(cut_db, "ROWS", 3)
+    f, added = request.getfixturevalue("listenbrainz" if what == "listenbrainz" else "musicbrainz"), what == "an added table"
+    monkeypatch.setattr("ml_stack.to_write", lambda: 0)
+    monkeypatch.setattr(f.loader, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
+    store = {}
+    job = dump_job.DumpJob(f.family, f.loader.__name__, f.family, read=store.get, write=store.__setitem__,  # noqa: F811
+                           notify=lambda: None)
+    f.publish(f.old)
+    f.loader.download_and_load(force=True)
+    whole, _ = _tables(f)
+    made, version = Statements(job, monkeypatch), f.old
+
+    def begins(cut=None):
+        """An update of the version the one before left, or the table added since."""
+        nonlocal version
+        if added:
+            f.node.cur.execute("TRUNCATE mb_tag")
+            f.node.cur.execute("ANALYZE mb_tag")
+        else:
+            version = f"20261215-{cut or 0:06}"
+        f.publish(version)
+        made.begin(cut)
+        job.start()
+        assert _ended(job) and job.state["error"] is None and not job.state["cancelling"], (cut, job.state)
+    begins()
+    cuts = list(enumerate(made.made, 1))
+    if what == "musicbrainz":           # not the ten indexes of the second table, nor the third
+        second = next(n for n, sql in cuts if "mb_artist_loading" in sql)
+        cuts = cuts[:second] + cuts[max(n for n, sql in cuts if sql.startswith("ANALYZE")) - 1:]
+    seen = set()
+    for cut, sql in cuts:
+        begins(cut)
+        row, (indexes, versions) = job.section(), _tables(f)
+        at = (cut, sql, made.said, versions, row)
+        assert indexes == whole and not f.loader.to_mend() and not f.loader.working_bytes(), at
+        assert all(v and len(v) == 1 for v in versions.values()), at
+        # It ended the session it was to end or none, not one that serves somebody else by then
+        assert made.ended in ([], [made.session]), at
+        assert until(lambda: not f.node.one("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"), 5), at
+        assert row["stopped"] is bool(made.said), at
+        came = [t for t, v in versions.items() if v == [version]]
+        if what == "listenbrainz":
+            assert not (made.said and came), at
+        else:
+            assert row["load_cut"] is bool(made.said and came and not added), at
+        seen.add("loading" if row["load_cut"] else "download" if made.said else "loaded")
+        if made.said:
+            made.begin()
+            job.start()
+            assert _ended(job) and job.state["error"] is None, (at, job.state)
+        assert f.loader.loaded_version() == version and _tables(f)[0] == whole, at
+        assert not f.loader.stats()["cut"] and not f.loader.stats().get("missing_tables"), at
+    assert seen == {"download", "loaded"} | (set() if added else {"loading"}), seen
+
+
+def test_the_lock_of_a_load_goes_with_it_though_the_cancel_did_not_end_its_session(node, job, monkeypatch):  # noqa: F811
+    """Their word is heard as the load gets its lock, before who pressed comes to end the wait for it. The session lives
+    on in the pool: with the lock kept, no load begins until the node's end, and no slice is served."""
+    from desktop.p2p import load_meter
+    node.cur.execute("TRUNCATE mb_tag")
+    node.cur.execute("ANALYZE mb_tag")
+    _mirror(monkeypatch, OLD, node.publish(OLD))
+    heard, who = threading.Event(), threading.Thread(target=job.cancel)
+    monkeypatch.setattr(load_meter.listening, "interrupt", lambda: heard.wait(30))
+
+    def press():
+        who.start()
+        assert until(lambda: job.in_hand.cancelled)
+    made = Statements(types.SimpleNamespace(cancel=press), monkeypatch)
+    made.begin("SELECT pg_advisory_lock(%s)")
+    job.start()
+    try:
+        assert _ended(job) and made.session and not made.ended and job.state["error"] is None, job.state
+        assert not node.one("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")
+    finally:
+        heard.set()
+        who.join(30)
+    assert not made.ended and job.section()["stopped"] and mb.missing_tables() == ["mb_tag"]
 
 
 @pytest.mark.parametrize("waits", ["a backup", "another load", "a reader of the table"])
