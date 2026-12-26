@@ -62,6 +62,12 @@ FETCH_WINDOW_S = 5.0   # an http hand-over HQPlayer has not fetched by then neve
 # DSD256 on a laptop's CPU: 5–7 s, the port answering no Status meanwhile —
 # observed 2026-10-03; the WSL2 hop flaps for seconds while music plays on).
 START_LIMIT_S = 60.0
+# A status asked this soon after a start's first command that says paused, on
+# the take from before it, is no word of the start yet (Attempt._paused):
+# Desktop's first answers after its own Next, within a quarter second, are half
+# the entry before's (playback.hqp_backend._runs_on). The poller's next read,
+# a second on, is past it
+UNSAID_S = 1.0
 # HQPlayer's own advance onto an entry of another rate: at the end of the one
 # before it stops on no entry (track 0, its track_serial one more), plays out
 # the tail, then builds the next entry or refuses it — the tail up to 1.71 ×
@@ -248,6 +254,10 @@ class Attempt:
     # and the second it starts at — its start's own, or the entry HQPlayer's
     # own advance moves on to, from 0
     target: Optional[tuple] = None
+    # The number of a person's Play, or a tap, taken for this start, a Next or
+    # a Previous (under_way): kept until HQPlayer plays, and sent where it
+    # stays paused instead (play_due)
+    play: Optional[int] = None
     # A start that took HQPlayer back from another controller, which held it
     # as the start was asked for — a play press, a new queue played
     # (playback.hqp_backend._press, replace_queue): a Stop the node did not
@@ -325,6 +335,8 @@ class Attempt:
             if self._before_command(status, state, read_at):
                 return
             self.ticks.append(tick_of(status, state, read_at))
+            if state == "playing":
+                self.play = None
             follower = self.follower
         if follower is not None:
             follower.wake()
@@ -525,39 +537,57 @@ class Attempt:
                 out["held_paused"] = True
             return out
 
-    def step_unread(self) -> bool:
-        """A Next or a Previous that went, no status asked for since: a
-        paused HQPlayer may have moved to the entry beside and paused there,
-        or play it — a start or none, its Status says."""
+    def play_due(self) -> Optional[int]:
+        """The Play taken for this start (under_way), once, where HQPlayer
+        stands paused instead: a paused HQPlayer may move at its own Next or
+        Previous and stay paused, or play — its Status says."""
         with _lock:
-            return (self.end is None and self.t0 is not None and self.advance is None and not self.ticks
-                    and not any(s["command"] in ("Play", "SelectTrack") for s in self.steps))
+            n = self.play if self._paused() else None
+            if n is not None:
+                self.play = None
+            return n
+
+    def _paused(self) -> bool:
+        """Does HQPlayer, as its latest tick read it, stand paused — a Pause
+        made in its own window, a Next it took and stays paused at: no start?
+        Not said yet by a status right behind its command (UNSAID_S) that
+        names the take from before it. Called under _lock."""
+        last = self.ticks[-1] if self.ticks else None
+        return last is not None and last["state"] == "paused" and (
+            self.serial_before is None or last.get("serial") != self.serial_before
+            or last["ts"] >= self.t0 + UNSAID_S)
 
     def moved(self) -> bool:
         """HQPlayer started it: audio left (started)."""
         with _lock:
             return started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)
 
-    def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False) -> bool:
+    def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False,
+                  play: Optional[int] = None) -> bool:
         """Its start is under way: nothing ended it, HQPlayer has not started
-        it (started), and HQPlayer, as its latest tick read it, does not
-        pause — a Pause made in HQPlayer's own window holds no start — nor
+        it (started), nor stands paused (_paused), nor
         stopped what it took (_stopped_after_take): a stop where it has yet
         to take the start is its build (_yet_to_take), one between the entry
         it played and the next its tail and build. `of`: (a queue item, a
         second), and the start is that very one (target) — the item by
         identity, a track queued twice being two. `past_window`: its window
         run out is no end here — asked by the pass whose read ran it out,
-        of what that read found (a takeover: supersede)."""
+        of what that read found (a takeover: supersede). `play`: the number
+        of a person's Play, or a tap, that is this start then: kept where
+        HQPlayer may yet stay paused (play_due) — at its own Next or
+        Previous, never at a start the node sent it a Play for: paused
+        then, somebody paused it."""
         with _lock:
             ended = self.end is not None and not (past_window and self.end == "window")
-            if (ended or (self.ticks and self.ticks[-1]["state"] == "paused")
-                    or self._stopped_after_take()):
+            if (ended or self._paused() or self._stopped_after_take()
+                    or (of is not None and (self.target is None or self.target[0] is not of[0]
+                                            or self.target[1] != float(of[1])))
+                    or started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)):
                 return False
-            if of is not None and (self.target is None or self.target[0] is not of[0]
-                                   or self.target[1] != float(of[1])):
-                return False
-            return not started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)
+            if play is not None and self.advance is None and not any(
+                    s["command"] in ("Play", "SelectTrack") for s in self.steps):
+                self.play = play
+            return True
 
     def heard_at(self, serial: Optional[int]) -> Optional[float]:
         """When the meter heard the start of the take `serial` names

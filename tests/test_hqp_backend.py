@@ -19633,6 +19633,48 @@ def test_an_edit_as_a_paused_hqplayer_changes_the_rate_for_a_tap_keeps_that_trac
     assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
 
 
+@pytest.mark.parametrize("then", ["it plays", "it stays paused there", "it does not move"])
+@pytest.mark.parametrize("word", ["Play", "a tap on its row"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_status_from_before_a_step_does_not_say_what_the_step_did(
+        fake, output, monkeypatch, step, slot, word, then):
+    """Paused on track 2 the person presses Next, then Play, and HQPlayer's
+    first status after the Next still says paused, on the take before. That is
+    no answer: the track starts once — by HQPlayer itself, or by the Play once
+    a status says it is paused still. Till 2026-12-26 the word went at once: a
+    track HQPlayer started by itself began twice, and one it stayed paused at
+    could stay so."""
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    _paused_on(fake, mgr, b, 2)
+    real, took = fake._dispatch, []
+    monkeypatch.setattr(fake, "_took", lambda take=fake._took: (took.append(fake.track), take())[1])
+
+    def answers(cmd, attrs):
+        if cmd not in ("Next", "Previous"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+        return f'<{cmd} result="OK"/>'
+    fake._dispatch = answers
+    n = len(fake.commands)
+    assert getattr(b, step)()
+    assert _wait(lambda: b._attempt.snapshot()["ticks"], timeout=5)     # the poller reads before the word
+    assert b._attempt.ticks[-1]["state"] == "paused"
+    assert b.play() if word == "Play" else b.select(slot, f"track-{slot}")
+    with fake._lock:
+        if then != "it does not move" and not took:
+            fake.track, fake.position, fake._starting = slot, 0.0, 2
+            fake.state = int(PlaybackState.PLAYING if then == "it plays" else PlaybackState.PAUSED)
+            fake._took()
+    _settled(fake)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING)), mgr._latest_status
+    _polls(fake, 2)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot)
+    if then == "it plays":
+        assert took == [slot] and "Play" not in [c for c, _ in fake.commands[n:]], took
+
+
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
 def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_asked_for(
         fake, output, monkeypatch, step, slot):

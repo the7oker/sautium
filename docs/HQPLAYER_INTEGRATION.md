@@ -1292,11 +1292,16 @@ comes after the control port answers again — so neither can end the wait.
     handed, one whose bytes are away), Next is a tap on its row; a horizon
     whose stream failed is passed over. Where the queue ends rides on every
     status (`at_end`). Whether a paused HQPlayer plays at its own Next, or
-    moves on and stays paused, its Status says (which it does was not seen
-    as of 2026-12-26): a Play, or a tap on that row, right behind one no
-    status was read since asks it in its own sequence and goes where it is
-    paused (`Attempt.step_unread`, B-678; until then it was taken for the
-    start the Next had begun, and HQPlayer stayed paused).
+    moves on and stays paused, and what its Status says meanwhile, is not
+    known (from a playing one it was measured, from a paused one it was not,
+    as of 2026-12-26). So a Play, or a tap on that row, right behind the Next
+    is taken for the start the Next began and kept with it (`Attempt.play`,
+    B-678; until then it was taken and dropped, and an HQPlayer that stayed
+    paused stayed silent): where a status says HQPlayer is paused, it goes, a
+    start of that track; where HQPlayer plays, or stands stopped between the
+    two tracks — they differ in rate, and it builds — nothing more is sent. A
+    status within a second of the Next that says paused on the take from
+    before it is no answer yet (`UNSAID_S`).
 - **The start on its way is where the queue counts from** (since
   2026-12-26, B-678). While a start the person asked for is not read playing
   yet, Status may still name the track before it: a tap's or a play press's,
@@ -1308,10 +1313,10 @@ comes after the control port answers again — so neither can end the wait.
   (`CanonicalQueue.replaced_since`; the assistant's queue, an album's Play,
   a session played again). While HQPlayer still holds the list the queue has
   left by such an edit, Next and Previous press the slot beside that track:
-  HQPlayer's own would move it in the old list. Until then the radio was a new queue: begun right
-  after a tap, it dropped the start or cleared its entry, and stood complete
-  and stopped at its first row till a Play; and a "play next" went behind
-  the track before, to be passed over. On HQPlayer 6 a status that names the
+  HQPlayer's own would move it in the old list. Until then the radio was a
+  new queue: begun right after a tap, it dropped the start or cleared its
+  entry, and stood complete and stopped at its first row till a Play; and a
+  "play next" went behind the track before, to be passed over. On HQPlayer 6 a status that names the
   take a jump left is none of the new start's (`Attempt._of_its_own`);
   HQPlayer 5 names no take, and there it still counts as one.
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new

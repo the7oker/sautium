@@ -4017,6 +4017,8 @@ class HqpBackend(PlayerBackend):
                         afresh, self._restart_told = self._restart_told, False
                         self._say(replace(self._last_tick, extra={**self._last_tick.extra, "afresh": True})
                                   if afresh else self._last_tick)
+                        if att is not None:
+                            self._plays_on(att)
                         if self._restarted and (status.state != PlaybackState.STOPPED
                                                 or self._mirror != "lost"):
                             # Said marked: HQPlayer sounds or holds a track
@@ -5749,7 +5751,8 @@ class HqpBackend(PlayerBackend):
             logger.info("a start held through a queue change: its track, played meanwhile, is "
                         "not in the queue — not played")
             return said
-        if (owed is None or owed[0] is not self._attempt) and self._starts_already(target, start.position):
+        if (owed is None or owed[0] is not self._attempt) and self._starts_already(
+                target, start.position, play=start.item.n):
             # A start sent before the mutation, under way: the word is that
             # start (a start the mutation owes and has not sent is replaced)
             return None
@@ -6594,13 +6597,14 @@ class HqpBackend(PlayerBackend):
             target = (went[1], 0.0)     # HQPlayer's own advance no tick has read yet
         return target[0] if target is not None and self._queue.index_of(target[0]) is not None else None
 
-    def _start_is_this_play(self, n: Optional[int]) -> bool:
-        """A Play numbered `n` (None: a held one carried out), its turn come:
+    def _start_is_this_play(self, n: Optional[int], word: Optional[Item] = None) -> bool:
+        """A Play numbered `n` (None: a held one carried out, `word`), its turn come:
         is it the start under way? A start a play press or a queue mutation
         holds is, where a word newer than this Play made it; one an older word
         made yields to the Play, the newest word, as it would to any (a press
         none of whose starts is live rebuilds nothing: _press_once). Otherwise
-        the attempt watched, until HQPlayer starts it or anything ends it."""
+        the attempt watched, until HQPlayer starts it or anything ends it —
+        which keeps the Play where HQPlayer may yet stay paused (_plays_on)."""
         with self._press_lock:
             words = self._inflight
             if words is not None:
@@ -6617,20 +6621,19 @@ class HqpBackend(PlayerBackend):
         # No start of a mutation's, which holds words that start nothing — a
         # play next, a removal, a reorder: the attempt watched decides
         att = self._attempt
-        return att is not None and att.under_way()
+        return att is not None and att.under_way(play=n if word is None else word.n)
 
-    def _read_a_step(self, h: HQPlayerClient) -> None:
-        """A Play or a tap whose turn comes right behind a Next or a Previous
-        no status was read since (Attempt.step_unread) asks HQPlayer first:
-        paused where the step left it, there is no start to take the word
-        for. A tick of the step's attempt then, in the word's own sequence;
-        any other state is the poller's to read — an HQPlayer that stands
-        stopped may have started again, its playlist gone."""
-        att = self._attempt
-        if att is not None and att.step_unread():
-            now = h.get_status()
-            if now is not None and now.state == PlaybackState.PAUSED:
-                att.tick(now, "paused", h.sent_at)
+    def _plays_on(self, att: diag.Attempt) -> None:
+        """The Play, or the tap, taken for a start that left HQPlayer paused
+        — a Next it moves at and stays paused, or does not move at
+        (Attempt.play_due) — goes now, under the number it had: a start of
+        that start's track. Called on the poller, its tick said."""
+        n = att.play_due()
+        if n is None:
+            return
+        if att.target is not None and self._queue.index_of(att.target[0]) is not None:
+            self._leave_spot(*att.target)
+        self._carry_later(lambda: self._send_words([(n, "Play", None)]))
 
     def _here(self, layout: _Layout, read: Optional[Callable[[], Optional[TrackStatus]]] = None
               ) -> Optional[int]:
@@ -6655,7 +6658,7 @@ class HqpBackend(PlayerBackend):
         status = read() if read is not None else None
         return layout.slot((Entry.read(status) if status is not None else None) or self._last_entry)
 
-    def _starts_already(self, item: QueueItem, second: float = 0.0) -> bool:
+    def _starts_already(self, item: QueueItem, second: float = 0.0, *, play: Optional[int] = None) -> bool:
         """Is a start of `item` at `second` under way — the track and second
         a person's word names are the ones the attempt watched starts
         (diag.Attempt.target: the start this node chose, or the entry a Play,
@@ -6663,9 +6666,10 @@ class HqpBackend(PlayerBackend):
         play press or queue mutation holds words, whose own start is theirs
         to decide? Then the word asks nothing more: a second start would make
         HQPlayer take the entry again and build it anew. A tap is from 0: on
-        a resume at a second it is another start."""
+        a resume at a second it is another start. `play`: the word's number,
+        kept with that start (_plays_on)."""
         att = self._attempt
-        return att is not None and att.under_way(of=(item, second)) and self.pressing() is None
+        return self.pressing() is None and att is not None and att.under_way(of=(item, second), play=play)
 
     def _embedded(self) -> bool:
         import hqp_library
@@ -6878,8 +6882,7 @@ class HqpBackend(PlayerBackend):
         n = self._link.reserve() if word is None else None
 
         def play(h: HQPlayerClient) -> bool:
-            self._read_a_step(h)
-            if self._start_is_this_play(n):
+            if self._start_is_this_play(n, word):
                 logger.info("play: a start is under way — no second Play")
                 return True
             self._goes(n, "start" if start is not None else None)
@@ -7307,7 +7310,7 @@ class HqpBackend(PlayerBackend):
             self._move_mirror("lost", by="press")
             return self._press(item, 0)
         if self._mirror != "step" or self._live(self._pressed) is not None or self._taken():
-            if not self._link.word_waiting() and self._starts_already(item):
+            if not self._link.word_waiting() and self._starts_already(item, play=self._link.reserve()):
                 return True                 # decided as it is asked: a press waits for no turn
             return self._press(item, 0)     # never behind the command lock
         held, tid = self._spot, item.track_id
@@ -7327,8 +7330,7 @@ class HqpBackend(PlayerBackend):
             start = self._start_point(slot, 0)
             if start is None:
                 return self._started(None, f"nothing from slot {slot} on is on this HQPlayer")
-            self._read_a_step(h)
-            if self._starts_already(start[2]):
+            if self._starts_already(start[2], play=n):
                 return True         # a tap before this one waited its turn ahead of it
             self._link.hold_as("transport", n, "start")
             with self._intent("select", slot=start[0].n):
@@ -7341,7 +7343,7 @@ class HqpBackend(PlayerBackend):
             if target is None:
                 self._local.refusal = "it is no longer in the queue"
                 return False
-            if self._starts_already(target):
+            if self._starts_already(target, play=n):
                 return True
             self._link.publish("transport", n)
             return self._press(target, 0, item=self._link.item(
@@ -7437,8 +7439,7 @@ class HqpBackend(PlayerBackend):
 
             def play(h: HQPlayerClient) -> Optional[str]:
                 nonlocal stopped
-                self._read_a_step(h)
-                if self._start_is_this_play(n):
+                if self._start_is_this_play(n, word):
                     return None                 # the start under way, as its turn came: this Play
                 # Waited for, and said to be a build once it is late, as the
                 # Play itself is: a silence that Play waits out ends none here
