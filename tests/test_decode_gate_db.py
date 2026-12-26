@@ -10,9 +10,10 @@ The decode must reach the length the header declares (audio_analysis.
 check_whole), and the file's stat must stay the one its row recorded through
 the decode and to the save (decode_as_read, still_as_read). A refused file is
 marked with its reason and left out of both queues until a read clears the
-mark (UNREAD-FILES-1: so is one the decoder or the fingerprint cannot read,
-where that is shown to be the file's own fault). The
-decoder's tests use the real ffmpeg; the passes' run on the module's scratch
+mark (UNREAD-FILES-1: so is one the decoder or the fingerprint cannot read).
+Short, not decoded or with no fingerprint is said of a file only after the
+same failure twice, with nothing else at fault in between. The decoder's
+tests use the real ffmpeg; the passes' run on the module's scratch
 database with test_analysis_passes_db's fakes."""
 
 import os
@@ -77,6 +78,12 @@ def _refused(cur, media_file):
     return cur.fetchone()[0]
 
 
+@pytest.fixture
+def nothing_else_at_fault(monkeypatch):
+    """The tools read the shipped signal, on a machine that has none too."""
+    monkeypatch.setattr(provenance, "reads_the_probe", lambda: True)
+
+
 def _short_decode_of(monkeypatch, name):
     real = embeddings.AudioEmbeddingGenerator._load_audio
 
@@ -87,7 +94,7 @@ def _short_decode_of(monkeypatch, name):
     monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", load)
 
 
-def test_a_short_decode_saves_nothing_and_waits_for_the_file_s_next_read(cur, prints, models,
+def test_a_short_decode_saves_nothing_and_waits_for_the_file_s_next_read(cur, prints, models, nothing_else_at_fault,
                                                                           monkeypatch, tmp_path):
     _path, track, mf = _real_file(cur, tmp_path, "a.flac")
     prints["/music/a.flac"] = FP
@@ -111,7 +118,8 @@ def test_a_short_decode_saves_nothing_and_waits_for_the_file_s_next_read(cur, pr
     assert _queued(track) == {"embeddings": True, "features": True, "instruments": True}
 
 
-def test_the_instrument_pass_refuses_a_short_decode_alike(cur, prints, models, monkeypatch, tmp_path):
+def test_the_instrument_pass_refuses_a_short_decode_alike(cur, prints, models, nothing_else_at_fault, monkeypatch,
+                                                          tmp_path):
     _path, track, mf = _real_file(cur, tmp_path, "a.flac")
     prints["/music/a.flac"] = FP
     models.sonic([uuid.UUID(track)])
@@ -223,7 +231,7 @@ def test_a_stat_that_fails_is_a_failed_decode_not_a_refusal(cur, prints, models,
 
 
 def test_the_instrument_pass_drops_the_print_it_registered_of_a_refused_file(
-        cur, prints, models, monkeypatch, tmp_path):
+        cur, prints, models, nothing_else_at_fault, monkeypatch, tmp_path):
     """Its registrations, made before the decode, are of a file the refusal
     says is not as read (review round 3, M1)."""
     _path, track, mf = _real_file(cur, tmp_path, "a.flac")
@@ -349,23 +357,127 @@ def _the_disk_is_out(m, path):
     path.parent.rename(path.parent.with_name("unplugged"))
 
 
+def _told_to_stop(m, path):
+    def stopped(*a, **kw):
+        raise subprocess.CalledProcessError(255, ["ffmpeg"], stderr="")
+    m.setattr(audio_analysis, "load_full_track_48k", stopped)
+    m.setattr(embeddings, "load_full_track_48k", stopped)
+
+
 @needs_tools
 @pytest.mark.parametrize("which", PASSES)
-@pytest.mark.parametrize("fault", [_killed, _past_its_deadline, _no_memory, _tools_that_read_nothing,
-                                   _a_disk_that_reads_badly, _the_disk_is_out])
-def test_a_fault_not_shown_to_be_the_files_leaves_it_in_the_queue(cur, tools, monkeypatch, tmp_path, which, fault):
-    """The same file as above, which the reader cannot read, under what this
+@pytest.mark.parametrize("fault, kind", [
+    (_killed, "zeros"), (_told_to_stop, "zeros"), (_past_its_deadline, "zeros"), (_no_memory, "zeros"),
+    (_tools_that_read_nothing, "zeros"), (_a_disk_that_reads_badly, "zeros"), (_the_disk_is_out, "zeros"),
+    (_tools_that_read_nothing, "cut"), (_a_disk_that_reads_badly, "cut"),
+    (_tools_that_read_nothing, "brief"), (_a_disk_that_reads_badly, "brief")])
+def test_a_fault_not_shown_to_be_the_files_leaves_it_in_the_queue(cur, tools, monkeypatch, tmp_path, which, fault,
+                                                                  kind):
+    """The same files as above, which the reader cannot read, under what this
     machine may do to any file: no mark, and it is tried again."""
     folder = tmp_path / "disk"
     folder.mkdir()
-    path = _damaged(folder, "zeros")
-    track, mf = _catalogued(cur, path)
+    path = _damaged(folder, kind)
+    track, mf = _catalogued(cur, path, seconds=None if kind == "brief" else 60)
     with monkeypatch.context() as m:
         fault(m, path)
         stats = getattr(tools, which)([uuid.UUID(track)])
     assert (stats["refused"], stats["failed"]) == (0, 1)
     assert _refused(cur, mf) is None
     assert _queued(track) == {"embeddings": True, "features": True, "instruments": True}
+
+
+# What the first whole-track decode of a good file meets, by a stand-in for
+# ffmpeg: `$REAL` is the real one, its arguments "$@"
+_ONCE = {
+    "told to stop": '"$REAL" -re "$@" & sleep 1; kill -TERM $!; wait $!; exit $?',
+    "no opening it": 'echo "Error opening input files: Input/output error" >&2; exit 251',
+    "a disk that fails half way": f'"$REAL" "$@" | head -c {30 * audio_analysis.DECODE_SR * 4}; exit 0',
+}
+
+
+def _first_decodes(monkeypatch, folder, *bodies):
+    """The passes' first whole-track decodes run `bodies`, one each; all after
+    them, and every other call of ffmpeg, are the real one's."""
+    import shutil
+    folder.mkdir()
+    cases = "\n".join(f'    {n}) {body} ;;' for n, body in enumerate(bodies))
+    (folder / "ffmpeg").write_text(f'''#!/bin/sh
+REAL="{shutil.which("ffmpeg")}"
+case "$*" in *"-f f32le"*)
+  n=$(cat "{folder}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "{folder}/n"
+  case $n in
+{cases}
+  esac ;;
+esac
+exec "$REAL" "$@"
+''')
+    (folder / "ffmpeg").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+@pytest.mark.parametrize("once", _ONCE)
+def test_a_good_file_is_not_called_damaged_for_one_failure(cur, tools, monkeypatch, tmp_path, which, once):
+    """What passed by the second decode was not the file's: that decode is its
+    audio, in the same run. Told to stop, the tool said nothing of the file,
+    and the next run asks."""
+    (tmp_path / "disk").mkdir()
+    _flac(tmp_path / "disk" / "good.flac")
+    track, mf = _catalogued(cur, tmp_path / "disk" / "good.flac")
+    _first_decodes(monkeypatch, tmp_path / "bin", _ONCE[once])
+    stats = getattr(tools, which)([uuid.UUID(track)])
+    if once == "told to stop":
+        assert (stats["failed"], stats["success"]) == (1, 0) and _refused(cur, mf) is None
+        stats = getattr(tools, which)([uuid.UUID(track)])
+    assert (stats["success"], stats["refused"], stats["failed"]) == (1, 0, 0)
+    assert _refused(cur, mf) is None
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+def test_two_failures_of_two_kinds_are_no_word_on_the_file(cur, tools, monkeypatch, tmp_path, which):
+    _flac(tmp_path / "good.flac")
+    track, mf = _catalogued(cur, tmp_path / "good.flac")
+    _first_decodes(monkeypatch, tmp_path / "bin", _ONCE["no opening it"], _ONCE["a disk that fails half way"])
+    stats = getattr(tools, which)([uuid.UUID(track)])
+    assert (stats["refused"], stats["failed"]) == (0, 1) and _refused(cur, mf) is None
+    assert getattr(tools, which)([uuid.UUID(track)])["success"] == 1
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+def test_a_file_that_moves_under_the_second_decode_has_changed(cur, tools, monkeypatch, tmp_path, which):
+    """Its first failure was of the version on the row; what failed after is
+    of none the catalogue holds."""
+    path = _damaged(tmp_path, "zeros")
+    track, mf = _catalogued(cur, path)
+    _first_decodes(monkeypatch, tmp_path / "bin", 'exec "$REAL" "$@"', f'printf x >> "{path}"; exec "$REAL" "$@"')
+    assert getattr(tools, which)([uuid.UUID(track)])["refused"] == 1
+    assert _refused(cur, mf) == "changed"
+
+
+@needs_tools
+@pytest.mark.parametrize("which", PASSES)
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_print_that_failed_is_asked_for_again(cur, tools, monkeypatch, tmp_path, which, failures):
+    """At the registration, and once more before the file is decoded for its
+    reason: the print that comes is its address, in the same run."""
+    path = tmp_path / "good.flac"
+    _flac(path)
+    track, mf = _catalogued(cur, path)
+    real, failed = provenance._run_piped, []
+
+    def stumbling(fpcalc, asked, *cue):
+        if asked == str(path) and len(failed) < failures:
+            failed.append(asked)
+            raise subprocess.CalledProcessError(251, ["ffmpeg"], stderr="Input/output error")
+        return real(fpcalc, asked, *cue)
+    monkeypatch.setattr(provenance, "_run_piped", stumbling)
+    stats = getattr(tools, which)([uuid.UUID(track)])
+    assert len(failed) == failures
+    assert (stats["success"], stats["refused"], stats["failed"]) == (1, 0, 0) and _refused(cur, mf) is None
 
 
 @needs_tools
@@ -379,7 +491,7 @@ def test_a_file_whose_stat_was_never_kept_is_not_called_damaged(cur, tools, tmp_
 
 def test_a_missing_tool_is_no_files_fault(monkeypatch):
     monkeypatch.setattr(provenance, "_named", lambda: (None, "fpcalc (Chromaprint) is not on PATH"))
-    assert provenance.reads_the_probe() is False and provenance.prints_nothing("/music/a.flac") is False
+    assert provenance.reads_the_probe() is False and provenance.print_or_nothing("/music/a.flac") is None
     monkeypatch.setattr(provenance, "_named", lambda: ("/nowhere/fpcalc", ""))
     assert provenance.reads_the_probe() is False
     assert not provenance.ended_by_itself(FileNotFoundError(2, "ffmpeg"))

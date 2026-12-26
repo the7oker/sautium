@@ -366,7 +366,7 @@ class Reread:
         for a file that cannot be read now and is not shown to be at fault
         itself (audio_analysis.Refused)."""
         from audio_analysis import (AudioAnalyzer, Refused, TrackTooLong, decode_as_read,
-                                    load_full_track_48k, without_address)
+                                    load_full_track_48k, print_again)
         from config import settings
         path = settings.translate_to_local_path(row.file_path)
 
@@ -375,7 +375,9 @@ class Reread:
             if row.source_id is None:
                 fingerprint = provenance.chromaprint_file(path, row.cue_start_seconds, row.cue_end_seconds)
                 if fingerprint is None:
-                    raise without_address(row, path) or ValueError(f"no content address (fingerprint) of {path}")
+                    fingerprint = print_again(row, path)
+                if fingerprint is None:
+                    raise ValueError(f"no content address (fingerprint) of {path}")
             return load_full_track_48k(path, row.cue_start_seconds, row.cue_end_seconds,
                                        row.duration_seconds, longest), fingerprint
         try:

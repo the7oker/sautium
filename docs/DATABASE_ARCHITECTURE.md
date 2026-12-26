@@ -1221,11 +1221,11 @@ A path that is no Unicode is
 kept with each such byte as `//xE9`. The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
-### What has no analysis, and gets none
+### What cannot be analysed as it is
 
 Since 2026-12-26 (UNREAD-FILES-1, migration 147; `backend/not_analysed.py`) a
-file of the library this node will never analyse says why, is in no queue and
-in no count, and is listed in Library › Files not analysed. Until then a file
+file of the library this node cannot analyse as it is says why, is in no queue
+and in no count, and is listed in Library › Files not analysed. Until then a file
 that was gone, or failed the same way each time, was tried at every run and
 "could not be read" stood for ever.
 
@@ -1247,14 +1247,16 @@ on either side.
 
 **Cannot be read**: `media_files.unread` (`changed`, `short`, `no_decode`,
 `no_address`), written by the pass that could not read it
-(`audio_analysis.refuse`) with the reader's number (`unread_rev`).
-`no_decode` and `no_address` are written only where the fault is shown to be
-the file's own (`audio_analysis.file_at_fault`: its stat is the recorded one,
-it reads to its end, and the same tools read the shipped probe now); a missing
-tool, a kill, a deadline, no memory or a disk that is out leaves it in the
-queue. A re-read of the file clears the mark. A release that reads what an
-earlier one could not raises `not_analysed.READER_REV`, and every file an
-older reader marked is asked again, with no migration.
+(`audio_analysis.refuse`) with the reader's number (`unread_rev`). All but
+`changed` are written only where the file failed the same way twice, and
+nothing else was at fault in between (`audio_analysis.file_at_fault`: its stat
+is the recorded one, it reads to its end, and the same tools read the shipped
+probe now); a second try that succeeds is used, and a disk that stumbled, a
+missing tool, a kill, a stop (ffmpeg's exit 255), a deadline, no memory or a
+disk that is out leaves the file in the queue. A re-read of the file clears
+the mark. A release that reads what an earlier one could not raises
+`not_analysed.READER_REV`, and every file an older reader marked is asked
+again, with no migration.
 
 **Too short**: under one grid window, read off the duration; no mark.
 
@@ -1413,7 +1415,7 @@ other nodes can replace. What a pass can analyse at all is one fragment too,
 `provenance.analysable_file_sql` (the analysis source, it and its copy here,
 not marked as one this node cannot read, at least one grid window long): the
 queues, the trail and the rows' denominator read it, so a file that gets no
-analysis is neither pending nor counted ("What has no analysis" above). Before it the rows counted any record: a moved library's
+analysis is neither pending nor counted ("What cannot be analysed as it is" above). Before it the rows counted any record: a moved library's
 read 13 874 / 13 874 while the sonic pass worked on 884 tracks.
 
 ### A lyric vector is keyed by its text's hash, never its text

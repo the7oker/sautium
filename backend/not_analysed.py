@@ -1,20 +1,22 @@
-"""The files of the library that have no analysis and will get none, and why
+"""The files of the library that cannot be analysed as they are, and why
 (UNREAD-FILES-1, 2026-12-26, B-673). Until then a file that was gone, or that
 failed the same way each time, was tried at every run and counted as work
 left, so the Library's figures never reached their totals.
 
 A FILE THAT IS GONE from a copy that has others is marked by the walk that did
-not find it (`media_files.absent_since`; scanner._set_aside).
+not find it (`media_files.absent_since`; scanner._set_aside). It keeps the
+analysis it has.
 
 A FILE THAT CANNOT BE READ is marked by the pass that could not read it
-(`media_files.unread`, audio_analysis.refuse) with one of four reasons. Two
-are said of any file: it is not the one last read (CHANGED), it decodes short
-of the length it declares (SHORT). The other two — its decode fails
-(NO_DECODE), it decodes and has no fingerprint (NO_ADDRESS) — only when the
-fault is shown to be the file's, at that moment (audio_analysis.
-file_at_fault): never for a missing tool, a folder that does not answer, a
-decode killed or past its deadline, memory or the database. Such a file stays
-in the queue. The mark goes when the file changes (scanner._REREAD_SQL).
+(`media_files.unread`, audio_analysis.refuse) with one of four reasons. It is
+not the one last read (CHANGED): so much is seen at once. It decodes short of
+the length it declares (SHORT), its decode fails (NO_DECODE), it decodes and
+has no fingerprint (NO_ADDRESS): only when it failed so twice, and nothing
+else was at fault in between (audio_analysis.decode_as_read, print_again,
+file_at_fault) — never for a disk that stumbled, a missing tool, a folder
+that does not answer, a decode stopped or past its deadline, memory or the
+database. Such a file stays in the queue. The mark goes when the file changes
+(scanner._REREAD_SQL).
 
 A FILE TOO SHORT to analyse (provenance.MIN_MATERIAL_SECONDS) needs no mark.
 

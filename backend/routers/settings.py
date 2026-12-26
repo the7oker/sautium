@@ -1709,7 +1709,7 @@ def _library_state() -> Dict[str, Any]:
         # `files`: away while their copy is here
         "away":               {"albums": int(away["albums"]), "copies": int(away["copies"]),
                                "files": int(away["files"])},
-        # The files that have no analysis and get none, by reason
+        # The files that cannot be analysed as they are, by reason
         # (not_analysed.REASONS): the row over their page
         "not_analysed":       stats.get("not_analysed", {}),
         # whether each folder's watcher is armed (library_watch.state):

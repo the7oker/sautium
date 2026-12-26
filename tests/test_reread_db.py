@@ -269,7 +269,7 @@ def test_it_rests_with_nothing_under_way_and_goes_on(cur, node, reason):  # noqa
 
 def test_a_file_that_fails_keeps_its_record_and_the_rest_is_read(cur, node):  # noqa: F811
     bad, short, good = _old(cur, "bad.flac"), _old(cur, "short.flac"), _old(cur, "good.flac")
-    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.ShortDecode("short")}
+    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.EndsEarly("short")}
     one = node.make()
     one.begin()
     one.join()
@@ -804,7 +804,7 @@ def test_a_stop_leaves_the_received_records_it_did_not_reach_as_they_came(cur, n
 
 def test_a_received_record_whose_file_fails_or_gives_no_print_stays_as_it_came(cur, node):  # noqa: F811
     bad, short, mute = (_received(cur, f"{n}.flac") for n in ("bad", "short", "mute"))
-    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.ShortDecode("short")}
+    node.fails = {"bad.flac": ValueError("no samples"), "short.flac": audio_analysis.EndsEarly("short")}
     node.prints["/music/mute.flac"] = None
     one = node.make()
     one.begin()
@@ -813,6 +813,26 @@ def test_a_received_record_whose_file_fails_or_gives_no_print_stays_as_it_came(c
     assert "mute.flac" not in node.read                         # nothing decoded that could not be saved
     cur.execute("SELECT count(*) FILTER (WHERE imported), count(*) FROM analysis_sources")
     assert cur.fetchone() == (3, 3)
+
+
+@pytest.mark.parametrize("asked_again", ["a print", "none"])
+def test_a_received_files_print_is_asked_for_again(cur, node, monkeypatch, asked_again):  # noqa: F811
+    """The first gave none: the second is used, or its word is the file's."""
+    track = _received(cur, "mute.flac")
+    node.prints["/music/mute.flac"] = None
+
+    def again(row, path):
+        if asked_again == "none":
+            raise audio_analysis.NoAddress("asked twice")
+        return FP
+    monkeypatch.setattr(audio_analysis, "print_again", again)
+    one = node.make()
+    one.begin()
+    one.join()
+    cur.execute("SELECT unread::text FROM media_files WHERE track_id = %s", (track,))
+    assert cur.fetchone() == (None if asked_again == "a print" else "no_address",)
+    assert _state(cur, track) == (IS if asked_again == "a print" else WAS)
+    assert one.state()["waiting"] == 0
 
 
 def test_with_no_fingerprinter_the_received_ones_wait_and_keep_his_word(cur, node, monkeypatch):  # noqa: F811

@@ -633,21 +633,26 @@ def reads_the_probe() -> bool:
 
 def ended_by_itself(e: Exception) -> bool:
     """Whether a tool that failed ran to an end of its own: not one that was
-    killed or never started, and not one short of memory."""
-    return (isinstance(e, subprocess.CalledProcessError) and e.returncode > 0
+    killed, told to stop (ffmpeg then ends with 255) or never started, and
+    not one short of memory."""
+    return (isinstance(e, subprocess.CalledProcessError) and 0 < e.returncode != 255
             and "Cannot allocate memory" not in (e.stderr or ""))
 
 
-def prints_nothing(local_path: str, cue_start=None, cue_end=None) -> bool:
-    """Whether material that gave no fingerprint (chromaprint_file) gives none
-    asked again, by the tools' own word: they ran to their end over it."""
-    path, _absent = _named()
+def print_or_nothing(local_path: str, cue_start=None, cue_end=None) -> Optional[str]:
+    """The fingerprint of material that gave none (chromaprint_file), as the
+    node's ffmpeg decodes it: "" where the tools' own word is that it gives
+    none — they ran to their end over it — and None where they said nothing
+    of it."""
+    verdict = fingerprinter()
+    if not verdict.ok:
+        return None
     try:
-        return path is not None and not _run_piped(path, local_path, cue_start, cue_end)
+        return _run_piped(verdict.path, local_path, cue_start, cue_end)
     except ValueError:
-        return True         # it has no audio fpcalc can read
+        return ""           # it has no audio fpcalc can read
     except (subprocess.SubprocessError, OSError) as e:
-        return ended_by_itself(e)
+        return "" if ended_by_itself(e) else None
 
 
 def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
@@ -760,7 +765,7 @@ def get_or_create_local(db: Session, track_id, media_file_id: int,
     where the caller took it already (chromaprint_file, on a thread that holds
     no session). None when the file yields no fingerprint: the caller saves
     nothing (an analysis with no address could neither sign nor travel) and
-    asks whether the fault is the file's (audio_analysis.without_address)."""
+    asks whether the fault is the file's (audio_analysis.print_again)."""
     sid = db.execute(sa_text(
         "SELECT id FROM analysis_sources "
         "WHERE track_id = :tid AND media_file_id = :mfid "

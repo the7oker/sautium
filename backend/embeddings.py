@@ -943,7 +943,9 @@ class AudioEmbeddingGenerator:
                     row.sample_rate, row.bit_depth, row.is_lossless,
                     row.duration_seconds, row.cue_start_seconds, row.cue_end_seconds)
                 if src_id is None:
-                    return no_address(db, row)
+                    src_id = no_address(db, row)
+                if isinstance(src_id, str):
+                    return src_id
                 embed = force or (row.embedding_pending and not provenance.held_in_group(
                     db, src_id, "embeddings", model_id=model.id))
                 describe = force or (row.features_pending and not provenance.held_in_group(

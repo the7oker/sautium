@@ -34,7 +34,7 @@ import subprocess
 import tempfile
 import threading
 from collections import deque
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 import librosa
 import numpy as np
@@ -102,23 +102,28 @@ class NoSamples(ValueError):
     """A decode that ended well and gave no audio."""
 
 
-class NoDecode(Refused):
-    """The file's own bytes cannot be decoded (file_at_fault)."""
-    reason = not_analysed.NO_DECODE
-
-
-class NoAddress(Refused):
-    """The file decodes and has no fingerprint (without_address)."""
-    reason = not_analysed.NO_ADDRESS
-
-
-class ShortDecode(Refused):
+class ShortDecode(ValueError):
     """A decode that ended short of the length the file's own header
     declares: a file caught mid-copy declares its whole length, reads every
     tag and decodes what is there with exit code 0 (LIBRARY-WATCH M6), a
-    truncated file the same. An analysis of it would be sealed under the
-    material declaration of the whole, so nothing is made of it."""
+    truncated file the same, and one whose disk failed half way. An analysis
+    of it would be sealed under the material declaration of the whole, so
+    nothing is made of it."""
+
+
+class NoDecode(Refused):
+    """The file's own bytes cannot be decoded (decode_as_read)."""
+    reason = not_analysed.NO_DECODE
+
+
+class EndsEarly(Refused):
+    """The file holds less than it declares (decode_as_read)."""
     reason = not_analysed.SHORT
+
+
+class NoAddress(Refused):
+    """The file decodes and has no fingerprint (print_again)."""
+    reason = not_analysed.NO_ADDRESS
 
 
 class ChangedUnderDecode(Refused):
@@ -166,10 +171,13 @@ def _stat_now(local_path: str) -> Optional[FileStat]:
 
 
 def file_at_fault(row, local_path: str) -> bool:
-    """Whether what just failed on a queued file is the file's own fault: it is
-    the one its row describes, this node reads it to its end with no error, and
-    the tools that failed on it read the shipped signal — all of it now. Asked
-    at a failure alone; a no leaves the file in the queue."""
+    """Whether what just failed on a queued file may be the file's own fault:
+    it is the one its row describes, this node reads it to its end with no
+    error, and the tools that failed on it read the shipped signal — all of
+    it now. Asked at a failure alone; a no leaves the file in the queue. A
+    yes marks nothing yet: what failed is tried once more, and only the same
+    failure again is the file's (decode_as_read, print_again) — a disk that
+    stumbled or a tool that was stopped has passed by then."""
     recorded = recorded_stat(row)
     if recorded is None or _stat_now(local_path) != recorded:
         return False
@@ -182,27 +190,12 @@ def file_at_fault(row, local_path: str) -> bool:
     return provenance.reads_the_probe()
 
 
-def without_address(row, local_path: str) -> Optional[Refused]:
-    """Why a queued file has no fingerprint, where the fault is its own. The
-    decode says which: one that fails is NoDecode, one short of its declared
-    length ShortDecode, and a file that decodes as far as a fingerprint reads
-    has no address. A file that is not there now is asked nothing."""
-    if _stat_now(local_path) is None or not provenance.prints_nothing(
-            local_path, row.cue_start_seconds, row.cue_end_seconds):
-        return None
-    try:
-        if decode_as_read(row, local_path, lambda: load_full_track_48k(
-                local_path, row.cue_start_seconds, row.cue_end_seconds, row.duration_seconds,
-                material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS)) is None:
-            return None
-    except TrackTooLong:
-        pass                # past what a fingerprint reads
-    except Refused as e:
-        return e
-    except Exception as e:
-        logger.error(f"Decode failed for {local_path}: {e}")
-        return None
-    return NoAddress(f"{local_path} has no fingerprint") if file_at_fault(row, local_path) else None
+def _laid_to_the_file(e: Exception) -> Optional[type]:
+    """The refusal a failed decode would be, were the file at fault; None for
+    a failure that says nothing of the file."""
+    if isinstance(e, ShortDecode):
+        return EndsEarly
+    return NoDecode if isinstance(e, NoSamples) or provenance.ended_by_itself(e) else None
 
 
 def decode_as_read(row, local_path: str, decode):
@@ -210,9 +203,10 @@ def decode_as_read(row, local_path: str, decode):
     ChangedUnderDecode when the file differs from its last read's stat
     before the decode, or moved while it ran — the decode may then be of no
     version the catalogue holds, and the change itself brings the re-read
-    (scanner: a stat that moved is read again). ShortDecode comes from the
-    decode (check_whole). NoDecode when it failed by the file's own fault; any
-    other failure is raised as it came, and None is a file not there to read
+    (scanner: a stat that moved is read again). NoDecode or EndsEarly when it
+    failed twice the same way with nothing else at fault in between
+    (file_at_fault); a second decode that ends well is the track's audio, and
+    any other failure is raised as it came. None is a file not there to read
     now. Optimistic: nothing waits, the race cannot be saved."""
     before = _stat_now(local_path)
     recorded = recorded_stat(row)
@@ -222,21 +216,68 @@ def decode_as_read(row, local_path: str, decode):
         return decode()         # a row read before stats were kept: the decode's own word
     if recorded is not None and before != recorded:
         raise ChangedUnderDecode(f"{local_path} changed since its last read")
+    audio = refusal = None
     try:
         audio = decode()
     except (Refused, TrackTooLong):
         raise
-    except Exception as e:
-        if not (isinstance(e, NoSamples) or provenance.ended_by_itself(e)) or not file_at_fault(row, local_path):
+    except Exception as first:
+        why = _laid_to_the_file(first)
+        if why is None or not file_at_fault(row, local_path):
             raise
-        said = (getattr(e, "stderr", None) or str(e)).strip().splitlines()
-        raise NoDecode(f"{local_path} cannot be decoded: {said[-1] if said else e}") from e
+        logger.info(f"{local_path} is decoded once more: {first}")
+        try:
+            audio = decode()
+        except (Refused, TrackTooLong):
+            raise
+        except Exception as again:
+            if _laid_to_the_file(again) is not why:
+                raise
+            said = (getattr(again, "stderr", None) or str(again)).strip().splitlines()
+            refusal = why(f"{local_path} cannot be read whole, twice: {said[-1] if said else again}")
     after = _stat_now(local_path)
     if after is None:
         return None             # a mount's hiccup is no change of the file
     if after != before:
         raise ChangedUnderDecode(f"{local_path} changed while it was decoded")
+    if refusal is not None:
+        raise refusal
     return audio
+
+
+def print_again(row, local_path: str) -> Optional[str]:
+    """The fingerprint of a queued file that gave none
+    (provenance.chromaprint_file, which does not say why), asked for again.
+    Refused where the file cannot be decoded (decode_as_read, as far as a
+    fingerprint reads), or decodes and gives no fingerprint twice, by the
+    tools' own word, with nothing else at fault in between (file_at_fault).
+    None where that is not shown, and for a file that is not there now."""
+    def printed():
+        return provenance.print_or_nothing(local_path, row.cue_start_seconds, row.cue_end_seconds)
+
+    if _stat_now(local_path) is None:
+        return None
+    fingerprint = printed()
+    if fingerprint != "":
+        return fingerprint
+    try:
+        if decode_as_read(row, local_path, lambda: load_full_track_48k(
+                local_path, row.cue_start_seconds, row.cue_end_seconds, row.duration_seconds,
+                material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS)) is None:
+            return None
+    except TrackTooLong:
+        pass                # past what a fingerprint reads
+    except Refused:
+        raise
+    except Exception as e:
+        logger.error(f"Decode failed for {local_path}: {e}")
+        return None
+    if not file_at_fault(row, local_path):
+        return None
+    fingerprint = printed()
+    if fingerprint == "":
+        raise NoAddress(f"{local_path} has no fingerprint, asked twice")
+    return fingerprint
 
 
 _AS_READ = """id = :id AND track_id = CAST(:track AS uuid)
@@ -277,17 +318,22 @@ def refuse(db: Session, row, why: Refused, source_id: Optional[int] = None) -> N
     logger.error(f"No analysis made of track {row.track_id}: {why}")
 
 
-def no_address(db: Session, row) -> str:
-    """The outcome of a track whose file gave no fingerprint at its
-    registration, for nothing is saved with no address: "refused" where the
-    fault is the file's, its row marked; else "failed", and the queue asks
-    again next run."""
-    why = without_address(row, settings.translate_to_local_path(row.file_path))
-    if why is None:
+def no_address(db: Session, row) -> Union[int, str]:
+    """What becomes of a track whose file gave no fingerprint at its
+    registration, for nothing is saved with no address: its source where it
+    gives one asked again; "refused" where the fault is the file's, its row
+    marked; else "failed", and the queue asks again next run."""
+    try:
+        fingerprint = print_again(row, settings.translate_to_local_path(row.file_path))
+    except Refused as why:
+        refuse(db, row, why)
+        return "refused"
+    if fingerprint is None:
         logger.warning(f"Skipping track {row.track_id}: no content address (fingerprint)")
         return "failed"
-    refuse(db, row, why)
-    return "refused"
+    return provenance.get_or_create_local(
+        db, row.track_id, row.media_file_id, row.file_path, row.sample_rate, row.bit_depth,
+        row.is_lossless, row.duration_seconds, row.cue_start_seconds, row.cue_end_seconds, fingerprint)
 
 
 def still_as_read(db: Session, row) -> bool:
@@ -964,7 +1010,9 @@ class AudioAnalyzer:
                         row.sample_rate, row.bit_depth, row.is_lossless,
                         row.duration_seconds, row.cue_start_seconds, row.cue_end_seconds)
                     if src_id is None:
-                        outcome = no_address(db, row)
+                        src_id = no_address(db, row)
+                    if isinstance(src_id, str):
+                        outcome = src_id
                     elif not force and provenance.held_in_group(db, src_id, "track_instruments"):
                         outcome = "skipped"     # the same material, tagged at a rank no lower
                     else:
