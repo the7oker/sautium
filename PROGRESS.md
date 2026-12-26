@@ -1894,7 +1894,12 @@ proxy, a long path, a first start with no network.
   before it knew whether a release could be had. What the copy has under those
   three folders and the release has not is removed, its list in the
   bootstrap's log (`updater._clear_the_copy`), nothing git ignores among it: a
-  migration taken back would have been run.
+  migration taken back would have been run. Nor does a copy laid over another
+  take that (`NODES_OWN` of each bootstrap, held to `.gitignore` by a test): a
+  provider plugin its owner had put there went with the folder. And a copy
+  whose checkout was cut is a copy still: the launcher starts on it, where a
+  bootstrap took git's lock for a cut update and, with no network, laid the
+  installer's files again.
 - **The looks for updates and the update take the tree in turn**
   (`updater._in_turn`). The look at the start does not take the button; one
   that lagged went on after the update the person had made meanwhile and put
