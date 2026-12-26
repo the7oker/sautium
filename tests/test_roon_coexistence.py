@@ -948,6 +948,29 @@ def test_the_radios_clear_while_roon_holds_hqplayer_is_the_queues_alone(fake, li
         roon.close()
 
 
+def test_a_radio_right_behind_the_tap_that_takes_hqplayer_back_keeps_its_track(fake, listens, monkeypatch):
+    """The person taps track 3 while Roon holds HQPlayer, then starts the
+    radio before that press began: the tapped track is the seed, and the
+    press hands HQPlayer the radio's queue."""
+    mgr, b, roon, spot = _roon_holds_the_spot(fake, monkeypatch)
+    begin, once = threading.Event(), b._press_once
+
+    def held(press):
+        begin.wait(20)
+        once(press)
+    monkeypatch.setattr(b, "_press_once", held)
+    try:
+        assert b.select(3, "track-3")
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3"]
+        begin.set()
+        assert _wait(lambda: fake.state == PLAYING and fake.playlist == [MIRROR[2]], timeout=15), fake.playlist
+    finally:
+        begin.set()
+        b.shutdown()
+        roon.close()
+
+
 def test_a_seek_at_the_spot_moves_it_once_roon_stopped_as_at_any_stopped_spot(fake, listens, monkeypatch):
     """Roon's takeover left the spot, then Roon stopped: HQPlayer rests on
     Roon's entry, the spot stands — and a Seek moves it as at any stopped

@@ -2482,15 +2482,15 @@ class PlaybackManager:
     def clear_for_radio(self, archive: Callable[[], None], station: Callable[[], None]) -> int:
         """Radio start: clear everything around the playing slot — the seed
         plays on — or around the one a start on its way goes to: a queue edit
-        as any other, it takes no start back. `archive` — the session rotation radio starts with — runs
-        in the output's own clear, before it (queue_clear_after_current): an
-        output that cannot be asked (busy, lent, gone) refuses before either.
-        `station`, the radio entry, makes the queue a station in the same
-        commit (_set_station). Returns the new generation
-        for the radio filler — the current one when the output did not
-        clear: mirror-first, the queue keeps the tail the player keeps, and
-        the radio follows it, history rotated. A play intent made while the
-        output clears is the output's to carry out once the queue stands
+        as any other, it takes no start back. `archive` — the session
+        rotation radio starts with — runs in the output's own clear, before
+        it (queue_clear_after_current): an output that cannot be asked (busy,
+        lent, gone) refuses before either. `station`, the radio entry, makes
+        the queue a station in the same commit (_set_station). Returns the
+        new generation for the radio filler — the current one when the output
+        did not clear: mirror-first, the queue keeps the tail the player
+        keeps, and the radio follows it, history rotated. A play intent made
+        while the output clears is the output's to carry out once the queue stands
         (PlayerBackend.mutation, queue_start). With no output attached — a
         queue that waits for its output — it is a queue edit, as an append
         is: around the deck's track, its second kept, nothing playing."""

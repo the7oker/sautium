@@ -6066,8 +6066,9 @@ class HqpBackend(PlayerBackend):
         Stop after its Pause, ROON-COEX §6.2 P6), which Play resumes at its
         second. Desktop's own stop rests on no entry: Now Playing fell back
         to the queue's head and Play started HQPlayer's first entry, not the
-        track that failed (live, 2026-10-31). The spot stays at the start's slot, at the second it went to — an advance's
-        target, the entry the mirror holds next, at 0: Now Playing names that
+        track that failed (live, 2026-10-31). The spot stays at the start's
+        slot, at the second it went to — an advance's target, the entry the
+        mirror holds next, at 0: Now Playing names that
         track with its diagnosis, Play starts it, Next and Previous move from
         it — erased as any spot is, with its item or once a start from it is
         taken. Only an entry of ours in an intact mirror (an advance aims at
@@ -8168,7 +8169,7 @@ class HqpBackend(PlayerBackend):
         start = self._prepared(self._start_point(index, position))
         if start is None:
             return False            # nothing from it on is on this HQPlayer
-        _, second, target = start
+        _, second, _ = start
 
         def resume(h: HQPlayerClient) -> Optional[bool]:
             asked = time.monotonic()
@@ -8181,9 +8182,9 @@ class HqpBackend(PlayerBackend):
             here = self._start_point(index, position) if index is not None else None
             if here is None:
                 return False
-            if self._mirror != "step" or self._live(self._pressed) is not None or here[2] is not target:
+            if self._mirror != "step" or self._live(self._pressed) is not None:
                 return None         # the press, off this command sequence
-            at = here[0]
+            at, _, target = here
             with self._intent("resume", slot=at.n) as att:
                 # What HQPlayer held as the resume went, read in its own
                 # sequence: stopped, the serial its build left — the poller
@@ -8663,9 +8664,10 @@ class HqpBackend(PlayerBackend):
                         self._parked = None
                     self._park(took, 0, _PENDING, start=park.start)
         if kind == "clear":
-            # The radio's clear keeps one slot alone, nothing behind it: the
-            # horizon where a start on its way waits for that slot's stream
-            self._place_horizon(self._queue.snapshot(), None)
+            # The radio's clear keeps the playing slot alone: nothing behind it
+            self._horizon = None
+            with self._late_lock:
+                self._late = []
         if kind == "rebind":
             try:
                 self._converge_mirror()
@@ -9555,17 +9557,16 @@ class HqpBackend(PlayerBackend):
         leaves unanswered within its wait is the queue's — the radio goes on,
         the mirror lost, and HQPlayer clears once its silence is over.
         Reading the seed, HQPlayer holds the queue after it — in step, a tail
-        mirror too. With a start on its way into HQPlayer to an entry it does
-        not read yet, the clear would take that entry away: it is the queue's
+        mirror too. With a start on its way to an entry HQPlayer does not
+        read yet, the clear would take that entry away: it is the queue's
         alone, and HQPlayer gets the queue behind that start ("behind",
         _reconverge) — or from the play press that makes it. What HQPlayer
-        still plays then, as under a start that waits for its stream, is the
-        node's own removal playing out (_Passing). Stopped with no start,
-        HQPlayer reads no entry its clear would keep: what it left is no
-        mirror of the queue's seed, and it gets the queue back at its next
-        answer. While another controller holds HQPlayer (_taken) the clear is
-        the queue's alone — nothing sent — and the press that takes HQPlayer
-        back hands the radio's queue over."""
+        still plays then is the node's own removal playing out (_Passing).
+        Stopped with no start, HQPlayer reads no entry its clear would keep:
+        what it left is no mirror of the queue's seed, and it gets the queue
+        back at its next answer. While another controller holds HQPlayer
+        (_taken) the clear is the queue's alone — nothing sent — and the
+        press that takes HQPlayer back hands the radio's queue over."""
         starts, passing = self.start_slot(), None
         at = starts if starts is not None else at
 
@@ -9600,7 +9601,7 @@ class HqpBackend(PlayerBackend):
             starts = keep(reads, now)
             if reads and reads != at:
                 passing = _Passing(self._queue.item_at(reads), (), now.track_serial, Entry.read(now), asked)
-            if starts is not None and reads != at and self._parked_now() is None:
+            if starts is not None and reads != at:
                 return True, now, None, True
             return (_hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear"), now,
                     reads if passing is None else None, False)

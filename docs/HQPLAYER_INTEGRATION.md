@@ -1109,8 +1109,8 @@ comes after the control port answers again — so neither can end the wait.
     own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
     entry then, the radio behind it — and what HQPlayer still plays under a
     radio begun on another track's start is known the same way (since
-    2026-12-26). A new order made while it plays out is
-    refused: the reorder route asks for a playing slot (409). Left with it
+    2026-12-26). A new order made while it plays out is refused: the reorder
+    route asks for a playing slot (409). Left with it
     (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
     answered late — or a tick read just before it — loses it, reported as
     another controller's with a short skip written; Previous pressed in
@@ -1266,8 +1266,9 @@ comes after the control port answers again — so neither can end the wait.
     wait behind its Stop and adds). A queue edit meanwhile is the queue's: an
     append follows behind what HQPlayer took (in step); anything else — a
     radio begun meanwhile too, which keeps the track the press starts (since
-    2026-12-26) — loses the mirror, the start going at HQPlayer's own entry for the target — a
-    target removed starts the next track still queued — and what lies behind
+    2026-12-26) — loses the mirror, the start going at HQPlayer's own entry
+    for the target — a target removed starts the next track still queued —
+    and what lies behind
     it is the queue's once that start is over (since 2026-12-26, B-671: a row
     removed right after a tap played all the same, till the next Play). A queue
     that holds nothing for HQPlayer by the time the press hands it over

@@ -565,10 +565,10 @@ class Attempt:
             return heard_start(self.ticks, serial, self.meter, self.take)
 
     def _of_its_own(self) -> list:
-        """Its ticks but those of the entry it left: sent to another entry
-        while one played, HQPlayer may name that one, on the take before the
-        command (serial_before), for a status or more. Called under _lock."""
-        jumped = self.from_playing and any(s["command"] == "SelectTrack" for s in self.steps)
+        """Its ticks but those of the entry it left: sent to another entry,
+        HQPlayer may say it plays that one, on the take before the command
+        (serial_before), for a status or more. Called under _lock."""
+        jumped = any(s["command"] == "SelectTrack" for s in self.steps)
         if not jumped or self.serial_before is None:
             return self.ticks
         return [t for t in self.ticks if t["state"] != "playing" or t["track"] == self.slot
