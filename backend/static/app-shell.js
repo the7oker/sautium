@@ -4868,14 +4868,34 @@
     bio:    { badge: 'Bios · AI',   ph: 'Describe an artist: female jazz vocalist from Nigeria…' },
     sound:  { badge: 'Sound · AI',  ph: 'Describe the sound: dark ambient with rain…' },
     lyrics: { badge: 'Lyrics · AI', ph: 'Themes or quotes: songs about the sea…' },
-    mb:     { badge: 'MusicBrainz', ph: 'Artist or album…' },
+    mb:     { badge: 'MusicBrainz' },
+  };
+  // What a search of MusicBrainz finds: the catalogue's artists and albums
+  // where this node holds the offline database, else artists alone — other
+  // nodes answer for those
+  const MB_SEARCH_WORDS = {
+    local: {
+      ph: 'Artist or album…',
+      note: 'Filters apply to library scopes — MusicBrainz searches the whole catalog by name.',
+      jump: 'Search the MusicBrainz catalog',
+      none: 'No matches in MusicBrainz.',
+    },
+    network: {
+      ph: 'Artist…',
+      note: 'Filters apply to library scopes. Other nodes search MusicBrainz for artists, by name.',
+      jump: 'Search MusicBrainz for artists',
+      none: 'No artist found by this name on the network.',
+    },
   };
 
   function updateSearchScopeUi(screen) {
     const scope = (screen._filters || {}).scope;
     const cfg = DISCOVERY_SCOPE_UI[scope] || DISCOVERY_SCOPE_UI.names;
+    const chip = screen.querySelector('#discoveryMbChip');
+    const held = chip && chip.dataset.mbState;
+    const mb = MB_SEARCH_WORDS[held && held !== 'local' ? 'network' : 'local'];
     const input = screen.querySelector('#discoverySearchInput');
-    if (input) input.placeholder = cfg.ph;
+    if (input) input.placeholder = cfg.ph || mb.ph;
     const badge = screen.querySelector('#discoveryScopeBadge');
     if (badge) {
       badge.textContent = cfg.badge;
@@ -4886,7 +4906,9 @@
     const panel = screen.querySelector('#discoveryFiltersPanel');
     if (panel) panel.classList.toggle('is-mb-scope', scope === 'mb');
     const note = screen.querySelector('#discoveryMbNote');
-    if (note) note.hidden = scope !== 'mb';
+    if (note) { note.hidden = scope !== 'mb'; note.textContent = mb.note; }
+    const jump = screen.querySelector('#dEmptyMbBtn');
+    if (jump) jump.textContent = mb.jump;
     sayDiscoveryModels();
   }
 
@@ -5029,10 +5051,7 @@
             <span class="f-chip" role="button" data-value="mb" id="discoveryMbChip">MusicBrainz</span>
           </div>
         </div>
-        <p class="mb-scope-note" id="discoveryMbNote" hidden>
-          Filters apply to library scopes — MusicBrainz searches the whole
-          catalog by name.
-        </p>
+        <p class="mb-scope-note" id="discoveryMbNote" hidden></p>
 
         <div class="filter-row">
           <span class="filter-label">Context</span>
@@ -5168,8 +5187,7 @@
                filters, so a library miss offers the jump right where the
                user is looking. Hidden unless the MB chip is usable. -->
           <button class="btn btn-secondary" id="dEmptyMbBtn" type="button" hidden
-                  style="margin: 0 var(--space-4) var(--space-4);">
-            Search the MusicBrainz catalog</button>
+                  style="margin: 0 var(--space-4) var(--space-4);"></button>
           <button class="btn btn-secondary" id="dMbNetBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);">
             Search the network</button>
@@ -5261,6 +5279,7 @@
     const searching = s.state === 'searching' && !s.available;
     chip.classList.toggle('is-disabled', !s.available && !searching);
     setPending(chip, searching);
+    updateSearchScopeUi(chip.closest('.discovery-screen'));   // its words follow the state
   }
 
   // Discovery's switch for music beyond the library (mb-status's `offered`):
@@ -5774,7 +5793,7 @@
         renderMbBlock(screen, 'albums', 'Albums · MusicBrainz', '', 0);
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent =
-          'Network search runs on shared volunteer nodes — press Enter or tap Search when your query is ready.';
+          'Artist search runs on shared volunteer nodes — press Enter or tap Search when the name is ready.';
         const mbBtn = empty.querySelector('#dEmptyMbBtn');
         if (mbBtn) mbBtn.hidden = true;
         const netBtn = empty.querySelector('#dMbNetBtn');
@@ -5902,7 +5921,7 @@
             ? mbCooldownWords(data.cooldown, dumpsOffered())
             : data.available === false
               ? 'MusicBrainz dump is not loaded on this device, and no catalog nodes are reachable.'
-              : 'No matches in MusicBrainz.';
+              : MB_SEARCH_WORDS[data.remote ? 'network' : 'local'].none;
           empty.hidden = false;
         }
       })
