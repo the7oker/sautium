@@ -46,51 +46,8 @@ SILVER_PER_PACKET_MINT = 6        # of the K−R unchecked claims, how many to k
 ENTRY_TTL_DAYS = 7
 POOL_ROWS_CAP = 10_000
 
-SCHEMA_SQL = (
-    """DO $$ BEGIN
-         CREATE TYPE p2p_pool_class AS ENUM ('gold', 'silver');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """DO $$ BEGIN
-         CREATE TYPE p2p_pool_origin AS ENUM ('sample', 'audit', 'garbage', 'claim', 'seed');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """ALTER TYPE p2p_pool_origin ADD VALUE IF NOT EXISTS 'seed'""",
-    """CREATE TABLE IF NOT EXISTS p2p_gate_pool (
-         id              BIGSERIAL PRIMARY KEY,
-         task_input      BYTEA NOT NULL,
-         answer          BYTEA NOT NULL,
-         class           p2p_pool_class NOT NULL,
-         origin          p2p_pool_origin NOT NULL,
-         params_version  SMALLINT NOT NULL,
-         source_pubkey   TEXT NOT NULL,
-         source_nonce    TEXT NOT NULL,
-         votes           SMALLINT NOT NULL DEFAULT 0,
-         use_count       INTEGER NOT NULL DEFAULT 0,
-         recipient_keys  TEXT[] NOT NULL DEFAULT '{}',
-         leased_nonce    TEXT,
-         leased_at       TIMESTAMPTZ,
-         lease_deadline  TIMESTAMPTZ,
-         created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-         expires_at      TIMESTAMPTZ NOT NULL,
-         retired_at      TIMESTAMPTZ,
-         retire_reason   TEXT
-       )""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_gate_pool_free
-         ON p2p_gate_pool (class, expires_at) WHERE retired_at IS NULL AND leased_nonce IS NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_gate_pool_lease
-         ON p2p_gate_pool (leased_nonce) WHERE leased_nonce IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_gate_pool_recipients
-         ON p2p_gate_pool USING GIN (recipient_keys)""",
-)
-
 _COLS = ("id", "task_input", "answer", "class", "origin", "params_version", "source_pubkey",
          "source_nonce", "votes", "use_count", "recipient_keys", "leased_nonce")
-
-
-def ensure_schema(conn) -> None:
-    with conn.cursor() as cur:
-        for stmt in SCHEMA_SQL:
-            cur.execute(stmt)
-    conn.commit()
 
 
 def _row(r) -> dict:
@@ -281,7 +238,6 @@ def _selftest(dsn: str) -> None:
     fut = datetime.now(timezone.utc) + timedelta(minutes=5)
     minted = []
     with psycopg2_conn_factory(dsn) as conn:
-        ensure_schema(conn)
         try:
             src = "aa" * 32
             g = mint(conn, task_input=os.urandom(32), answer=os.urandom(32), klass="gold", origin="sample",

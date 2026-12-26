@@ -57,50 +57,6 @@ ARTIST_FAMILIES = frozenset({"mb.slice", "lb.slice", "mb.search"})
 
 _SAUTIUM_NAMESPACE = UUID("adc1ec0b-2c81-5e26-9938-a369c6f7a5e1")
 
-SCHEMA_SQL = (
-    """DO $$ BEGIN
-         CREATE TYPE p2p_lane AS ENUM ('anonymous', 'stranger', 'identity');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """CREATE TABLE IF NOT EXISTS p2p_contact_events (
-         id          BIGSERIAL PRIMARY KEY,
-         ts          TIMESTAMPTZ NOT NULL DEFAULT now(),
-         pubkey      TEXT,
-         addr        UUID,
-         subnet      UUID,
-         endpoint    TEXT NOT NULL,
-         lane        p2p_lane,
-         status      SMALLINT NOT NULL,
-         bytes_in    INTEGER NOT NULL DEFAULT 0,
-         bytes_out   INTEGER NOT NULL DEFAULT 0,
-         wall_ms     REAL NOT NULL,
-         cpu_ms      REAL NOT NULL,
-         items       INTEGER
-       )""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_contact_events_ts ON p2p_contact_events (ts)""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_contact_events_pubkey_ts
-         ON p2p_contact_events (pubkey, ts) WHERE pubkey IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_contact_events_addr_ts ON p2p_contact_events (addr, ts)""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_contact_events_endpoint_ts ON p2p_contact_events (endpoint, ts)""",
-    """ALTER TABLE p2p_contact_events ADD COLUMN IF NOT EXISTS gate_price SMALLINT""",
-    """ALTER TABLE p2p_contact_events ADD COLUMN IF NOT EXISTS gate_status TEXT""",
-    """ALTER TABLE p2p_contact_events DROP COLUMN IF EXISTS targets""",
-    """CREATE TABLE IF NOT EXISTS p2p_action_costs (
-         endpoint      TEXT PRIMARY KEY,
-         ema_cpu_ms    REAL NOT NULL,
-         ema_wall_ms   REAL NOT NULL,
-         ema_bytes_out REAL NOT NULL,
-         samples       BIGINT NOT NULL,
-         updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-       )""",
-)
-
-
-def ensure_schema(conn) -> None:
-    with conn.cursor() as cur:
-        for stmt in SCHEMA_SQL:
-            cur.execute(stmt)
-    conn.commit()
-
 
 def endpoint_family(path: str) -> str:
     """Route → stable family name (the cost table's key)."""
@@ -427,7 +383,6 @@ if __name__ == "__main__":
     if args.report:
         conn = psycopg2.connect(args.dsn)
         try:
-            ensure_schema(conn)
             print(report(conn, args.days))
         finally:
             conn.close()

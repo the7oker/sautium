@@ -576,7 +576,8 @@ def test_a_databases_download_never_heard_gives_its_button_back_and_it_still_wor
     assert out["auto"] == [True, [SAID], False]
 
 
-DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpBlockHTML"),
+DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpCancelHTML"),
+              _function("_dumpStopped"), _function("_dumpBlockHTML"),
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
@@ -615,6 +616,56 @@ def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(ord
     }""".replace("ORDER", repr(order)), *DUMP_BLOCK)
     assert out == {"before": "Download", "pressed": "Starting…", "drawnOnce": True, "taken": ["Downloading…", []],
                    "after": ["Failed: no room Download", [["dump.update", "Could not start", "Refused here."]]]}
+
+
+def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
+    """Nothing in the row stopped a download of 25 GB (B-667)."""
+    out = _page(r"""async () => {
+      const asked = [];
+      let yes = false;
+      window.confirmDestructive = async d => { asked.push([d.title, d.confirmText]); return yes; };
+      const block = (u, d) => ({ loaded: true, auto_update: true, kept_bytes: 0, update: u, size: {}, catalogue: {}, ...d });
+      const state = (u, d) => ({ musicbrainz: block({ running: true, progress: 'Downloading… 4%', error: null, ...u }, d), window: {} });
+      dumps = state({ stops: 'download' });
+      const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);
+      _wireDump(root, 'mb'); _subscribeDumpStream(root);
+      const q = s => root.querySelector(s), b = () => q('[data-action="mb-cancel"]');
+      const press = async node => { answers = node; b().click(); return [b().textContent, b().disabled, await said(), b().textContent, b().disabled]; };
+      const out = { silent: await press([]), refused: await press([503]), late: await press([409]) };
+      const first = b();
+      dumps = state({ stops: 'download', progress: 'Downloading… 5%' }); await wake();
+      out.kept = b() === first;                                 // a tick draws no button under the finger
+      dumps = state({ stops: 'loading' }); await wake();
+      sent.length = 0;
+      out.loading = [await press([200]), [...sent]];
+      dumps = state({ stops: 'loading', cancelling: true }); await wake();
+      out.cancelling = [b().textContent, b().disabled];
+      dumps = state({ stops: null, progress: 'Matching artist and album names…' }); await wake();
+      out.over = !b();
+      dumps = state({ running: false, progress: '' }, { stopped: true, kept_bytes: 26 }); await wake();
+      const del = q('[data-action="mb-kept-delete"]'), row = q('[data-mb-block]').textContent.replace(/\s+/g, ' ');
+      out.stopped = [!b(), row.includes('26 is kept: Update goes on from there, or starts again'), row.includes('Kept download26 · Delete')];
+      sent.length = 0; answers = [200]; del.click(); await settle(); out.no = [[...sent], drawn];
+      yes = true; answers = [409]; del.click(); out.busy = [await said(), drawn];
+      sent.length = 0; answers = [200]; del.click(); out.gone = [await said(), [...sent], drawn];
+      await wake();
+      out.same = q('[data-action="mb-kept-delete"]') === del;
+      dumps = state({ running: false, progress: '' }, { stopped: true }); await wake();      // deleted on another page
+      out.elsewhere = [!q('[data-action="mb-kept-delete"]'), q('[data-mb-block]').textContent.includes('Update starts it again')];
+      return [out, asked];
+    }""", *DUMP_BLOCK, "let drawn = 0; const render = () => { drawn += 1; };", _function("escapeProfileHtml"))
+    out, asked = out
+    was = ["Cancelling…", True]
+    assert out["silent"] == [*was, [SAID], "Cancel download", False]
+    assert out["refused"] == [*was, [["dump.cancel", "Not cancelled", "Refused here."]], "Cancel download", False]
+    assert out["late"][:3] == [*was, []]                        # it ended as they pressed: its end draws the block
+    assert out["kept"] is out["over"] is True
+    assert out["loading"] == [[*was, [], *was], [["POST", "/api/settings/musicbrainz/cancel", None]]]
+    assert out["cancelling"] == was and out["stopped"] == [True, True, True]
+    assert out["same"] and out["elsewhere"] == [True, True]
+    assert out["no"] == [[], 0] and out["busy"] == [[["dump.delete", "Not deleted", "Refused here."]], 0]
+    assert out["gone"] == [[], [["POST", "/api/settings/musicbrainz/kept/delete", None]], 1]
+    assert asked == [["Delete the kept download?", "Delete"]] * 3
 
 
 def test_a_queue_edit_the_node_refuses_is_said_unless_the_queue_itself_says_it():
@@ -678,6 +729,72 @@ def test_a_friend_a_history_and_a_backup_say_the_nodes_refusal():
                    "gone": [[], 1, 1], "taken": [[], 1, 1],
                    "sync": [[["history.sync", "Not started", "Refused here."]], "before"],
                    "stop": [[["backup.cancel", "Not stopped", "Refused here."]], 0], "stopped": [[], 1]}
+
+
+def test_a_change_whose_answer_was_lost_is_never_said_undone():
+    """The answer may be lost on its way back, the thing done: the title names
+    the thing and the text says it may have happened. A refusal keeps the
+    title that says what did not (B-593)."""
+    out = _page(r"""async () => {
+      const out = {}, rows = el('<i class="request-row" data-request-id="7"><b data-request-add></b><b data-request-dismiss></b></i>');
+      const reqList = rows, reqItems = [{ id: 7, username: 'Ann' }], acted = new Map();
+      const paintRequests = () => {}, refreshFriends = () => {};
+      REQUESTS
+      window.Sautium.auth.boxed = async () => {
+        const r = await fetch('/api/p2p/email/send-code', { method: 'POST' });
+        return { ok: false, error: (await r.json()).detail };
+      };
+      const row = { dataset: { udn: 'u' }, innerHTML: '' }, root = { querySelectorAll: () => [row] };
+      const forget = () => {
+        const flow = _forgetRenderer(root, row);
+        const held = _outputForgets.get('u'); held.answer(true);
+        return flow;
+      };
+      const tell = async (name, node, run) => {
+        answers = [...node]; run(); out[name] = (await said()).map(t => t.slice(1));
+      };
+      for (const [how, node] of [['lost', []], ['refused', [503]]]) {
+        await tell(how + ' bench', node, () => runHqpBenchmark({}, null, null, { asked: true }));
+        await tell(how + ' setting', node, () => postHqpChange('/api/hqplayer/config', {}));
+        await tell(how + ' photo', node, () => photoAct('a', 'automatic'));
+        await tell(how + ' seed', node, () => _loadSeed());
+        await tell(how + ' code', node, () => _openEmailVerifyFlow());
+        await tell(how + ' add', node, () => rows.querySelector('[data-request-add]').click());
+        await tell(how + ' dismiss', node, () => rows.querySelector('[data-request-dismiss]').click());
+        await tell(how + ' renderer', node, forget);
+        _outputForgets.clear();
+      }
+      // the one tap of a disk: a refusal is given back, a silence is the common toast's
+      let given;
+      answers = [503]; given = await addLibraryFolder('/music');
+      addLibraryFolder('/music'); out.folder = [given, await said()];
+      return out;
+    }""".replace("REQUESTS", _between("    reqList.addEventListener('click', e => {", "    refreshFriends();\n    refreshRequests();")),
+                _function("unansweredChange"), _function("runHqpBenchmark"), _function("postHqpChange"),
+                _function("photoRefused"), _function("photoAct"), _function("_loadSeed"),
+                _function("_openEmailVerifyFlow"), _function("_forgetRenderer"), _function("addLibraryFolder"),
+                "const HQP_OWN_LIST_GOES = '', fmtAbout = String, _outputForgets = new Map(), _outputRenderers = new Map();"
+                "const _redrawRendererRow = () => {}, _listedAgain = () => false;")
+    may = "The node is not answering right now. It may have %s all the same."
+    assert {k[5:]: v for k, v in out.items() if k.startswith("lost ")} == {
+        "bench": [["Benchmark", may % "started the benchmark"]],
+        "setting": [["HQPlayer settings", may % "changed the setting"]],
+        "photo": [["Artist photo", may % "changed the photo"]],
+        "seed": [["The curated albums", may % "loaded them"]],
+        "code": [["Verification code", may % "sent the code"]],
+        "add": [["Friend request", may % "added Ann back"]],
+        "dismiss": [["Friend request", may % "dismissed the request"]],
+        "renderer": [["Audio output", may % "forgotten the renderer"]]}
+    assert {k[8:]: v for k, v in out.items() if k.startswith("refused ")} == {
+        "bench": [["The benchmark did not start", "Refused here."]],
+        "setting": [["HQPlayer did not take the change", "Refused here."]],
+        "photo": [["Photo not changed", "Refused here."]],
+        "seed": [["The curated albums could not be loaded", "Refused here."]],
+        "code": [["Verification code not sent", "Refused here."]],
+        "add": [["Not added back", "The node did not take it. Try again."]],
+        "dismiss": [["Not dismissed", "The node did not take it. Try again."]],
+        "renderer": [["Renderer not forgotten", "Refused here."]]}
+    assert out["folder"] == ["Refused here.", [SAID]]
 
 
 def test_no_press_throws_the_nodes_answer_away():

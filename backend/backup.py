@@ -717,7 +717,7 @@ def _cmd_inspect(args) -> int:
 
 
 def _other_sessions(target: nb.PgTarget) -> int:
-    conn = target.connect(target.maintenance_db, admin=True)
+    conn = target.reach(target.maintenance_db, admin=True)
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM pg_stat_activity WHERE datname = %s "

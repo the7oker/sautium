@@ -1263,23 +1263,6 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"P2P identity derivation failed: {e}")
 
-    # Identity registry schema (idempotent) — the peer surface's identity gate
-    # writes p2p_identities / p2p_node_bans; a node updated in place gains
-    # the table without a manual migration.
-    try:
-        from desktop.p2p import identity_registry
-        from db_pool import get_conn as _get_conn
-
-        def _registry_schema():
-            from desktop.p2p import contact_log, gate_pool
-            with _get_conn() as conn:
-                identity_registry.ensure_schema(conn)
-                contact_log.ensure_schema(conn)
-                gate_pool.ensure_schema(conn)
-        await asyncio.to_thread(_registry_schema)
-    except Exception as e:
-        logger.warning(f"identity registry schema init failed: {e}")
-
     # Load meter: this process tree's CPU against the profile ceiling +
     # playback as a priority signal — headroom/dormancy for everything
     # discretionary (miner hold, DHT pacing, the gate). Published on band

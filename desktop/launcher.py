@@ -13,6 +13,7 @@ import sys
 import threading
 import tkinter
 import webbrowser
+from contextlib import closing
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog
@@ -1682,7 +1683,8 @@ class LauncherApp(ctk.CTk):
         the backup's — a backup of this node's identity, opened by the keys
         it holds. The database is renamed under whoever holds a connection
         to it, so everything that talks to it stops first — P2P, the backend
-        — and comes back on the restored database."""
+        — and comes back on the restored database. Beside another restore of
+        it, a console's, this one is refused with nothing stopped."""
         if any(run.running for run in self._jobs.values()):
             self._progress_text.configure(text=WAIT_FOR_JOB)
             return
@@ -1693,34 +1695,49 @@ class LauncherApp(ctk.CTk):
         def progress(msg):
             self.ui_call(lambda: self._progress_text.configure(text=msg))
 
+        def _refused(why):
+            self._set_status("error", "Restore failed")
+            self._progress_text.configure(text=why)
+            for btn in (self._btn_open, self._btn_scan):
+                btn.configure(state="normal" if self._services_ready else "disabled")
+            self._btn_settings.configure(state="normal")
+
         def _run():
             from desktop import node_backup
-            from desktop.restore import restore_launcher_node
-            if self.p2p_manager:
-                try:
-                    self.p2p_manager.stop()
-                except Exception as e:
-                    logger.debug(f"P2P stop error: {e}")
-                self.p2p_manager = None
-            self.service_manager.stop_backend()
-            failure = None
+            from desktop.restore import launcher_target, restore_launcher_node
             try:
-                result = restore_launcher_node(path, config=self.config, replace=True,
-                                               progress=progress)
-            except Exception as e:
-                logger.error(f"Restore failed: {e}", exc_info=True)
-                failure = node_backup.said_failure(e, "read", path)[:200]
-                self.ui_call(lambda: self._set_status("error", "Restore failed"))
-                self.ui_call(lambda: self._progress_text.configure(text=failure))
-            else:
-                who = manifest["node"]["username"]
-                note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
-                        + (" — the previous database is kept as sautium__previous"
-                           if result.get("previous") else ""))
-                logger.info(note)
-                self.ui_call(self._forget_unfinished_restore)
-                self.ui_call(lambda: self._progress_text.configure(text=note))
-                self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
+                place = node_backup.hold_restore(launcher_target(self.config))
+            except node_backup.FAILURES as e:
+                logger.error(f"Restore refused: {e}")
+                why = node_backup.said_failure(e, "read", path)[:200]
+                self.ui_call(lambda: _refused(why))
+                return
+            failure = None
+            with closing(place):
+                if self.p2p_manager:
+                    try:
+                        self.p2p_manager.stop()
+                    except Exception as e:
+                        logger.debug(f"P2P stop error: {e}")
+                    self.p2p_manager = None
+                self.service_manager.stop_backend()
+                try:
+                    result = restore_launcher_node(path, config=self.config, replace=True,
+                                                   progress=progress, place=place)
+                except Exception as e:
+                    logger.error(f"Restore failed: {e}", exc_info=True)
+                    failure = node_backup.said_failure(e, "read", path)[:200]
+                    self.ui_call(lambda: self._set_status("error", "Restore failed"))
+                    self.ui_call(lambda: self._progress_text.configure(text=failure))
+                else:
+                    who = manifest["node"]["username"]
+                    note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
+                            + (" — the previous database is kept as sautium__previous"
+                               if result.get("previous") else ""))
+                    logger.info(note)
+                    self.ui_call(self._forget_unfinished_restore)
+                    self.ui_call(lambda: self._progress_text.configure(text=note))
+                    self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
             if failure:
                 # Whatever the restart made of the window, the restore's own
