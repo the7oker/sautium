@@ -487,8 +487,8 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
     looks once more: within the first read here, or the second is raced too."""
     from routers import player
     mgr, monkeypatch = node["mgr"], node["monkeypatch"]
-    node["attach"](items_for_media_ids(node["files"]))
-    assert _wait(lambda: fake.playlist == FILES), fake.playlist
+    b = node["attach"](items_for_media_ids(node["files"]))
+    assert _wait(lambda: fake.playlist == FILES and b._before), fake.playlist     # handed over, and read at rest
     lane, steps, let_fail, following = mgr.lane, [], threading.Event(), threading.local()
     let_fail.set()
     real_maintain, real_follows = lane.maintain, mgr._lane_follows
