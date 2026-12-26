@@ -767,9 +767,10 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   tracks nothing refers to go. No file's track changes: the state of a rip
   that landed on its phantom's id. An edition the owner holds stays a row of
   its own, a row another author gave and a seed pick (the seed's export
-  finds it by its id) are never folded (where no copy holds the group and
-  two authors' rows do, the group stays as it is), and a row the AI canon
-  grouped is none of the group's. It runs where a group meets an owned
+  finds it by its id) are never folded: the copy's card goes into such a row
+  where it has the row's title and artist (the next rule), and where no copy
+  holds the group and two authors' rows do, the group stays as it is; a row
+  the AI canon grouped is none of the group's. It runs where a group meets an owned
   album: at the end of the editions step, over the groups its albums hold
   (on a node fed by slices as MusicBrainz confirms them), after the
   residue's binds, and in the seed's and a share's import
@@ -789,27 +790,29 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   `occurrence.ids_of_a_tag`, `ids_follow_artists`). The scanner has the tag's
   credit alone and makes the id with it. A reading that puts the files under a
   name inside that credit ("Vesper Lane, Ingrid Moss & Harbour Choir" is
-  Vesper Lane) or under MusicBrainz's own moved the album's artist and left the
-  id, so the album of the right id — a seed pick, which no fold takes — stood
-  beside the owned card as a record he lacks: four of 48 picks on a node with
-  such files. No id is computed otherwise (`IDENTITY_RULE` stays): the card
-  gets the one it should have had, as an artist's rename always gave it. The
-  settle does it for the copies it settled, in its transaction: a card with
-  MusicBrainz's group, under one artist who is somebody (no special-purpose
-  one), its id made with a copy's tag; into the row of that id where it is of
-  the same group (`_update_album_uuid`: copies, evenings, genres, descriptions,
-  a rating where the row has none, else the row's own stays and the log says
-  both), else as that id. A row of another group, or of none, keeps the id and
-  the card its own. A card with no group stays, for its next copy is found by
-  the tag's id, unless the copies of that tag have gone to the other row
-  already: it follows. Untouched: loose tracks, an album of several first
-  artists, a row another node gave, a pick. The artists of the files are due
-  once more, so that the deal of names sees the joined card. What names an
-  album by an id it no longer has reads it from the file: the queue's archive
-  (`playback.sessions`) and an old backup's evenings (`life_merge._ALBUM_FOR`).
-  `db_migrate`'s `album_ids_v1` wakes the artists of the cards that stood so.
-  A card under another member of the collaboration than the pick's artist, and
-  one of another title, stay beside it.
+  Vesper Lane) or under MusicBrainz's own moved the album's artist and left
+  the id, so the album of the right id — a seed pick, which no fold takes —
+  stood beside the owned card as a record he lacks: four of 48 picks on a node
+  with such files. No id is computed otherwise (`IDENTITY_RULE` stays): the
+  card gets the one it should have had, as an artist's rename always gave it.
+  The settle does it for the copies it settled, in its transaction, and the
+  residue tier for the albums it binds: a card with MusicBrainz's group, under
+  one artist who is somebody (no special-purpose one), its id made with a
+  copy's tag; into the row of that id where it is of the same group
+  (`_update_album_uuid`: copies, evenings, genres, descriptions, a rating
+  where the row has none, else the row's own stays and the log says both),
+  else as that id. Its artists stay its files', but on a pick or another
+  node's row, whose artists are the author's. A row of another group, or of
+  none, keeps the id and the card its own. A card with no group stays, for its
+  next copy is found by the tag's id, unless the copies of that tag have gone
+  to the other row already: it follows. Untouched: loose tracks, an album of
+  several first artists, a row another node gave, a pick. The artists of the
+  files are due once more, so that the deal of names sees the joined card.
+  What names an album by an id it no longer has reads it from the file: the
+  queue's archive (`playback.sessions`) and an old backup's evenings
+  (`life_merge._ALBUM_FOR`). `db_migrate`'s `album_ids_v1` wakes the artists
+  of the cards that stood so. A card under another member of the collaboration
+  than the pick's artist, and one of another title, stay beside it.
 - **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
   the earlier `demo_plays` row of the two on the survivor; and an A/B
   sitting's passage (`hqp_ab_sittings`) and the gate's refusals
