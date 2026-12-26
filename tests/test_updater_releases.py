@@ -1949,6 +1949,101 @@ def test_a_copy_nobody_installed_is_left_alone(copy, tmp_path):
     assert copy.world.check(elsewhere) is None and not (elsewhere / ".git").exists()
 
 
+# ── what a power cut leaves of .git ───────────────────────────────────────
+
+def _ruin(git_dir, names, left):
+    """The files `names` (a folder: all in it) as a power cut leaves one not
+    yet on the disk: empty, or its length in zeroes."""
+    for name in names:
+        for file in [git_dir / name] if (git_dir / name).is_file() else sorted((git_dir / name).rglob("*")):
+            if file.is_file():
+                file.chmod(0o600)
+                file.write_bytes(bytes(file.stat().st_size) if left == "zeroes" else b"")
+
+
+PROBE = updater.PROBE_DIR
+
+
+@pytest.mark.parametrize("left", ["empty", "zeroes"])
+@pytest.mark.parametrize("names", [["index"], ["HEAD"], ["config"], ["refs/heads/main"], ["HEAD", "config", "index"],
+                                   [f"{PROBE}/objects"], [f"{PROBE}/refs"], [f"{PROBE}/shallow"]], ids=" ".join)
+def test_a_checkout_git_can_no_longer_read_is_mended_and_updated(copy, names, left):
+    """It took no release again, and the window named the internet connection."""
+    world = copy.world
+    assert world.check().installed.name == "v0.2.0"
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    assert world.check().offered.name == "v0.3.0"
+    _ruin(copy.tree / ".git", names, left)
+    assert world.check().offered.name == "v0.3.0" and world.head() == copy.release
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+    old, release, error, set_aside = world.update()
+    assert (old, release.name, error, set_aside) == (copy.release, "v0.3.0", None, None)
+    assert git(copy.tree, "symbolic-ref", "HEAD") == "refs/heads/main"
+
+
+def test_an_edit_outlives_a_new_index(copy):
+    copy.world.check()
+    (copy.tree / "app.txt").write_text("mine\n")
+    _ruin(copy.tree / ".git", ["index"], "zeroes")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert (copy.tree / "app.txt").read_text() == "mine\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == "M app.txt"
+
+
+def test_a_checkout_that_lost_its_release_too_is_told_so_and_not_guessed_at(copy):
+    copy.world.check()
+    lost = ["refs/heads/main", f"{updater.RELEASE_REFS}v0.2.0"]
+    _ruin(copy.tree / ".git", lost, "zeroes")
+    for _ in range(2):
+        with pytest.raises(updater.RecordsDamaged) as said:
+            copy.world.check()
+        assert str(said.value) == updater.RECORDS_DAMAGED and "internet" not in str(said.value)
+    assert updater._rev("HEAD") is None and (copy.tree / "app.txt").read_text() == "v2\n"
+
+
+def test_a_tree_whose_move_was_cut_is_given_no_release_by_its_files(copy):
+    """They are of two versions; the one it states is a guess."""
+    copy.world.check()
+    git_dir = copy.tree / ".git"
+    updater._write_mark(git_dir / updater.MOVE_MARK, copy.release, copy.release, "v0.2.0")
+    _ruin(git_dir, ["refs/heads/main"], "zeroes")
+    copy.world.check()
+    assert updater._rev("HEAD") is None and updater.tree_cut()
+
+
+def test_a_working_tree_is_its_owners_to_mend(world):
+    git_dir = world.working / ".git"
+    _ruin(git_dir, ["index", "config"], "zeroes")
+    assert world.check(world.working) is None
+    assert not any((git_dir / "config").read_bytes()) and not any((git_dir / "index").read_bytes())
+
+
+@pytest.mark.parametrize("left", ["empty", "zeroes"])
+@pytest.mark.parametrize("name", ["HEAD", "index", "config"])
+def test_a_copys_repository_a_cut_damaged_is_begun_again(copy, monkeypatch, name, left):
+    with monkeypatch.context() as during:
+        def cut(*args):
+            raise updater.UpdateError("the power went")
+        during.setattr(updater, "_flush", cut)
+        assert copy.world.check() is None and copy.is_a_copy()
+    _ruin(copy.tree / ".git", [name], left)
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_an_index_made_anew_is_on_the_disk(copy, monkeypatch):
+    """The refresh writes it whole once more, and the next power cut left
+    that one empty."""
+    written, real = [], updater._git_bytes
+
+    def noted(args, *rest, **how):
+        if args[0] in ("read-tree", "update-index"):
+            written.append((args[0], how.get("flushed")))
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_git_bytes", noted)
+    copy.world.check()
+    assert written == [("read-tree", True), ("update-index", True)]
+
+
 # ── a junction of the person's in the tree ────────────────────────────────
 
 @pytest.fixture

@@ -1899,6 +1899,15 @@ proxy, a long path, a first start with no network.
   (`updater._in_turn`). The look at the start does not take the button; one
   that lagged went on after the update the person had made meanwhile and put
   the old release back.
+- **What a power cut leaves of `.git` is made again**
+  (`updater._mend_repository`). git flushes little of what it writes there,
+  and one file left empty or full of zeroes (the index, `HEAD`, the config,
+  the branch) ended the updates for good, with words about the internet
+  connection. The check makes each again: they say what every installed tree's
+  do, and a lost branch is at the release the files state, by origin's signed
+  tag of it. Where that is gone too the window says the record is damaged and
+  sends to support: the release is never guessed, nor taken from files a cut
+  move left of two versions. A probe that takes no fetch is made anew once.
 - **git goes by the system's proxy** (`proxies.for_child`), which it reads from
   the environment alone, and where that fails once more without it
   (`updater._ask_origin`), as every launcher before asked: a proxy that takes
