@@ -4863,7 +4863,9 @@ def _station(played: set, last_artist: Optional[str], *,
         manager.set_radio_mode(True)
         if first is not None:
             (seed, built), named = first, None
-            kept = manager.queue.item_at(1)
+            # the clear's one track — a clear the output refused left the
+            # queue whole, and its first row is no seed
+            kept = manager.queue.item_at(1) if len(manager.queue) == 1 else None
             if kept is not None and kept.track_id and kept.track_id != seed:
                 played.add(kept.track_id)
                 _radio_last_artist = kept.artist

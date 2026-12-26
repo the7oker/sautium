@@ -446,6 +446,25 @@ def test_a_radio_is_like_the_track_the_queue_kept_and_holds_it_once(node, monkey
     mgr.set_radio_mode(False)
 
 
+def test_a_radio_whose_clear_the_output_refused_is_like_the_track_the_page_named(node, monkeypatch):
+    """HQPlayer refuses the radio's clear: the queue stays whole and the radio
+    follows it, seeded by the track playing — never by the queue's first."""
+    mgr, player, owned = node["mgr"], node["player"], node["owned"]
+    _embed(node, owned[1]["track_id"])
+    node["pool"][:] = owned
+    scorer, seeds = player.track_similarity.similar_tracks, []
+    monkeypatch.setattr(player.track_similarity, "similar_tracks",
+                        lambda seed, **kw: (seeds.append(seed), scorer(seed, **kw))[1])
+    mgr.replace_queue(player.queue_mod.items_for_owned_rows(
+        [{"id": r["file_id"], "location": "local"} for r in owned[:3]]), play=False)
+    monkeypatch.setattr(mgr._active, "queue_clear_after_current",
+                        lambda archive, at: (archive(), (False, 2))[1])
+    assert player.radio_start(player.RadioStartRequest(track_uuid=owned[1]["track_id"]))["ok"]
+    assert _wait(lambda: len(mgr.queue) > 3 and player._radio_filling is None)
+    assert set(seeds) == {owned[1]["track_id"]}
+    mgr.set_radio_mode(False)
+
+
 def test_play_similar_follows_the_switch(node):
     from fastapi import HTTPException
     mgr, player = node["mgr"], node["player"]
