@@ -621,7 +621,7 @@ class SetupWizard(ctk.CTkToplevel):
             ("Disk space", f"~{install} GB to install · {free:.0f} GB free",
              None if room else "#C86450",
              None if room else f"This drive is tight: ~{install + 10} GB is comfortable.",
-             f"The runtime{'' if models_off else ', the AI models'} and the database. Your own library adds about 2 GB per "
+             f"The runtime{'' if models_off else ', the AI models'} and the database. Your own library adds about 3 GB per "
              "10,000 tracks; the music catalogue is priced at its own step."),
             ("First run", "A few minutes", None, None, self._first_run_detail()),
             ("Music folder", "Optional — add it in the launcher", None, None,
