@@ -101,8 +101,9 @@ DB_VERSION_KEY = "listenbrainz.db_version"
 # the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
 LOADING_KEY = "listenbrainz.load_under_way"
 # The version whose archive was no good (dump_common.refusing), until a load
-# ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
-REFUSED_KEY = "listenbrainz.refused"
+# ends well. A restore takes it away too (node_backup.DUMP_REFUSED). The
+# account's own refusal is `listenbrainz.refused` (listenbrainz_auth)
+REFUSED_KEY = "listenbrainz.dump_refused"
 
 
 # What a load fills before its tables take the old ones' places (_stage, _aggregate)

@@ -188,7 +188,7 @@ def _mirror(monkeypatch, version, sums):
 
 
 def _refused(node):
-    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
+    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.dump_refused'")
 
 
 def _frozen(node) -> bool:
@@ -339,7 +339,7 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
 
     fetched = []
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
-    job._write("musicbrainz.refused", _refused(node))
+    job._write("musicbrainz.dump_refused", _refused(node))
     assert not job.nightly_check(time.time() + 60)                  # nor is it fetched anew each night
     assert job._read("musicbrainz.last_check")["outcome"] == "failed" and not fetched
 
@@ -363,7 +363,7 @@ def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monk
         job.start()
         assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
         assert _refused(node) == refused
-    job._write("musicbrainz.refused", _refused(node))
+    job._write("musicbrainz.dump_refused", _refused(node))
     assert not job.nightly_check(time.time() + 60) and len(fetched) == 2 and mb.loaded_version() == OLD
 
 

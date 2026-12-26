@@ -464,7 +464,7 @@ class DumpJob:
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False
-            if version == self._read(f"{self.prefix}.refused"):
+            if version == self._read(f"{self.prefix}.dump_refused"):
                 # Its archive was no good (dump_common.refusing): not 25 GB of
                 # it each night. A person's Update tries it again
                 self._record_check("failed")

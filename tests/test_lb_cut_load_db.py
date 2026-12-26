@@ -214,6 +214,29 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(statistic
     assert _nothing_left(statistics) and _refused(statistics) is None
 
 
+def test_a_bad_archive_says_nothing_of_the_persons_account(statistics, job, monkeypatch):
+    """One key held both until 2026-12-26: a bad archive read as the account's token refused, and no listen was
+    kept for it any more; a good load took a true refusal away."""
+    import listenbrainz_auth
+    listenbrainz_auth.connect("a-token", "listener", True)
+    statistics.publish(NEW)
+    path = Path(lb._archive_path(NEW))
+    path.write_bytes(b"<html>Not found</html>")
+    monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
+    for _ in range(2):                                      # refused at the second, where the first is forgiven
+        job.start()
+        assert _ended(job) and job.state["error"]
+    assert _refused(statistics) and listenbrainz_auth.submitting() and not listenbrainz_auth.refused()
+
+    listenbrainz_auth.token_refused(listenbrainz_auth.credentials()[1])
+    statistics.publish(NEWER)
+    job.start()
+    assert _ended(job) and lb.loaded_version() == NEWER and _refused(statistics) is None
+    assert listenbrainz_auth.refused()
+    lb.delete_dump()
+    assert listenbrainz_auth.refused() and not listenbrainz_auth.submitting()
+
+
 @pytest.mark.parametrize("place", ["lb_dump_load.rebuild_indexes", "lb_dump_load._mark_loaded"],
                          ids=["at a table", "past the last"])
 def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(statistics, job, monkeypatch, place):

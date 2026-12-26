@@ -157,7 +157,7 @@ DUMP_MARKERS = {"musicbrainz.db_version": "MusicBrainz", "listenbrainz.db_versio
 # A load of a dump under way when the backup was made: its tables are not here
 DUMP_LOADING = ("musicbrainz.load_under_way", "listenbrainz.load_under_way")
 # ...and the version whose archive was no good on this machine (dump_common.refusing)
-DUMP_REFUSED = ("musicbrainz.refused", "listenbrainz.refused")
+DUMP_REFUSED = ("musicbrainz.dump_refused", "listenbrainz.dump_refused")
 SLICE_LEDGERS = {"mb_slice_fetches": "musicbrainz.db_version",
                  "lb_slice_fetches": "listenbrainz.db_version"}
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"

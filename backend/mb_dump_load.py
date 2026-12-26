@@ -369,7 +369,7 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
 MB_LOAD_LOCK_KEY = 0x6D626C64  # "mbld"
 # The version one of whose archives was no good (dump_common.refusing), until a
 # load ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
-REFUSED_KEY = "musicbrainz.refused"
+REFUSED_KEY = "musicbrainz.dump_refused"
 
 
 def _ensure_schema(cur, tables) -> None:
