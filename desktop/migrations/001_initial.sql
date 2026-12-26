@@ -6113,7 +6113,7 @@ CREATE TABLE IF NOT EXISTS mbws_release_groups (
     title              TEXT NOT NULL,
     primary_type       TEXT,
     first_release_date TEXT,
-    comment            TEXT            -- its disambiguation
+    comment            TEXT            -- its disambiguation, '' for none; NULL = an answer of before it was kept
 );
 CREATE TABLE IF NOT EXISTS mbws_release_group_types (
     release_group  UUID NOT NULL REFERENCES mbws_release_groups(mbid) ON DELETE CASCADE,
