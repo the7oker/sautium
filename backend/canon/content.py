@@ -2798,6 +2798,14 @@ _RESIDUE_ABSTAIN_SQL = """
         best_group = EXCLUDED.best_group, rival_group = EXCLUDED.rival_group, asked_at = now()"""
 
 
+def _ids_to_artists(copies: list) -> int:
+    from canon.occurrence import ids_follow_artists
+    with SessionLocal() as db:
+        rekeyed, _due = ids_follow_artists(db, copies)
+        db.commit()
+    return rekeyed
+
+
 def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                           artist_ids=None, album_ids=None) -> dict:
     """The residue tier (CANON-BIND-2): an owned album no other tier gave a
@@ -2853,7 +2861,6 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
         # group; a phantom of the group minted under another key folds into it
         # (B-519), and it goes into the row that has its artist's id. The rest
         # of what its recordings say is his next pass's, which it left him due
-        from canon.occurrence import ids_follow_artists
         try:
             bound = [r["id"] for r in db_query("""
                 SELECT DISTINCT aa.artist_id::text AS id FROM albums a
@@ -2864,9 +2871,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                                                 {"ids": sorted({r["album_id"] for r in todo})})]
             named = apply_editions(dry_run=False, artist_ids=bound, take_arriving=take_arriving, attach=False)
             st["folded"], st["failed"] = named["folded"], st["failed"] + named["anomalies"]
-            with SessionLocal() as db:
-                st["rekeyed"] = ids_follow_artists(db, copies)[0]
-                db.commit()
+            st["rekeyed"] = _ids_to_artists(copies)
             materialize_artists_genres(bound)
         except Exception:
             st["failed"] += 1

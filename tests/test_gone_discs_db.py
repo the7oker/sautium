@@ -426,3 +426,30 @@ def test_a_copy_the_removal_leaves_whole_is_of_its_edition_at_once(house):
     h.remove("Rescan")
     assert birch() == gid("cd/Birch")
     h.settled()
+
+
+def test_a_removal_that_takes_a_disc_waits_for_no_artists_mark(house, scratch_dsn):
+    """A pass holds the artists it marks to its commit, and may want the files
+    the removal has: each would wait for the other."""
+    import threading
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater (Disc 1)", ONE)
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE)
+    h.scan()
+    h.node.cur.execute("UPDATE artists SET last_mb_sync = now()")
+    a_pass = psycopg2.connect(scratch_dsn)
+    try:
+        a_pass.cursor().execute("UPDATE artists SET last_mb_sync = last_mb_sync")
+        removal = threading.Thread(target=h.remove)
+        removal.start()
+        removal.join(20)
+        waited = removal.is_alive()
+    finally:
+        a_pass.close()
+    removal.join()
+    assert not waited
+    h.node.cur.execute("SELECT count(*) AS n FROM media_files f JOIN track_artists ta ON ta.track_id = f.track_id "
+                       "JOIN artists ar ON ar.id = ta.artist_id WHERE f.content_at <= ar.last_mb_sync")
+    assert h.node.cur.fetchone()["n"] == 0          # and his next pass is told

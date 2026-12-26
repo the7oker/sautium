@@ -3921,9 +3921,7 @@ def plan_prune(
     with get_db_context() as db:
         copies, lost = _with_a_disc_gone(db), _with_files_gone(db)
     if not _deal_again(copies, lost):
-        with get_db_context() as db:
-            _due_again(db, [*copies, *lost])
-            db.commit()
+        _due_again(sorted({*copies, *lost}))
     return _prune_files(left, stats, dry_run=True, uncut=slices, progress_cb=progress_cb, cancel_check=cancel_check)
 
 
@@ -3978,15 +3976,18 @@ def _deal_again(copies: List[int], lost: List[int]) -> bool:
     return not (waiting or st["failed"] or st["regrouped"])
 
 
-def _due_again(db: Session, copies: List[int]) -> None:
-    """The artists of the files of these copies' albums are the next canon pass's."""
-    from canon.content import WAKE_OWNED_SQL
+def _due_again(copies: List[int]) -> None:
+    """The artists of the files of these copies' albums are the next canon
+    pass's: what it reads of the files changed (media_files.content_at). In a
+    transaction of its own, with no artist's mark: a pass holds those to its
+    commit and may want the files a removal has, and one that runs now would
+    set the mark behind this."""
     for part in id_batches(copies):
-        db.execute(text(WAKE_OWNED_SQL + """ AND ar.id IN (
-            SELECT ta.artist_id FROM album_variants c JOIN album_variants v ON v.album_id = c.album_id
-              JOIN owned_files f ON f.album_variant_id = v.id
-              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-             WHERE c.id = ANY(CAST(:v AS int[])))"""), {"v": part})
+        with get_db_context() as db:
+            db.execute(text("""UPDATE media_files f SET content_at = now()
+                                 FROM album_variants v JOIN album_variants c ON c.album_id = v.album_id
+                                WHERE f.album_variant_id = v.id AND c.id = ANY(CAST(:v AS int[]))"""), {"v": part})
+            db.commit()
 
 
 def _away_by_place(folders: Optional[Sequence[str]], elsewhere: bool) -> Dict[Optional[str], Dict[str, Any]]:
@@ -4474,12 +4475,9 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
                             for vid in db.execute(text("""
             SELECT id FROM album_variants WHERE album_id = ANY(CAST(:a AS uuid[])) AND absent_since IS NULL
         """), {"a": part}).scalars()]
-        # what is left of a copy that stood whole at an edition may not
-        # (canon.whole_copies), and what is left of another may now
         lost = [vid for part in id_batches(variants_named) for vid in db.execute(text("""
             SELECT id FROM album_variants WHERE id = ANY(CAST(:v AS int[])) AND absent_since IS NULL
         """), {"v": part}).scalars()]
-        _due_again(db, sorted({*short, *lost}))
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)
@@ -4489,7 +4487,9 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
     if committed is not None:
         committed()
 
-    _deal_again(short, lost)
+    _due_again(short)
+    if not _deal_again(short, lost):
+        _due_again(lost)
     stats["relinked"] = _relink(still_held, progress_cb, cancel_check)
     logger.info(f"Prune complete: {stats}")
     return stats
