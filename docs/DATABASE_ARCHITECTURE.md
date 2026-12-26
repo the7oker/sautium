@@ -208,7 +208,8 @@ the id), each folder one copy (`album_variants.raw_title` = `#loose`). Every
 rule that recomputes an album id from a row takes the kind
 (`album_uuid(title, artist, loose)`): the scanner's mint and mover, the
 artist rename (it re-keys the album under the new name), the compound
-split, `_renormalize_albums`, `_verify_identities`; the album renames and
+split, `_renormalize_albums`, `_verify_identities`, the settle's
+`ids_follow_artists` ("A card takes the id its artist makes" below); the album renames and
 the edition reset (`mb_split_editions`) leave it as it is. It holds no
 release group (`chk_albums_loose_ungrouped`): no canon tier gives it one,
 it is never arriving, and an album that goes into it whole leaves its
@@ -777,6 +778,31 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   split recorded is confirmed by its members' bindings
   (`content._confirmed_group`: its row holds no MBID of its own, so until
   then its album kept the slice's group and never took MusicBrainz's title).
+- **A card takes the id its artist makes** (since 2026-12-26, CANON-WHOLE-1;
+  `occurrence.ids_of_a_tag`, `ids_follow_artists`). The scanner has the tag's
+  credit alone and makes the id with it. A reading that puts the files under a
+  name inside that credit ("Vesper Lane, Ingrid Moss & Harbour Choir" is
+  Vesper Lane) or under MusicBrainz's own moved the album's artist and left the
+  id, so the album of the right id — a seed pick, which no fold takes — stood
+  beside the owned card as a record he lacks: four of 48 picks on a node with
+  such files. No id is computed otherwise (`IDENTITY_RULE` stays): the card
+  gets the one it should have had, as an artist's rename always gave it. The
+  settle does it for the copies it settled, in its transaction: a card with
+  MusicBrainz's group, under one artist who is somebody (no special-purpose
+  one), its id made with a copy's tag; into the row of that id where it is of
+  the same group (`_update_album_uuid`: copies, evenings, genres, descriptions,
+  a rating where the row has none, else the row's own stays and the log says
+  both), else as that id. A row of another group, or of none, keeps the id and
+  the card its own. A card with no group stays, for its next copy is found by
+  the tag's id, unless the copies of that tag have gone to the other row
+  already: it follows. Untouched: loose tracks, an album of several first
+  artists, a row another node gave, a pick. The artists of the files are due
+  once more, so that the deal of names sees the joined card. What names an
+  album by an id it no longer has reads it from the file: the queue's archive
+  (`playback.sessions`) and an old backup's evenings (`life_merge._ALBUM_FOR`).
+  `db_migrate`'s `album_ids_v1` wakes the artists of the cards that stood so.
+  A card under another member of the collaboration than the pick's artist, and
+  one of another title, stay beside it.
 - **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
   the earlier `demo_plays` row of the two on the survivor; and an A/B
   sitting's passage (`hqp_ab_sittings`) and the gate's refusals
@@ -976,7 +1002,9 @@ A row known elsewhere by its id (another author's, a seed pick's) keeps it and
 its title: it is of the edition of that name, and the copies are what moves,
 the last of them too (it is a listed record then). A card that keeps its name
 to the letter keeps its id, whoever's credit it was made with, while no other
-card needs it; any other gets the id of its name and its artist. An id that is
+card needs it (the settle after gives it its artist's where that is free or its
+own group's: "A card takes the id its artist makes" above); any other gets the
+id of its name and its artist. An id that is
 not to be moved makes its name not to be had. An artist is one transaction,
 under the derives' lock: what leaves a group goes with the group's genres,
 tracklist, cover address and year taken off, and the genres of the group it has
@@ -1696,6 +1724,32 @@ studio's still takes that recording. An album with no group takes its
 neighbour edition's only where its title names no version that group has none
 of. A title of marks alone is itself ("?" is never "*"; before, each of them
 was the empty string, and one another's exact match).
+
+**A copy that stands whole at an edition is of that edition**
+(`canon.whole_copies`, since 2026-12-26, CANON-WHOLE-1). The matcher takes each
+file alone, so an album whose songs the group holds in several takes was bound
+to several pressings by whichever title read closest, and a song an edition
+prints in other words to none. A copy of three files or more, each with its
+place and its length, whose every file lies at its place of one edition of the
+album's own group within two seconds, and that edition has no place more, takes
+that edition's recordings. Shorter copies prove little (their lengths meet by
+chance), and at three seconds and more the recording the matcher had is the
+nearer one oftener than the edition's. Of several editions that fit: those of
+the files' versions, of the disc's number, then the nearest in lengths, then in
+titles; the places the rest answer differently stay the matcher's, and so do a
+song short, a song over, one length off, and a title that names another song of
+the edition. It reads files, groups and MusicBrainz's rows, never a binding, so
+no pass undoes another's. The writers of bindings leave those files to it
+(`content.apply_artist`, the track layer), the settle asks it for the rest. A
+file's track, listens, lyrics and analysis stay where they are; the binding of a
+recording no file carries any more goes, its new one is sealed at the next
+signing, and a peer's copy of the old one says of a recording what it said
+before. So `MATCHER_VERSION` stays 5: which recording a file has moved, not whose
+a recording is, and a gate of an older release takes the bindings as they are.
+The files that carry a recording MBID of their own agree with it: 203 of 214
+have the edition's, and in none of the rest was the matcher's the tag's.
+`db_migrate`'s `whole_copies_v1` wakes the artists of the copies it would
+change.
 
 **An artist only near in name** (`canon.match.bearers`, `content._whom`,
 `_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other
