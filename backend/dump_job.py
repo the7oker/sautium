@@ -433,15 +433,16 @@ class DumpJob:
             except InsufficientDisk as e:
                 logger.warning("%s: the download asked for before this start is not begun: %s", self.family, e)
                 return self._write(self._wish_key, False)
-        on_disk, cut = self._on_disk(), self.loader.cut_short()
-        if cut and (on_disk or self.loader.to_mend()):
+        on_disk = self._on_disk()
+        finishes = on_disk and self.loader.cut_short()      # else it waited for this Sautium
+        if finishes or not on_disk and self.loader.to_mend():
             logger.warning("%s: the last load was cut before its end; %s now", self.family,
                            "it is finished" if on_disk else "what it left is put right")
         elif on_disk:
             logger.info("%s: the archive that waited for this Sautium is loaded now", self.family)
         else:
             return
-        self._enqueue(False, None, from_disk=True, whole_on_disk=on_disk, finishes_cut=on_disk and cut)
+        self._enqueue(False, None, from_disk=True, whole_on_disk=on_disk, finishes_cut=finishes)
 
     def _refuse_if_running(self) -> None:
         if self.state["running"]:
