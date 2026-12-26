@@ -793,9 +793,9 @@ def station(node, monkeypatch):
     fills: list = []
     real = player._radio_fill
 
-    def fill(seed, gen, built=None):
+    def fill(seed, gen, built=None, named=None):
         fills.append(seed)
-        real(seed, gen, built)
+        real(seed, gen, built, named)
     monkeypatch.setattr(player, "_radio_fill", fill)
     pool[:] = rows
     asked.clear()
@@ -915,6 +915,8 @@ def test_a_radio_start_whose_commit_then_fails_still_gets_its_first_batch(statio
             raise ConnectionError("the output went away")
         return told(kind, play=play, start=start)
     monkeypatch.setattr(out, "queue_changed", changed)
+    monkeypatch.setattr(out, "queue_clear_after_current",
+                        lambda archive, at: (archive(), (True, 1))[1])      # it plays the seed
     node["fills"].clear()
     with pytest.raises(HTTPException):
         player.radio_start(player.RadioStartRequest(track_id=node["files"][0]))

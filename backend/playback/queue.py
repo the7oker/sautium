@@ -148,6 +148,7 @@ class CanonicalQueue:
         self._items: list[QueueItem] = []
         self._version = 0
         self._generation = 0
+        self._replaced = 0          # the generation the last new queue began
         self._pending = 0
         # Every read of the slots' ways in takes the next number (_ticket);
         # what each slot was last read by: an older read, slower to land,
@@ -171,6 +172,13 @@ class CanonicalQueue:
     @property
     def generation(self) -> int:
         return self._generation
+
+    def replaced_since(self, generation: int) -> bool:
+        """Did a new queue take the place of the one `generation` names — is
+        a start made on that one of no queue any more? A radio's clear is a
+        generation of its own (no filler goes on) and no new queue: it keeps
+        the track a start on its way goes to."""
+        return generation < self._replaced
 
     @contextmanager
     def mutation(self):
@@ -526,6 +534,7 @@ class CanonicalQueue:
         with self._lock:
             self._items = list(items)
             self._generation += 1
+            self._replaced = self._generation
             self._version += 1
             return self._generation
 

@@ -289,6 +289,14 @@ class PlayerBackend(ABC):
         before it answers."""
         return None
 
+    def start_slot(self) -> Optional[int]:
+        """The queue's slot a start on its way goes to — asked for, and not
+        read playing yet: the status may still name the one before it. What
+        is queued next goes behind it, and a radio keeps it. None with no
+        such start. Default: none — every other output starts before it
+        answers."""
+        return None
+
     @abstractmethod
     def next(self) -> Optional[bool]:
         """True once said, False refused (refusal), None at the queue's end
@@ -433,8 +441,10 @@ class PlayerBackend(ABC):
     def queue_reorder(self, plan: ReorderPlan) -> dict:
         return {"removed": 0, "added": 0, "interrupted": False}
 
-    def queue_clear_after_current(self, archive: Callable[[], None]) -> bool:
-        """Radio start: everything around the playing slot goes. `archive`
-        (the session rotation, handed to the writer) runs first."""
+    def queue_clear_after_current(self, archive: Callable[[], None], at: Optional[int]) -> tuple:
+        """Radio start: everything around the playing slot goes — `at`, as
+        the last status names it. `archive` (the session rotation, handed to
+        the writer) runs first. Returns whether it went and the slot that
+        stays: `at`, or the one the output is at by then (start_slot)."""
         archive()
-        return True
+        return True, at

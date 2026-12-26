@@ -232,7 +232,8 @@ class Owed(NotAnswering):
 
 # Which newer intents supersede an item of each kind.
 # The kinds: transport — play, pause, stop, next, previous, jump, seek; queue
-# — a new queue (replace, radio clear); rebuild — HQPlayer's playlist taken
+# — a new queue (a replace; a radio is none: it keeps the track a start goes
+# to, CanonicalQueue.replaced_since); rebuild — HQPlayer's playlist taken
 # afresh (a reorder, a re-bind); start — a start-like item made (a start or a
 # resume); dsp — a DSP change; switch — the output switched away from this
 # link; attach — this link attached again. A play press's own rebuild
@@ -1205,7 +1206,7 @@ class HqpLink:
         for n, kind in self._pending.items():
             if n > item.n and kind in by:
                 return _WHY[kind]
-        if item.generation is not None and item.queue.generation != item.generation:
+        if item.generation is not None and item.queue.replaced_since(item.generation):
             return _WHY["queue"]
         return None
 

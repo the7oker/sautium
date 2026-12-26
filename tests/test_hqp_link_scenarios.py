@@ -189,6 +189,9 @@ class _Elsewhere:
     def pressing(self) -> None:
         return None
 
+    def start_slot(self) -> None:
+        return None
+
     def queue_replace(self, items, *, play, start=None) -> list:
         return list(items)
 
@@ -201,9 +204,9 @@ class _Elsewhere:
     def queue_remove(self, index) -> bool:
         return True
 
-    def queue_clear_after_current(self, archive) -> bool:
+    def queue_clear_after_current(self, archive, at) -> tuple:
         archive()
-        return True
+        return True, at
 
     def queue_reorder(self, plan) -> dict:
         return {"removed": 0, "added": 0, "interrupted": False}
@@ -392,11 +395,12 @@ class World:
         @contextmanager
         def logged(link, command):
             item = getattr(link._local, "item", None)
-            gen = item.queue.generation if item is not None and item.queue is not None else None
+            gone = (item is not None and item.queue is not None and item.generation is not None
+                    and item.queue.replaced_since(item.generation))
             begun = w.rec("request", link=lid(link), command=command,
                           item=None if item is None else f"{item.kind}#{item.n}",
                           made_on=getattr(item, "made_on", None),
-                          generation=None if item is None else item.generation, queue=gen)
+                          gone=gone)
             with request(link, command):
                 w.rec("send", link=lid(link), command=command, begun=begun)
                 try:
@@ -1515,9 +1519,9 @@ class World:
                 if newer_by[d["begun"]]:
                     self._once(e, f"I3: {d['command']} for {begun['item']} sent after a newer "
                                   f"{newer_by[d['begun']]}")
-                if begun["generation"] is not None and begun["queue"] != begun["generation"]:
-                    self._once(e, f"I8: {d['command']} for {begun['item']} of queue "
-                                  f"{begun['generation']} sent while queue {begun['queue']} plays")
+                if begun["gone"]:
+                    self._once(e, f"I8: {d['command']} for {begun['item']} sent after a new queue "
+                                  "took its queue's place")
 
     def _ends_heard(self, log: list) -> None:
         """I7: a wait returns as soon as the build's end is told — at once
