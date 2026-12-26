@@ -2396,8 +2396,8 @@ def request_scan(scopes: Optional[Dict[str, bool]] = None, *, prune: bool = Fals
                  reread: bool = False, explicit: bool = True, by_person: bool = False) -> bool:
     """Queue a scan. `scopes` maps folders (stored paths) to whether each is
     walked whole; None is every folder of the library. `explicit` is a
-    person's or the start's: the canon then takes albums still arriving
-    (canon.content.arriving_albums). `by_person`: a person asked for it now
+    person's or the start's: the canon then takes albums still arriving that
+    are not asked yet as they stand (canon.content._ask_the_arriving). `by_person`: a person asked for it now
     (Scan, a folder added) — it runs while HQPlayer plays here, where the
     watcher's and the start's wait for the stop (LISTEN-YIELD-1 Q6).
     Returns True when it waits behind a running job, which takes it when

@@ -298,7 +298,17 @@ that trade their marks, or a row that moves on by one, stay as many albums,
 each with its rating and sessions. So a walk commits between two names, never
 within one: the files whose album tag changed are read name by name, wherever
 they lie, and the others after them (`scanner.reread_metadata`, since
-2026-12-25, CANON-ROADS-2). Where another card has the name already the two are one
+2026-12-25, CANON-ROADS-2). Two that trade their whole titles in one walk, or
+a chain of them, are one answer as well (`scanner._give_up_names`, since
+2026-12-26, SCAN-CANON-1): each row goes with its files. A row cannot go that
+holds MusicBrainz's tracklist, another copy (a second folder's, an
+HQPlayer's) or the rest of a copy's files, or that the seed picked and that
+comes apart. A ring with such a row in it, or a chain from one to a card that
+stays, trades copies: every album of it keeps its name with its rating and
+its evenings, the files change cards, and the evenings' songs name the card
+their files are on. An album that takes the name of a card that stays, while
+no files take its own, joins that card, and of two ratings the card's stays.
+Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something
@@ -1617,7 +1627,22 @@ layer's artists, in batches too, for its stamp reads the groups of the whole
 pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
-are not seen yet: what an import brings while the pass runs is due. A batch
+are not seen yet: what an import brings while the pass runs is due. An album
+still arriving (`content.arriving_albums`) is left by a watcher's pass and
+the trigger's, and taken as it stands by a whole pass a person's scan, the
+start, a Rescan or a loaded dump runs: once, and again when that changed
+(`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
+pass took all their artists, 170 at each press of Scan on one library). The
+pass keeps when it began, what MusicBrainz's rows were and how many files each
+copy of those albums held (`user_settings`, `canon.arriving_asked`), and all
+its marks say a moment before that. So the next one asks an artist of such an
+album where he is marked later than that (a pass that leaves the album had
+him), where a file of it is newer, where it holds fewer than it did or was
+whole then, or all of them where MusicBrainz's rows are others. Files that
+went leave nothing newer behind, and what removes them or moves them to
+another album writes no artist's mark: it would wait, the files it took still
+locked, for a pass that holds him, or be overtaken by one that had read them.
+A batch
 holds its artists at 'epoch', which is due to every reader, and marks only
 those still there, so a wake (NULL) that comes meanwhile stays one. The
 track layer holds its artists anew, for the group that woke one since is

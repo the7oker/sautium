@@ -519,6 +519,278 @@ def test_what_wakes_an_artist_while_his_batch_runs_wakes_him(node, monkeypatch):
         assert marks(cur) == {"Nova": False}
 
 
+# -- the albums that arrive ---------------------------------------------------------
+
+@pytest.fixture
+def arriving(node, monkeypatch):
+    """Nova's "First" has four songs of its six here, Marlow's "Second" is
+    whole; no pass that takes the albums that arrive was made yet. `more(n)`
+    brings its n-th song; `asked` is [(an artist a pass took, whether his
+    arriving albums with him)], emptied by `take`, which makes a pass."""
+    from types import SimpleNamespace
+    from canon import content
+    with node.cursor() as cur:
+        cur.execute("DELETE FROM user_settings WHERE key = %s", (content.ARRIVING_ASKED_KEY,))
+        cur.execute("TRUNCATE mb_slice_fetches")
+        s = Slice(cur)
+        songs = record_of(s, "Nova", "First", songs=6)
+        second = record_of(s, "Marlow", "Second", 3)
+    real, asked = content.resolve_artist, []
+
+    def resolve(aid, name, *args, **kwargs):
+        asked.append((name, kwargs["take_arriving"]))
+        return real(aid, name, *args, **kwargs)
+    monkeypatch.setattr(content, "resolve_artist", resolve)
+
+    def more(n: int) -> None:
+        title, seconds = songs[n - 1]
+        bring([World._file("Nova/First", n, len(songs), title, "Nova", "Nova", "First", seconds)])
+
+    def take(**how) -> list:
+        asked.clear()
+        st = content.canonicalize_pending(**how)
+        assert st["errors"] == 0 and st["pending"] == len(asked), st
+        return list(asked)
+    for n in (1, 2, 3, 4):
+        more(n)
+    rip("Marlow", "Second", second)
+    return SimpleNamespace(take=take, more=more, asked=asked)
+
+
+def test_an_album_not_all_here_is_asked_as_it_stands_once(node, arriving):
+    """A person's scan takes it, and the next that brought nothing takes
+    nobody: each took every artist of such an album (B-670)."""
+    assert sorted(arriving.take()) == [("Marlow", True), ("Nova", True)]
+    with node.cursor() as cur:
+        assert albums(cur) == {"First": (4, 4, True), "Second": (5, 5, True)}
+    assert arriving.take() == [] and arriving.take() == []
+
+
+def _a_file_changed(cur, arriving):
+    cur.execute("UPDATE media_files SET content_at = now() WHERE file_path LIKE '%/Nova/First/02.flac'")
+
+
+def _a_file_went(cur, arriving):
+    import scanner
+    cur.execute("SELECT id FROM media_files WHERE file_path LIKE '%/Nova/First/02.flac'")
+    scanner._prune_files([cur.fetchone()[0]], scanner._prune_stats(), dry_run=False, progress_cb=None, cancel_check=None)
+
+
+def _another_dump(cur, arriving):
+    cur.execute("UPDATE user_settings SET value = '\"20261223-002203\"' WHERE key = 'musicbrainz.db_version'")
+
+
+def _a_slice(cur, arriving):
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES ('someone', 1, 'its rows')")
+
+
+@pytest.mark.parametrize("what", [lambda cur, arriving: arriving.more(5), _a_file_changed, _a_file_went, _another_dump, _a_slice],
+                         ids=["came", "changed", "went", "another dump", "a slice"])
+@pytest.mark.parametrize("a_watchers_first", [False, True])
+def test_an_album_not_all_here_is_asked_again_when_that_changed(node, arriving, what, a_watchers_first):
+    """And once: whichever pass comes first, a watcher's leaves the album to
+    the next that takes it as it stands."""
+    arriving.take()
+    with node.cursor() as cur:
+        what(cur, arriving)
+        if a_watchers_first:
+            assert set(arriving.take(take_arriving=False)) <= {("Nova", False)}
+        assert arriving.take() == [("Nova", True)]
+        assert arriving.take() == []
+
+
+def test_a_file_gone_from_an_album_the_pass_made_of_two_has_it_asked_again(node, arriving):
+    """Four songs and three were two albums as that pass began, and are one
+    of seven behind it: six are fewer."""
+    with node.cursor() as cur:
+        cur.execute("SELECT f.track_number, t.title, f.duration_seconds::float FROM media_files f JOIN tracks t ON t.id = f.track_id "
+                    "WHERE f.file_path LIKE '%/Nova/First/%' ORDER BY 1 LIMIT 3")
+        bring([World._file("Nova/First again", n, 6, title, "Nova", "Nova", "First (CD1)", seconds) for n, title, seconds in cur.fetchall()])
+        assert len(albums(cur)) == 3
+        arriving.take()
+        assert len(albums(cur)) == 2
+        _a_file_went(cur, arriving)
+        assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
+def test_a_song_of_it_by_another_has_everyone_on_it_asked_again(node, arriving):
+    """The album is what is asked as it stands: his own files are no newer."""
+    arriving.take()
+    bring([World._file("Nova/First", 5, 6, "A duet", "Marlow", "Nova", "First", 200)])
+    assert sorted(arriving.take()) == [("Marlow", True), ("Nova", True)]
+    assert arriving.take() == []
+
+
+def test_the_last_file_of_an_album_is_taken_by_whichever_pass_is_next(node, arriving):
+    arriving.take()
+    arriving.more(5)
+    arriving.more(6)
+    assert arriving.take(take_arriving=False) == [("Nova", False)]
+    with node.cursor() as cur:
+        assert albums(cur)["First"] == (6, 6, True)
+    assert arriving.take() == []
+
+
+def test_an_album_a_pass_left_is_asked_by_the_next_that_takes_it(node, arriving):
+    """A watcher's pass has had its artist, on whatever ground: the files it
+    came with, or a wake of his own."""
+    assert sorted(arriving.take(take_arriving=False)) == [("Marlow", False), ("Nova", False)]
+    with node.cursor() as cur:
+        assert not albums(cur)["First"][2]
+        assert ("Nova", True) in arriving.take() and albums(cur)["First"] == (4, 4, True)
+        cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = 'Nova'")
+        assert arriving.take(take_arriving=False) == [("Nova", False)]
+        assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
+@pytest.mark.parametrize("then", [True, False])
+@pytest.mark.parametrize("at", ["Marlow", "Nova"])
+def test_a_scan_cut_short_leaves_no_album_waiting(node, arriving, monkeypatch, at, then):
+    """The pass that takes the arriving is cut before the artist or behind
+    him; a person's pass is next, or a watcher's and then his."""
+    from canon import content
+    monkeypatch.setattr(content, "CANON_BATCH", 1)
+    real = content.apply_artist
+
+    def apply(aid, name, *args):
+        if name == at:
+            raise PowerCut()
+        return real(aid, name, *args)
+    monkeypatch.setattr(content, "apply_artist", apply)
+    with pytest.raises(PowerCut):
+        content.canonicalize_pending()
+    monkeypatch.setattr(content, "apply_artist", real)
+    if not then:
+        arriving.take(take_arriving=False)
+    arriving.take()
+    with node.cursor() as cur:
+        assert albums(cur) == {"First": (4, 4, True), "Second": (5, 5, True)} and not due(cur)
+    assert arriving.take() == []
+
+
+@pytest.mark.parametrize("a_watchers_first", [False, True])
+def test_a_file_of_it_that_comes_while_the_pass_runs_has_it_asked_again(node, arriving, monkeypatch, a_watchers_first):
+    from canon import content
+    _then(monkeypatch, content, "apply_artist", lambda: arriving.more(5))
+    arriving.take()
+    if a_watchers_first:
+        assert arriving.take(take_arriving=False) == [("Nova", False)]
+    assert arriving.take() == [("Nova", True)] and arriving.take() == []
+    with node.cursor() as cur:
+        assert albums(cur)["First"] == (5, 5, True)
+
+
+def test_a_file_that_goes_behind_a_pass_that_read_it_has_it_asked_again(node, arriving, monkeypatch):
+    """The removal is made before the pass takes the artist and committed when
+    it has read his files, and he was due before either: no mark tells that
+    the album was asked with a song it has no more."""
+    import threading
+    import scanner
+    from canon import content
+    made, read = threading.Event(), threading.Event()
+
+    def names(*args, _real=scanner.name_by_discs, **kwargs):       # the removal's last step before its commit
+        made.set()
+        assert read.wait(60)
+        return _real(*args, **kwargs)
+
+    def hold(*args, _real=content._hold, **kwargs):
+        if not made.is_set():
+            removal.start()
+            assert made.wait(60)
+        return _real(*args, **kwargs)
+
+    def resolve(aid, name, *args, _real=content.resolve_artist, **kwargs):
+        got = _real(aid, name, *args, **kwargs)
+        if name == "Nova":
+            read.set()
+            removal.join()
+        return got
+    monkeypatch.setattr(scanner, "name_by_discs", names)
+    monkeypatch.setattr(content, "_hold", hold)
+    monkeypatch.setattr(content, "resolve_artist", resolve)
+    with node.cursor() as cur, node.cursor() as other:
+        removal = threading.Thread(target=_a_file_went, args=(other, arriving))
+        assert ("Nova", True) in arriving.take()
+        assert arriving.take() == [("Nova", True)]
+        assert albums(cur)["First"] == (3, 3, True)
+        assert arriving.take() == []
+
+
+def test_no_removal_waits_for_who_holds_an_artist(node, arriving, scratch_dsn):
+    """A pass that gives an album its group holds artists to its commit and
+    may want the files the removal has: each would wait for the other."""
+    import threading
+    import psycopg2
+    arriving.take()
+    a_pass = psycopg2.connect(scratch_dsn)
+    try:
+        a_pass.cursor().execute("UPDATE artists SET last_mb_sync = last_mb_sync")
+        removal = threading.Thread(target=lambda: _a_file_went(node.cursor(), arriving))
+        removal.start()
+        removal.join(20)
+        waited = removal.is_alive()
+    finally:
+        a_pass.close()
+    removal.join()
+    assert not waited
+    assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
+@pytest.mark.parametrize("held, wanted", [("Marlow", "Nova"), ("Nova", "Marlow")])
+def test_a_scan_that_waits_for_an_artist_holds_no_other(node, arriving, scratch_dsn, held, wanted):
+    """It clears the marks of all who are on such albums, beside passes and
+    removals that hold artists in an order of their own."""
+    import threading
+    import time
+    import psycopg2
+    from canon import content
+    bring([World._file("Nova/First", 5, 6, "A duet", "Marlow", "Nova", "First", 200)])
+    arriving.take()
+    other = psycopg2.connect(scratch_dsn)
+    ended = []
+    scan = threading.Thread(target=lambda: ended.append(content._ask_the_arriving()))
+    mine = "UPDATE artists SET last_mb_sync = last_mb_sync WHERE name = %s"
+    with node.cursor() as cur, other.cursor() as oc:
+        _a_file_changed(cur, arriving)
+        oc.execute("SET lock_timeout = '5s'")
+        oc.execute(mine, (held,))
+        scan.start()
+        while scan.is_alive():
+            cur.execute("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)")
+            if cur.fetchone()[0]:
+                break
+            time.sleep(0.01)
+        try:
+            oc.execute(mine, (wanted,))
+        finally:
+            other.close()
+            scan.join()
+    assert ended
+    assert sorted(arriving.take()) == [("Marlow", True), ("Nova", True)] and arriving.take() == []
+
+
+def test_a_scan_cut_before_it_wrote_when_it_began_asks_again(node, arriving, monkeypatch):
+    from canon import content
+    arriving.take()
+    real = content.db_execute
+
+    def execute(sql, *args):
+        if "INSERT INTO user_settings" in sql:
+            raise PowerCut()
+        return real(sql, *args)
+    with node.cursor() as cur:
+        _a_file_went(cur, arriving)
+        monkeypatch.setattr(content, "db_execute", execute)
+        with pytest.raises(PowerCut):
+            content.canonicalize_pending()
+        monkeypatch.setattr(content, "db_execute", real)
+        assert arriving.take(take_arriving=False) == [("Nova", False)]
+        assert arriving.take() == [("Nova", True)] and arriving.take() == []
+
+
+# -- the layers of a pass ------------------------------------------------------------
+
 def test_a_copys_own_lengths_speak_before_its_neighbours_title(node):
     """Untitled files under a neighbour's name, and exactly the lengths of
     another record: an edition takes its neighbour's group behind the
