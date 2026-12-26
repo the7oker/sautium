@@ -40,7 +40,7 @@ the scanner, for every folder it imports, and by the canon (``dir_disc``,
 import os
 import re
 from collections import Counter, defaultdict
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 from discography import release_match_key
 from uuid_utils import normalize
@@ -192,6 +192,16 @@ def group_key(album_title: Optional[str], album_credit: Optional[str]) -> Tuple[
     title (LOOSE) is its own key."""
     key = LOOSE if album_title == LOOSE else _album_key(album_title)
     return key, normalize((album_credit or "").strip())
+
+
+def tag_left(title: Optional[str], gone: Collection[Optional[str]], left: Iterable[Optional[str]]) -> Optional[str]:
+    """What a copy is called once files of it are gone, theirs the album tags
+    `gone`: where its title was one of these, what the files `left` call their
+    album, if they name one. Any other title stands."""
+    said = sorted({t.strip() for t in left if _album_key(t) and normalize(t) != _NO_ALBUM})
+    if title not in gone or title in said or len({_album_key(t) for t in said}) != 1:
+        return title
+    return said[0]
 
 
 def bracket_mark(name: Optional[str]) -> bool:

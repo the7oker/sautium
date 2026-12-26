@@ -52,7 +52,7 @@ import left_out
 import not_analysed
 import provenance
 from album_identity import (LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, disc_names, folder_title, group_key,
-                            shared_title)
+                            shared_title, tag_left)
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
@@ -2603,9 +2603,10 @@ class LibraryScanner:
         self.last_unread: List[str] = []
         # The scopes whose folder was gone at the last walk (find_audio_files).
         self.last_gone: List[str] = []
-        # The scopes the last scan walked, and the folders of its scope that
-        # did not answer — not walked, named in its outcome
+        # The scopes the last scan walked and when it began, and the folders of
+        # its scope that did not answer — not walked, named in its outcome
         self.last_scopes: List[Tuple[str, bool]] = []
+        self.last_began: Optional[datetime] = None
         self.last_out: List[str] = []
         # The files the last scan met and did not add, by host path with the
         # reason (left_out), and those it left to a writer; its walk: the
@@ -3057,7 +3058,7 @@ class LibraryScanner:
         """
         # One call is one round of the scan queue (main._scan_round): its
         # start is the instant every copy it makes enters the library at.
-        round_started = datetime.now(timezone.utc)
+        round_started = self.last_began = datetime.now(timezone.utc)
         stats = {
             "processed": 0,
             "added": 0,
@@ -3631,8 +3632,8 @@ _GONE_COPIES_SQL = text("""
 """)
 
 
-def _set_aside(missing_ids: List[int], stats: Dict[str, Any], progress_cb: Optional[callable] = None,
-               cancel_check: Optional[callable] = None) -> List[int]:
+def _set_aside(missing_ids: List[int], stats: Dict[str, Any], began: datetime,
+               progress_cb: Optional[callable] = None, cancel_check: Optional[callable] = None) -> List[int]:
     """What a walk of its folder did not find is away, not gone: marked
     absent, nothing removed and nothing asked, until a walk that sees it marks
     it present again. A copy whose files are all missing is marked itself, a
@@ -3640,8 +3641,10 @@ def _set_aside(missing_ids: List[int], stats: Dict[str, Any], progress_cb: Optio
     was deleted). A copy away leaves the removal; one found again elsewhere,
     marked too — nothing can read it while the question waits, or after a
     Keep — stays in it, a copy to remove, and so does a file. A file that is
-    there after all is none of them (_looked_again). Returns the files the
-    removal is left with."""
+    there after all is none of them (_looked_again). The mark is the time the
+    walk `began`: what the same walk added came after it, and never lay beside
+    what is gone (canon.card_names._replaced). Returns the files the removal
+    is left with."""
     missing_ids = _looked_again(missing_ids)
     if not missing_ids:
         return missing_ids
@@ -3652,15 +3655,15 @@ def _set_aside(missing_ids: List[int], stats: Dict[str, Any], progress_cb: Optio
         marked = []
         if newly:
             marked += db.execute(text("""
-                WITH set_aside AS (UPDATE album_variants SET absent_since = now()
+                WITH set_aside AS (UPDATE album_variants SET absent_since = :began
                                     WHERE id = ANY(CAST(:v AS int[])) RETURNING id)
                 SELECT mf.id FROM media_files mf JOIN set_aside s ON s.id = mf.album_variant_id"""),
-                                 {"v": newly}).scalars().all()
+                                 {"v": newly, "began": began}).scalars().all()
         files = [i for part in id_batches(missing_ids) for i in db.execute(text("""
-            UPDATE media_files SET absent_since = now()
+            UPDATE media_files SET absent_since = :began
              WHERE id = ANY(CAST(:ids AS int[])) AND absent_since IS NULL
                AND NOT album_variant_id = ANY(CAST(:gone AS int[]))
-            RETURNING id"""), {"ids": part, "gone": [c.vid for c in copies]}).scalars()]
+            RETURNING id"""), {"ids": part, "gone": [c.vid for c in copies], "began": began}).scalars()]
         marked += files
         elected = []
         if marked:
@@ -3737,8 +3740,8 @@ def _still_answering(scopes: Sequence[Tuple[str, bool]]) -> List[Tuple[str, bool
     return kept
 
 
-def set_aside_missing(scopes: Sequence[Tuple[str, bool]], walked: Set[str],
-                      unread: Sequence[str], gone: Sequence[str], progress_cb: Optional[callable] = None,
+def set_aside_missing(scopes: Sequence[Tuple[str, bool]], walked: Set[str], unread: Sequence[str],
+                      gone: Sequence[str], began: datetime, progress_cb: Optional[callable] = None,
                       cancel_check: Optional[callable] = None) -> Tuple[int, int]:
     """After a walk that asks no question ("Scan for new", a watcher's
     folders): a copy none of whose files it found in the folders it walked
@@ -3777,7 +3780,7 @@ def set_aside_missing(scopes: Sequence[Tuple[str, bool]], walked: Set[str],
                           {"p": _judged_prefixes(scopes)}).fetchall()
     missing = [r.id for r in rows if r.file_path not in walked and judged(r.file_path)]
     stats = _prune_stats()
-    _set_aside(missing, stats, progress_cb, cancel_check)
+    _set_aside(missing, stats, began, progress_cb, cancel_check)
     # no question follows: a copy found again elsewhere is set aside as well
     return stats["set_aside"], stats["files_away"]
 
@@ -3789,6 +3792,7 @@ def plan_prune(
     disk_paths: Optional[Set[str]] = None,
     unread: Sequence[str] = (),
     uncut: Set[str] = frozenset(),
+    began: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """What removing the DB records of files no longer on disk would delete.
 
@@ -3809,7 +3813,7 @@ def plan_prune(
     disk_paths lets a caller that has just walked the tree hand its result in
     (see LibraryScanner.scan_and_import) instead of paying for a second walk,
     with `unread`, the paths that walk could not read: whatever lies under
-    them keeps its rows, whoever walked the tree.
+    them keeps its rows, whoever walked the tree; and when it `began`.
 
     uncut: the images that walk found held as slices whose cue sheet gives no
     track any more (LibraryScanner.last_uncut). They are on the disk, so they
@@ -3830,6 +3834,7 @@ def plan_prune(
             progress_cb("Discovering files on disk...")
 
         scanner = LibraryScanner()
+        began = datetime.now(timezone.utc)
         disk_files, _cues, unread = scanner.find_audio_files(scopes=scopes, cancel_check=cancel_check)
         if cancel_check and cancel_check():
             logger.info("Prune cancelled during discovery")
@@ -3891,8 +3896,64 @@ def plan_prune(
             missing_ids.append(mf_id)
             logger.info(f"Missing: {file_path}")
 
-    return _prune_files(_set_aside(missing_ids, stats, progress_cb, cancel_check), stats, dry_run=True, uncut=slices,
-                        progress_cb=progress_cb, cancel_check=cancel_check)
+    left = _set_aside(missing_ids, stats, began or datetime.now(timezone.utc), progress_cb, cancel_check)
+    # A Rescan's canon ran before the marks, and dealt the gone files as here
+    with get_db_context() as db:
+        copies = _with_a_disc_gone(db)
+    if not _deal_again(copies):
+        with get_db_context() as db:
+            _due_again(db, copies)
+            db.commit()
+    return _prune_files(left, stats, dry_run=True, uncut=slices, progress_cb=progress_cb, cancel_check=cancel_check)
+
+
+def _with_a_disc_gone(db: Session) -> List[int]:
+    """The copies a disc is gone from — whole, or an album tag and its files'
+    own number — while their album is here."""
+    return db.execute(text("""
+        SELECT DISTINCT av.id
+          FROM album_variants av JOIN media_files f ON f.album_variant_id = av.id
+         WHERE EXISTS (SELECT 1 FROM album_variants o WHERE o.album_id = av.album_id AND o.absent_since IS NULL)
+           AND (av.absent_since IS NOT NULL OR f.absent_since IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM media_files o WHERE o.album_variant_id = av.id AND o.absent_since IS NULL
+                                   AND o.raw_album IS NOT DISTINCT FROM f.raw_album
+                                   AND coalesce(o.disc_number, 1) = coalesce(f.disc_number, 1)))""")).scalars().all()
+
+
+def _deal_again(copies: List[int]) -> bool:
+    """The names and discs of these copies' albums as their files now are
+    (canon.card_names): which files are gone is the scan's word and the
+    removal's, and the canon's pass takes only artists with a file that is
+    new. False where that is the next pass's to do: another runs now, the dump
+    loads, MusicBrainz is to be asked, or it failed."""
+    import mb_backend
+    from canon import algo_canon, card_names
+    if not copies or not (mb_backend.LOCAL_DUMP or mb_backend.refresh()):
+        return True
+    waiting: Set[str] = set()
+    try:
+        with get_db_context() as db:
+            artists = {a for part in id_batches(copies) for a in db.execute(text("""
+                SELECT DISTINCT aa.artist_id::text FROM album_variants v
+                  JOIN album_artists aa ON aa.album_id = v.album_id AND aa.role = 'primary'
+                 WHERE v.id = ANY(CAST(:v AS int[]))"""), {"v": part}).scalars()}
+        with algo_canon(stop=lambda: True) as may:
+            st = card_names.run(artists, waiting) if may else None
+    except Exception as e:
+        logger.error(f"The albums with files gone were not dealt again: {e}", exc_info=True)
+        return False
+    return bool(st) and not (waiting or st["failed"] or st["regrouped"])
+
+
+def _due_again(db: Session, copies: List[int]) -> None:
+    """The artists of the files of these copies' albums are the next canon pass's."""
+    from canon.content import WAKE_OWNED_SQL
+    for part in id_batches(copies):
+        db.execute(text(WAKE_OWNED_SQL + """ AND ar.id IN (
+            SELECT ta.artist_id FROM album_variants c JOIN album_variants v ON v.album_id = c.album_id
+              JOIN owned_files f ON f.album_variant_id = v.id
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE c.id = ANY(CAST(:v AS int[])))"""), {"v": part})
 
 
 def _away_by_place(folders: Optional[Sequence[str]], elsewhere: bool) -> Dict[Optional[str], Dict[str, Any]]:
@@ -4182,6 +4243,36 @@ ALBUM_HELD_BY_NOTHING = """NOT EXISTS (SELECT 1 FROM album_variants h_av WHERE h
            AND NOT EXISTS (SELECT 1 FROM seed_picks h_sp WHERE h_sp.album_id = {al}.id)"""
 
 
+class _DiscOf(NamedTuple):
+    """A disc of a copy: an album tag and its files' own number."""
+    album: Optional[str]
+    copy: int
+    title: Optional[str]    # the copy's own (raw_title)
+    tag: Optional[str]
+    own: int
+
+
+def _discs_of(db: Session, copies: List[int]) -> Set[_DiscOf]:
+    return {_DiscOf(*r) for part in id_batches(copies) for r in db.execute(text("""
+        SELECT DISTINCT av.album_id::text, av.id, av.raw_title, btrim(f.raw_album), coalesce(f.disc_number, 1)
+          FROM album_variants av JOIN media_files f ON f.album_variant_id = av.id
+         WHERE av.id = ANY(CAST(:v AS int[]))"""), {"v": part})}
+
+
+def _retitle(db: Session, went: Set[_DiscOf], left: Set[_DiscOf]) -> None:
+    """The copies a disc went from are called by the files they have left
+    (album_identity.tag_left)."""
+    gone, tags = defaultdict(set), defaultdict(set)
+    for d in went:
+        gone[d.copy, d.title].add(d.tag)
+    for d in left:
+        tags[d.copy].add(d.tag)
+    for (copy, title), its in gone.items():
+        new = tag_left(title, its, tags[copy])
+        if new != title:
+            db.execute(text("UPDATE album_variants SET raw_title = :t WHERE id = :v"), {"t": new, "v": copy})
+
+
 def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool,
                  progress_cb: Optional[callable], cancel_check: Optional[callable],
                  bound: Optional[Dict[str, int]] = None,
@@ -4271,6 +4362,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
                 "SELECT artist_id FROM album_artists WHERE album_id = ANY(CAST(:a AS uuid[]))"),
                 {"a": part}))
 
+        discs = _discs_of(db, variants_named)
         outworn: set = set()
         for part in id_batches(missing_ids):
             outworn.update(filter(None, db.execute(text(
@@ -4343,6 +4435,13 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
+        left = _discs_of(db, variants_named)
+        _retitle(db, discs - left, left)
+        short: List[int] = [vid for part in id_batches(sorted({d.album for d in discs - left}))
+                            for vid in db.execute(text("""
+            SELECT id FROM album_variants WHERE album_id = ANY(CAST(:a AS uuid[])) AND absent_since IS NULL
+        """), {"a": part}).scalars()]
+        _due_again(db, short)
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)
@@ -4352,6 +4451,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
     if committed is not None:
         committed()
 
+    _deal_again(short)
     stats["relinked"] = _relink(still_held, progress_cb, cancel_check)
     logger.info(f"Prune complete: {stats}")
     return stats

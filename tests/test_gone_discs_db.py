@@ -1,0 +1,347 @@
+"""The discs of an album some of whose files are gone (GONE-DISC-1, 2026-12-26).
+
+Tags put right by a tagger that renames the files too, before any analysis:
+the old names are gone, beside the new ones, in one folder. Until then a gone
+file's disc was a disc of the album's, so a CD was headed "Disc 2" and the
+first disc of a set "Disc 3", and stayed so after the gone files were removed.
+
+Real files, the real scan and removal, the real canon behind them, on a real
+PostgreSQL built from the migrations; MusicBrainz's rows made up (mb_fakes).
+Skipped without a cluster or ffmpeg."""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend", REPO / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+psycopg2 = pytest.importorskip("psycopg2")
+pytest.importorskip("mutagen")
+
+from mb_fakes import FakeMusicBrainz, dump_fed, record, slice_fed  # noqa: E402
+from tests.test_canon_takes_db import BAND, Node  # noqa: E402
+from tests.test_scan_unreachable import _answer, _job_ended, _remove_away, library, main_module  # noqa: E402,F401
+from tests.test_unread_files_db import _tag  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    subprocess.run(["which", "ffmpeg"], capture_output=True).returncode, reason="no ffmpeg")
+
+ONE = [("Amber", 5), ("Birch", 8), ("Cedar", 11), ("Dusk", 14)]
+TWO = [("Alder", 9), ("Beech", 17), ("Clove", 6)]
+ROADS = ("Scan for new", "Rescan")
+
+
+@pytest.fixture(scope="module")
+def noise(tmp_path_factory):
+    """A FLAC of so many seconds, made once."""
+    folder, made = tmp_path_factory.mktemp("noise"), {}
+
+    def of(seconds: int) -> Path:
+        if seconds not in made:
+            made[seconds] = folder / f"{seconds}.flac"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"anoisesrc=d={seconds}:c=pink:r=44100:a=0.3:s={seconds}",
+                            "-sample_fmt", "s16", str(made[seconds])], check=True)
+        return made[seconds]
+    return of
+
+
+class House:
+    """The band's folder, and what the node makes of it."""
+
+    def __init__(self, node, main_module, root: Path, noise):  # noqa: F811
+        self.node, self.main, self.root, self.noise = node, main_module, root / BAND, noise
+
+    def rip(self, folder: str, album: str, songs, name="Track {n:02d}", titles="Track {n:02d}", disc=1,
+            artist=BAND, guests=False) -> None:
+        for n, (title, seconds) in enumerate(songs, 1):
+            path = self.root / folder / (name.format(n=n) + ".flac")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.noise(seconds), path)
+            _tag(path, title=titles.format(n=n, title=title), artist=f"Guest {n}" if guests else artist,
+                 albumartist="Various Artists" if guests else artist, album=album,
+                 tracknumber=str(n), discnumber=str(disc))
+
+    def put_right(self, folder: str, album: str, songs, name="Track {n:02d}", disc=1, to: str = None) -> None:
+        """What a tagger does: the titles, the album and the disc, then the names, the folder's too."""
+        for n, (title, _seconds) in enumerate(songs, 1):
+            path = self.root / folder / (name.format(n=n) + ".flac")
+            _tag(path, title=title, album=album, discnumber=str(disc))
+            path.rename(path.with_name(f"{disc}-{n:02d} {title}.flac"))
+        if to:
+            (self.root / folder).rename(self.root / to)
+
+    def scan(self, road="Scan for new") -> None:
+        self.main.request_scan(prune=road == "Rescan")
+        assert _job_ended(self.main)
+        if self.node.fake:
+            self.node.canon()
+
+    def remove(self, road="Scan for new") -> None:
+        """The gone files, by the question of either road."""
+        if road == "Rescan":
+            _answer(self.main, self.main._scan_state["prune_plan"]["id"], True)
+        else:
+            _remove_away(self.main)
+
+    def rows(self) -> list:
+        self.node.cur.execute("""
+            SELECT f.id, al.id::text AS album, al.title, al.musicbrainz_id, v.id AS copy, v.raw_title, v.edition, f.disc,
+                   f.absent_since, v.absent_since AS away
+              FROM media_files f JOIN album_variants v ON v.id = f.album_variant_id JOIN albums al ON al.id = v.album_id
+             WHERE v.directory_path LIKE %s ORDER BY f.id""", (f"%/{BAND}%",))
+        return [dict(r) for r in self.node.cur.fetchall()]
+
+    def page(self, here=None) -> tuple:
+        """(the album's name, {disc: its songs}), of the files that are here, those away, or both."""
+        from routers import albums
+        (album,) = {r["album"] for r in self.rows()}
+        page, discs = albums.get_album(album, None), {}
+        for t in page["tracks"]:
+            if here is None or t["here"] is here:
+                discs.setdefault(t["disc_number"], []).append(t["title"])
+        return page["title"], discs
+
+    def settled(self) -> None:
+        """Two more scans, a Rescan and a whole pass of the canon change nothing."""
+        was = self.rows()
+        for road in ("Scan for new", "Scan for new", "Rescan"):
+            self.scan(road)
+            assert self.rows() == was
+        self.node.whole_pass()
+        assert self.rows() == was
+
+
+@pytest.fixture(params=("the dump",))
+def house(request, scratch_dsn, monkeypatch, library, main_module, noise):  # noqa: F811
+    import library_root
+    import notary
+    import scanner
+    from canon import ai_album, scrobbles
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "start_aicanon_job", lambda *a, **k: False)
+    monkeypatch.setattr(settings_router, "_derived_since", {})
+    monkeypatch.setattr(scanner, "_looks", {})
+    for module in (notary, scrobbles, ai_album):
+        monkeypatch.setattr(module, "wake", lambda *a, **k: None)
+    if request.param == "the dump":
+        for conn in dump_fed(scratch_dsn, monkeypatch):
+            library_root.invalidate()
+            yield House(Node(conn, None), main_module, library, noise)
+        return
+    conn, pool, engine = slice_fed(scratch_dsn, monkeypatch)
+    library_root.invalidate()
+    yield House(Node(conn, FakeMusicBrainz().install(monkeypatch)), main_module, library, noise)
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+def _titles(songs) -> list:
+    return [title for title, _seconds in songs]
+
+
+@pytest.mark.parametrize("known", (True, False), ids=("MusicBrainz has it", "MusicBrainz has it not"))
+@pytest.mark.parametrize("road", ROADS)
+def test_a_cd_whose_tags_were_put_right_has_no_second_disc(house, road, known):
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater" if known else "Salt", ONE if known else [("Brine", 200)])
+    h.rip("rip", "Tidewater (Disc 1)", ONE)
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE)
+    h.scan(road)
+    assert h.page(here=True) == ("Tidewater", {1: _titles(ONE)})
+    assert h.page(here=False) == ("Tidewater", {1: [f"Track {n:02d}" for n in range(1, 5)]})
+    h.scan(road)
+    h.remove(road)
+    assert h.page() == ("Tidewater", {1: _titles(ONE)})
+    assert {r["raw_title"] for r in h.rows()} == {"Tidewater"}
+    h.settled()
+
+
+@pytest.mark.parametrize("house", ("slices",), indirect=True)
+@pytest.mark.parametrize("titles", ("{n:02d} {title}", "Track {n:02d}"), ids=("its songs had their names", "they had none"))
+@pytest.mark.parametrize("road", ROADS)
+def test_so_it_is_on_a_node_fed_by_slices(house, road, titles):
+    """MusicBrainz bears its group out by the songs' names: a card half of
+    whose files, the gone ones, have none stays as it is until they go."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater", ONE)
+    h.rip("rip", "Tidewater (Disc 1)", ONE, titles=titles)
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE)
+    h.scan(road)
+    name, discs = h.page(here=True)
+    assert discs == {1: _titles(ONE)} and (name == "Tidewater" or titles == "Track {n:02d}")
+    h.scan(road)
+    h.remove(road)
+    h.node.canon()
+    assert h.page() == ("Tidewater", {1: _titles(ONE)})
+    h.settled()
+
+
+@pytest.mark.parametrize("folders, to, numbered", [
+    (("CD1", "CD2"), (None, None), True), (("CD1", "CD2"), (None, None), False), (("rip", "rip"), (None, None), True),
+    (("CD1", "CD2"), ("Disc 1", "Disc 2"), True), (("CD1", "CD2"), ("Disc 1", "Disc 2"), False)],
+    ids=("a folder each", "a folder each, one number", "one folder", "folders renamed", "folders renamed, one number"))
+@pytest.mark.parametrize("road", ROADS)
+def test_a_set_whose_tags_were_put_right_has_its_two_discs(house, road, folders, to, numbered):
+    """The gone files lie on the discs of those in their place, in a folder
+    of theirs or, the folders renamed too, in copies that are away."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    names = [f"{'ab'[i]}{{n:02d}}" for i in range(2)]
+    for i, songs in enumerate((ONE, TWO)):
+        h.rip(folders[i], f"Tidewater CD{i + 1}", songs, name=names[i], titles=f"Track {i + 1}-{{n:02d}}")
+    h.scan()
+    before = {i + 1: [f"Track {i + 1}-{n:02d}" for n in range(1, len(songs) + 1)] for i, songs in enumerate((ONE, TWO))}
+    assert h.page() == ("Tidewater", before)
+    for i, songs in enumerate((ONE, TWO)):
+        h.put_right(folders[i], "Tidewater", songs, name=names[i], disc=i + 1 if numbered else 1, to=to[i])
+    right = ("Tidewater", {1: _titles(ONE), 2: _titles(TWO)})
+    for _again in range(2):
+        h.scan(road)
+        assert h.page(here=True) == right
+        assert h.page(here=False) == ("Tidewater", before)
+    h.node.whole_pass()
+    assert h.page(here=True) == right
+    h.remove("Scan for new" if to[0] else road)         # copies away whole are the Library's to remove
+    assert h.page() == right
+    h.settled()
+
+
+@pytest.mark.parametrize("folders, second", [
+    (("CD1", "CD2"), TWO), (("rip", "rip"), TWO), (("rip", "rip"), [(f"{title} (Instrumental)", s) for title, s in ONE])],
+    ids=("a folder each", "one folder", "one folder, as long song by song"))
+@pytest.mark.parametrize("road", ROADS)
+def test_a_disc_keeps_its_number_while_another_is_away(house, tmp_path, road, folders, second):
+    """Disc 1 moved out and back: disc 2 is "Disc 2" all the while, though it
+    be the same songs without the voice."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    for i, songs in enumerate((ONE, second)):
+        h.rip(folders[i], f"Tidewater CD{i + 1}", songs, name="ab"[i] + "{n:02d}", titles="{title}")
+    h.scan()
+    name, both = h.page()
+    assert both == {1: _titles(ONE), 2: _titles(second)}
+    was = [(r["id"], r["album"], r["copy"], r["raw_title"], r["disc"]) for r in h.rows()]
+    for path in sorted((h.root / folders[0]).glob("a*.flac")):
+        shutil.move(path, tmp_path / path.name)
+    for _again in range(2):
+        h.scan(road)
+        assert h.page() == (name, both) and h.page(here=True) == (name, {2: _titles(second)})
+    h.node.whole_pass()
+    assert h.page() == (name, both)
+    for path in sorted(tmp_path.glob("a*.flac")):
+        shutil.move(path, h.root / folders[0] / path.name)
+    h.scan(road)
+    assert h.page(here=True) == (name, both)
+    h.settled()
+    assert [(r["id"], r["album"], r["copy"], r["raw_title"], r["disc"]) for r in h.rows()] == was
+
+
+@pytest.mark.parametrize("back", ("where it was", "in another folder"))
+@pytest.mark.parametrize("road", ROADS)
+def test_an_album_that_is_away_whole_is_as_it_was(house, tmp_path, road, back):
+    """With files of it gone before, beside those in their place."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    for i, songs in enumerate((ONE, TWO), 1):
+        h.rip(f"CD{i}", f"Tidewater CD{i}", songs)
+    h.scan()
+    h.put_right("CD1", "Tidewater", ONE)
+    h.scan(road)
+    was, rows = h.page(here=True), h.rows()
+    shutil.move(h.root, tmp_path / "away")
+    h.rip("../Else/Salt", "Salt", [("Brine", 7)], artist="Else")        # the music folder answers
+    h.scan(road)
+    h.node.whole_pass()
+    away = h.rows()
+    assert all(r["away"] for r in away)
+    assert [{**r, "away": None} for r in away] == rows
+    shutil.move(tmp_path / "away", h.root if back == "where it was" else h.root / "Tidewater")
+    h.scan(road)
+    assert h.page(here=True) == was
+    h.settled()
+
+
+@pytest.mark.parametrize("folder", ("rip", "another"))
+@pytest.mark.parametrize("road", ROADS)
+def test_another_rip_of_a_disc_has_its_number_once_the_gone_one_is_removed(house, road, folder):
+    """Songs of other lengths: that they are the gone disc's nothing says."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater (Disc 1)", ONE)
+    h.scan()
+    shutil.rmtree(h.root / "rip")
+    other = [(title, seconds + 4) for title, seconds in ONE]
+    h.rip(folder, "Tidewater", other, name="{n:02d}", titles="{title}")
+    h.scan(road)
+    h.scan(road)
+    h.remove(road if folder == "rip" else "Scan for new")
+    assert h.page() == ("Tidewater", {1: _titles(ONE)})
+    h.settled()
+
+
+def test_a_removal_during_a_pass_of_the_canon_leaves_the_discs_to_the_next(house, monkeypatch):
+    """The canon's lock is taken: the removal waits for nobody, and the artist is due."""
+    import canon
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater (Disc 1)", ONE)
+    h.scan()
+    shutil.rmtree(h.root / "rip")
+    h.rip("rip", "Tidewater", [(title, seconds + 4) for title, seconds in ONE], name="{n:02d}", titles="{title}")
+    h.scan()
+    with canon._mutate_lock:
+        h.remove()
+    assert h.page() == ("Tidewater", {2: _titles(ONE)})
+    h.scan()
+    assert h.page() == ("Tidewater", {1: _titles(ONE)})
+
+
+def test_a_compilation_is_dealt_again_too(house):
+    """Its card is "Various Artists"', who has no file of his own."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater (Disc 1)", ONE, guests=True)
+    h.scan()
+    shutil.rmtree(h.root / "rip")
+    h.rip("rip", "Tidewater", [(title, seconds + 4) for title, seconds in ONE], name="{n:02d}", titles="{title}", guests=True)
+    h.scan()
+    assert h.page(here=True)[1] == {2: _titles(ONE)}
+    h.remove()
+    assert h.page()[1] == {1: _titles(ONE)}
+    h.settled()
+
+
+def test_what_a_disc_is_called_is_not_a_gone_files_word(house):
+    from routers import albums
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("CD1", "Tidewater CD1 Dawn", ONE)
+    h.rip("CD2", "Tidewater CD2 Night", TWO)
+    h.scan()
+
+    def called() -> dict:
+        (album,) = {r["album"] for r in h.rows()}
+        return albums.get_album(album, None)["disc_names"]
+    assert called() == {1: "Dawn", 2: "Night"}
+    h.put_right("CD1", "Tidewater CD1 Morning", ONE)
+    h.scan()
+    assert called() == {1: "Morning", 2: "Night"}
+
+
+def test_what_is_left_names_a_copy_only_where_it_names_an_album():
+    from album_identity import tag_left
+    assert tag_left("Tidewater (Disc 1)", {"Tidewater (Disc 1)"}, ["Tidewater "]) == "Tidewater"
+    assert tag_left("Tidewater", {"Tidewater"}, ["Tidewater (Disc 3)", "Tidewater (Disc 2)", None]) == "Tidewater (Disc 2)"
+    for left in (["Unknown Album"], ["unknown  album", "", None], ["CD1"], [], ["Salt", "Brine"], ["Tidewater", "Salt"]):
+        assert tag_left("Tidewater", {"Tidewater"}, left) == "Tidewater"
+    # no gone file's word: the folder's, or what the discs' tags share
+    assert tag_left("rip", {"Tidewater (Disc 1)"}, ["Tidewater"]) == "rip"

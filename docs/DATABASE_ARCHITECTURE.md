@@ -1048,7 +1048,21 @@ holds. The files' own numbers stand where they tell the discs apart; else the
 medium of MusicBrainz's release, else the folder's number, else the tag's; and
 what nothing tells apart is counted on. It is the file's and not its copy's,
 for two discs in one folder are one copy of an album (`_merge_album_variants`),
-each known by its files' tag. An album's songs are in its order, then the
+each known by its files' tag. **A file that is gone gives an album whose files
+are here no disc and no title** (2026-12-26, GONE-DISC-1): tags put right by a
+tagger that renames the files too left the old names beside the new ones, and a
+CD was "Disc 2", a set 1 and 3. A gone disc is the one whose files are in its
+place where every song of it has one there at its number with its length, whose
+row is no older than the walk that missed it, and their tags say no other
+number (`card_names._in_their_place`); it is numbered with that one. A copy
+whose title only gone files had is called by those it has
+(`album_identity.tag_left`), in its row from their removal on. Where they
+lay beside each other once, or a length is another, it is a disc that is away
+(a drive unplugged, a folder moved), and the discs that are here keep their
+numbers beside it until it is removed. The removal, and a Rescan once it has
+marked what is gone, have the canon deal those albums at once
+(`scanner._deal_again`). An album all of whose files are gone is as it was.
+An album's songs are in its order, then the
 file's own disc number, then the track's, on the page, in the queue and in a
 session kept (`sql_queries.song_order`): two folders of a set whose tags both
 say disc 1 were listed and played 1, 1, 2, 2. A list has a row for a song **on
@@ -1351,7 +1365,9 @@ the walk looked at — a folder that does not answer, one refused, one the walk
 could not read, a scan cancelled or cut at a number of files mark nothing —
 and only of what is missing still when the disk is asked again, right before
 the mark (`_looked_again`; the Removal's own look, `_DiskNow`): a tagger may
-write a file anew while the walk goes on. Both go when a walk meets the file.
+write a file anew while the walk goes on. The time is the walk's beginning
+(since 2026-12-26), so a file the same walk added is no older than what it did
+not find. Both go when a walk meets the file.
 A file is here where neither is set: each reader asks for both in one term.
 Its removal is the Away question's.
 
