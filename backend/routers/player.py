@@ -4642,10 +4642,11 @@ def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None,
                 named: Optional[str] = None) -> None:
     """Pick + append one radio batch from the seed — or append the one radio's
     start built already; from `named`, the track the page named (_station),
-    where the seed gives nothing: it is not analysed yet. Background thread (the streamed candidates' resolve
-    is slow); clears the one-at-a-time guard on exit. A seed that gives
-    nothing is not asked again (_radio_dry_seed): the next track playing is
-    the next seed — never a fill at every status tick."""
+    where the seed gives nothing: it is not analysed yet. Background thread
+    (the streamed candidates' resolve is slow); clears the one-at-a-time
+    guard on exit. A seed that gives nothing is not asked again
+    (_radio_dry_seed): the next track playing is the next seed — never a
+    fill at every status tick."""
     global _radio_filling, _radio_dry_seed
     played = _radio_played          # this station's: an entry meanwhile makes a set of its own
     try:
@@ -4845,10 +4846,11 @@ def _station(played: set, last_artist: Optional[str], *,
     still has its first batch on the way. The seed is the track the queue
     kept: right after a tap the page still names the one before
     (PlaybackManager.clear_for_radio), whose batch, built already, could hold
-    the kept track a second time (since 2026-12-26). The flag goes on last, after the
-    memory and the hold the refill observer reads, and before the fill,
-    which reads the flag. The memory is the new queue's (_radio_gen) once the
-    hold is in place: the observer that reads it then reads the hold too."""
+    the kept track a second time (since 2026-12-26). The flag goes on last,
+    after the memory and the hold the refill observer reads, and before the
+    fill, which reads the flag. The memory is the new queue's (_radio_gen)
+    once the hold is in place: the observer that reads it then reads the hold
+    too."""
     def enter() -> None:
         global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_filling, _radio_gen
         _radio_played = played
