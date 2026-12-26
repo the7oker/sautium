@@ -104,7 +104,7 @@ def test_an_album_partly_out_reads_each_row_by_its_own_file_and_keeps_play():
 
 @pytest.mark.parametrize("streams,albums,tracks", [
     (True, "Its albums stream until it does: each track once in full.",
-     "Its albums stream until it does: each track once in full."),
+     "Its tracks in that folder stream until it does: each track once in full."),
     (False, "Its albums cannot play until it does.", "Its tracks in that folder cannot play until it does.")])
 def test_an_album_in_a_folder_the_system_refuses_says_so_and_never_a_disk_to_connect(streams, albums, tracks):
     """B-615 a: nothing there is reconnected; the words are the notice's and

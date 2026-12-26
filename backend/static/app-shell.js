@@ -183,8 +183,8 @@
   const REFUSED_FOLDER = {
     title: name => `Sautium cannot read ${name}`,
     reason: reason => `The system does not let it (${reason}). `,
-    albums: (streams, part) => (streams ? 'Its albums stream until it does: each track once in full.'
-      : part ? 'Its tracks in that folder cannot play until it does.' : 'Its albums cannot play until it does.'),
+    albums: (streams, part) => (part ? 'Its tracks in that folder ' : 'Its albums ')
+      + (streams ? 'stream until it does: each track once in full.' : 'cannot play until it does.'),
   };
   // What an owned album's page shows of files that do not open here now
   // (albums.py: `away` when none of its picked files does, `away_part` when
@@ -23112,7 +23112,7 @@
       },
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
       // Its tables change place both at once: the older ones stand whole
-      cutUpdate: 'The last update was cut short. The older statistics are still in use. Update finishes it.',
+      cutUpdate: 'The last update did not finish. The older statistics are still in use. Update finishes it.',
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23135,7 +23135,7 @@
     newer: 'a newer version found',
     unreachable: 'the server did not answer',
     failed: 'the check failed',
-    refused: 'the newest one could not be loaded; Update tries it again',
+    refused: button => `the newest one could not be loaded; ${button} tries it again`,
     needs_newer: 'the newest one needs a newer Sautium',
     no_room: 'not enough free space',
     busy: 'an update was already running',
@@ -23188,8 +23188,10 @@
   function _dumpCheckHTML(d, w) {
     if (!d.auto_update) return '';
     const next = w && w.next_check_at ? `next ${fmtUntil(w.next_check_at)}` : '';
+    const found = d.last_check && DUMP_CHECK_OUTCOMES[d.last_check.outcome];
     const last = d.last_check && d.last_check.at
-      ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(DUMP_CHECK_OUTCOMES[d.last_check.outcome] || d.last_check.outcome)}`
+      ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(
+        (typeof found === 'function' ? found(d.loaded ? 'Update' : 'Download') : found) || d.last_check.outcome)}`
       : 'not checked yet';
     return `<div class="form-row stacked"><span class="form-label">Nightly check</span><div class="row-stack-value">${[next, last].filter(Boolean).join(' · ')}</div></div>`;
   }

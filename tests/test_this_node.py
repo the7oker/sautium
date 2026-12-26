@@ -1119,7 +1119,7 @@ def test_a_databases_row_says_a_load_that_was_cut():
     assert ("The last update was cut short: part of the catalogue is still the older version. Update finishes it."
             in stopped)
     # the statistics change place whole: the older ones answer until then
-    assert ("The last update was cut short. The older statistics are still in use. Update finishes it." in statistics
+    assert ("The last update did not finish. The older statistics are still in use. Update finishes it." in statistics
             and "part of the catalogue" not in statistics)
     assert "The last load was cut short. Download finishes it." in first
     assert '<span class="form-value">Cut short · 31.0 GB on the disk</span>' in first and "Not downloaded" not in first
@@ -1135,13 +1135,16 @@ def test_a_databases_row_says_a_load_that_was_cut():
 def test_the_nightly_check_says_each_outcome_the_node_writes():
     fns = _block("const DUMP_CHECK_OUTCOMES = {", "\n  };\n") + _block("function _dumpCheckHTML(d, w) {")
     stubs = "const escapeProfileHtml = s => s, fmtRelative = () => '3 h ago', fmtUntil = String;\n"
-    d = {"auto_update": True, "last_check": {"at": "2026-12-26T03:00:00Z", "outcome": "refused"}}
-    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([_dumpCheckHTML(%s, null), "
-                          "Object.keys(DUMP_CHECK_OUTCOMES)]));" % json.dumps(d)],
+    cases = [{"auto_update": True, "loaded": loaded, "last_check": {"at": "2026-12-26T03:00:00Z", "outcome": outcome}}
+             for loaded, outcome in ((True, "refused"), (False, "refused"), (True, "current"))]
+    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([%s.map(d => _dumpCheckHTML(d, null)), "
+                          "Object.keys(DUMP_CHECK_OUTCOMES), DUMP_CHECK_OUTCOMES.current]));" % json.dumps(cases)],
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    row, words = json.loads(out.stdout)
-    assert "last 3 h ago: the newest one could not be loaded; Update tries it again" in row
+    (held, none, current), words, newest = json.loads(out.stdout)
+    assert "last 3 h ago: the newest one could not be loaded; Update tries it again" in held
+    assert "last 3 h ago: the newest one could not be loaded; Download tries it again" in none    # its button's word
+    assert f"last 3 h ago: {newest}<" in current
     job = (BACKEND / "dump_job.py").read_text(encoding="utf-8")
     written = set(re.findall(r'_(?:record|note)_check\("(\w+)"', job)) | {"refused", "failed"}
     assert written == set(words)

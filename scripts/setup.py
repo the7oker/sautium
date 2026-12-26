@@ -1343,7 +1343,7 @@ def start() -> None:
     up = agent.compose_cmd(ROOT) + ["up", "-d", "--no-build", "--wait", "--wait-timeout", "2400"]
     result = run(up, timeout=2500)
     if result.returncode != 0 and agent._through_steps(ROOT, lambda: say(
-            "Sautium is still preparing its database after the update: the start goes on.")):
+            "Sautium is still preparing its database: the start goes on.")):
         result = run(up, timeout=2500)          # compose's word is the last one (host_agent._up)
     if kept is not None:
         if backend_container() == before:

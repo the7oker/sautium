@@ -1402,7 +1402,7 @@ def test_a_start_past_composes_wait_is_followed_while_a_one_time_step_is_at_work
     up = True
     setup.start()
     assert followed == [checkout]
-    assert "Sautium is still preparing its database after the update: the start goes on." in capsys.readouterr().out
+    assert "Sautium is still preparing its database: the start goes on." in capsys.readouterr().out
     up = False                                  # an `up` that failed before it reached the node fails again
     with pytest.raises(setup.Stop, match="Sautium did not start"):
         setup.start()
