@@ -714,13 +714,11 @@ def test_an_outputs_read_of_a_landed_stream_asks_the_ledger_again_and_no_tick_do
     output's was refused with that old answer till the queue was looked at.
     The failure told is no look, nor does a tick ask."""
     mgr, prov, t, proxy = node["mgr"], node["prov"], node["tracks"], node["proxy"]
-    looks, look = [], mgr.lane.look
-    monkeypatch.setattr(mgr.lane, "look", lambda *a, **kw: (look(*a, **kw), looks.append(a)))
     b = node["attach"]([_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)])
-    looks.clear()
     assert b.select(1)
     assert _wait(lambda: (_row(mgr, 2) or {}).get("state") == "ready", 10.0)
-    assert _wait(lambda: len(looks) == 2, 10.0)     # the first plays, the second is in HQPlayer's list
+    assert _wait(lambda: len(fake.playlist) == 2, 10.0)
+    _polls(fake, 2)                                 # every look at the queue that these two caused has ended
     asked, answers = _no_answer(monkeypatch, "gate")
     token = mgr.queue.item_at(2).play["token"]
     assert proxy.enforce_budget(set(), [], 0) > 0
