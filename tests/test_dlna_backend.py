@@ -5006,3 +5006,192 @@ def test_a_tap_behind_another_load_plays_its_track_wherever_the_queue_has_it_by_
     go.set()
     plays_until(r, lambda: n.last.state == "playing" and ">Track 3<" in r.meta, seconds=10, what="Track 3 playing")
     assert n.last.queue_index == 2
+
+
+def test_a_tapped_track_gone_by_its_turn_starts_nothing(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
+    """Behind another load: that one plays, and no other starts in its place."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    waiting, go = _first_stream_held(proxy, monkeypatch)
+    assert n.backend.select(1)
+    assert waiting.wait(10), "the load waits for its stream"
+    assert n.backend.select(3)
+    q.remove(3)
+    n.backend.queue_changed("remove")
+    go.set()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 3, seconds=10, what="Track 1 playing")
+    assert ">Track 1<" in r.meta and n.last.queue_index == 1
+    assert len(r.called("SetAVTransportURI")) == 1
+
+
+@pytest.mark.parametrize("sought", [False, True], ids=["from its top", "a second set as it waited"])
+def test_a_stream_that_lands_as_its_track_is_removed_goes_on_with_what_took_its_place(tmp_path, proxy, renderers,
+                                                                                     nodes, quality, sought):
+    """The queue went on to it by itself, and its landing comes before the
+    edit's word: the track after the one that took its place played, at the
+    second set in the one removed."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    item = q.item_at(2)
+    item.play = {"kind": "pending"}
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "loading" and n.last.queue_index == 2, seconds=50, what="the wait")
+    assert not sought or n.backend.seek(20)
+    q.remove(2)
+    item.play = None
+    n.backend.slot_ready(2, item)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2, seconds=10, what="playing on")
+    assert ">Track 3<" in r.meta and n.last.position < 15
+    n.backend.queue_changed("remove")
+    r.stage.rest()
+    assert (n.last.state, n.last.queue_index) == ("playing", 2)
+
+
+def test_the_second_set_in_a_wait_goes_with_its_track_the_renderer_refuses(tmp_path, proxy, renderers, nodes, quality):
+    """The queue went on past it, and the next track began at that second."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 4)])
+    n = nodes(q, r)
+    item = q.item_at(2)
+    item.play = {"kind": "pending"}
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "loading" and n.last.queue_index == 2, seconds=50, what="the wait")
+    assert n.backend.seek(20)
+    r.faults["SetAVTransportURI"] = [714]
+    item.play = None
+    n.backend.slot_ready(2, item)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=10, what="playing on")
+    assert n.last.position < 15 and _skip(n) == "“Track 2” doesn't play here — skipped"
+
+
+@pytest.mark.parametrize("held, edits, then", [
+    pytest.param("another output's spot", (1,), 2, id="a spot, a row above it"),
+    pytest.param("another output's spot", (3,), 3, id="a spot, it"),
+    pytest.param("another output's spot", (1, 2), 2, id="a spot, a row above it, then it"),
+    pytest.param("another output's spot", (3, 3, 3), 2, id="a spot, it and all after it"),
+    pytest.param("a Stop", (1,), 2, id="stopped, a row above it"),
+    pytest.param("a Stop", (1, 2), 2, id="stopped, a row above it, then it")])
+def test_a_play_before_an_edit_is_heard_of_starts_what_the_spot_is_on(tmp_path, proxy, renderers, nodes, quality,
+                                                                      held, edits, then):
+    """The queue committed an edit, and the Play came before its word: the
+    number was another track's by then, and that one started at this one's
+    second."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    spot = q.item_at(3)
+    if held == "a Stop":
+        assert n.backend.select(3)
+        plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=10, what="Track 3 playing")
+        assert n.backend.stop()
+        wait_for(lambda: n.last.state == "stopped", what="the stop")
+    else:
+        n.backend.resume_at(3, 20.0)
+        wait_for(lambda: n.last.position == 20.0, what="the spot")
+    for k in edits:
+        q.remove(k)
+    assert n.backend.play()
+    n.backend.queue_changed("remove")
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == then, seconds=10, what="Play")
+    assert f">{q.item_at(then).title}<" in r.meta
+    assert (n.last.position >= 20) == (held == "another output's spot" and q.item_at(then) is spot)
+
+
+def test_the_spot_of_a_track_taken_at_its_end_is_the_next_and_goes_with_it(tmp_path, proxy, renderers, nodes, quality):
+    """The spot is another slot than the one that was loaded: what stands
+    before it is noted with it."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    assert n.backend.select(2)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 38, seconds=45, what="Track 2's end")
+    r.taken_by_another("playing")
+    wait_for(lambda: n.last.extra.get("resume"), what="the spot")
+    assert (n.last.state, n.last.queue_index, n.last.position) == ("stopped", 3, 0.0)
+    q.remove(3)
+    n.backend.queue_changed("remove")
+    r.stage.rest()
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 3, seconds=10, what="Play")
+    assert ">Track 4<" in r.meta
+
+
+@pytest.mark.parametrize("ends", ["refused", "a Pause as another app's is taken back"])
+def test_a_hand_over_that_failed_as_the_queue_was_edited_names_its_tracks_slot(tmp_path, proxy, renderers, nodes,
+                                                                               quality, ends):
+    """Its end is said before the edit's word: by the number it had, the
+    status named the track after it."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    if ends == "refused":
+        r.faults["SetAVTransportURI"] = [716]
+        go = r.hold("SetAVTransportURI")
+        assert n.backend.select(3)
+        wait_for(lambda: r.called("SetAVTransportURI"), what="the hand-over")
+    else:
+        assert n.backend.select(3)
+        plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 5, seconds=10, what="playing")
+        r.taken_by_another("playing")
+        wait_for(lambda: n.last.extra.get("resume"), what="the spot")
+        handed = len(r.called("SetAVTransportURI"))
+        go = r.hold("SetAVTransportURI")
+        assert n.backend.play()
+        wait_for(lambda: len(r.called("SetAVTransportURI")) > handed, what="the hand-over")
+        assert n.backend.pause()
+    q.remove(1)
+    go()
+    said = "stopped" if ends == "refused" else "paused"
+    wait_for(lambda: n.last.state == said and "source" not in n.last.extra, what="its end said")
+    r.stage.rest()
+    assert n.last.queue_index == 2
+
+
+def test_a_refused_track_the_queue_let_go_leaves_its_place_wherever_it_goes(tmp_path, proxy, renderers, nodes, quality):
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, k, seconds=40.0) for k in range(1, 6)])
+    n = nodes(q, r)
+    r.faults["SetAVTransportURI"] = [716]
+    go = r.hold("SetAVTransportURI")
+    assert n.backend.select(3)
+    wait_for(lambda: r.called("SetAVTransportURI"), what="the hand-over")
+    q.remove(3)
+    n.backend.queue_changed("remove")
+    go()
+    wait_for(lambda: n.last.extra.get("error"), what="the refusal said")
+    assert (n.last.state, n.last.queue_index) == ("stopped", 3)
+    q.remove(1)
+    n.backend.queue_changed("remove")
+    wait_for(lambda: n.last.queue_index == 2, what="the slot moved")
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing", seconds=10, what="Play")
+    assert ">Track 4<" in r.meta and n.last.queue_index == 2
+
+
+def test_a_step_back_from_the_only_track_removed_as_it_plays_leaves_it_playing(tmp_path, proxy, renderers, nodes,
+                                                                               quality):
+    """Nothing is queued to go to: the output said "stopped" over the music,
+    until the renderer was read again."""
+    r = renderers(sink=PHONE_SINK)
+    q = CanonicalQueue()
+    q.replace([track(tmp_path, 1, seconds=40.0)])
+    n = nodes(q, r)
+    assert n.backend.select(1)
+    plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 3, seconds=10, what="playing")
+    q.remove(1)
+    n.backend.queue_changed("remove")
+    r.stage.rest()
+    so_far = len(n.statuses)
+    n.backend.previous()
+    r.stage.rest()
+    r.stage.reads(2)
+    assert {s.state for s in n.statuses[so_far:]} == {"playing"} and r.state == "PLAYING"

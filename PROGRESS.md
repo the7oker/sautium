@@ -5231,7 +5231,9 @@ finished callback, and nothing watched the count of frames it took.
   stream was taken for another slot's, and a slot held for Play lay past the
   queue's end, where Play did nothing. The word names the track, and its slot
   is read as its turn comes; a tapped track gone by then starts nothing, a held
-  one leaves what took its place, from its top.
+  one leaves what took its place, from its top. A Play, and on DLNA a landed
+  stream the queue had gone on to, may come before the edit's word: each looks at
+  the queue itself (2026-12-27).
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

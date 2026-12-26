@@ -1282,6 +1282,29 @@ class DlnaBackend(PlayerBackend):
         if at is not None:
             self._index, self._head = at, self._queue.snapshot()[:at - 1]
 
+    def _follow_queue(self) -> None:
+        """The slot number, and the spot, after a queue edit — a Play that came
+        before the edit's word (queue_changed) looks for itself."""
+        if self._track() is not None:
+            self._stand()
+            if self._gone:
+                self._spot_let_go()
+        elif self._held_item is not None:
+            # Another controller holds it, or a spot of ours is held with
+            # nothing of ours loaded (a switch's, a take-back's hand-over
+            # stopped, a play that waits for its stream): the slot Play
+            # loads follows its item, and the spot and the wait go with it
+            if self._queue.index_of(self._held_item) is not None:
+                self._hold(self._held_item)
+            else:
+                place = place_behind(self._head, self._queue.snapshot())
+                if self._unslotted is not None:     # what sounds keeps its second
+                    self._hold(self._queue.item_at(place + 1) or self._queue.item_at(place))
+                else:
+                    self._out_over()
+                    self._parked = None
+                    self._spot_gone(place)
+
     def _keep_place(self) -> None:
         """A new order while a track the queue let go plays out: it stands
         where the fewest tracks change their side of it. Behind the last of
@@ -1993,7 +2016,7 @@ class DlnaBackend(PlayerBackend):
         self._pos_offset = float(ss[0]) if ss else 0.0
         self._external, self._cut = False, None
         self._resume = self._parked = None
-        self._hold(self._queue.item_at(self._index))
+        self._held_item = self._queue.item_at(self._index)     # the slot Play loads follows its track
         self._current_url = self._unslotted = uri
         self._current_item = None
         self._handed.add(uri)        # ours from here, an earlier attachment's too (H6)
@@ -2741,7 +2764,7 @@ class DlnaBackend(PlayerBackend):
         # Serialized: fire-and-forget track changes must not interleave
         # their SOAP sequences. The lock lives OUTSIDE the recursion in
         # _load_seq (asyncio.Lock is not reentrant). `item` is the track
-        # asked for (None: past the queue's end), its slot read once the turn
+        # asked for (None: the queue had none there), its slot read once the turn
         # comes: that wait is as long as another load's, and an edit meanwhile
         # gave its number to another track. `ss` (seconds) is a server-side
         # seek — the track re-encodes from the offset; `again` is that
@@ -2758,11 +2781,15 @@ class DlnaBackend(PlayerBackend):
         # lock — a tap waits its turn, and is the last word.
         halts, quiets = self._halts, self._quiets
         async with self._load_lock:
-            index = self._index if again else len(self._queue) + 1 if item is None else self._queue.index_of(item)
+            index = self._index if again else self._queue.index_of(item)
             if index is None:
                 if not walks:
-                    return False        # out of the queue since it was asked for
-                index = self._place()[0] + 1
+                    return False        # out of the queue since it was asked for, or none was there
+                # What took its place; nothing of ours loaded, that is the place
+                # of the track the wait was held on
+                index = (self._place()[0] if self._track() is not None
+                         else place_behind(self._head, self._queue.snapshot())) + 1
+                start_at = 0.0
             self._loading, self._load_halts, self._walks_at = True, halts, quiets if walks else None
             if not walks:
                 self._walked = WalkedPast()
@@ -2783,7 +2810,7 @@ class DlnaBackend(PlayerBackend):
                             self._error = None
                             self._emit_now("stopped")
                             return False
-                        index, again = self._place()[0] + 1, None
+                        index, again, start_at = self._place()[0] + 1, None, 0.0
             except Exception:
                 if taking_back and self._external:
                     self._restore_spot()
@@ -3074,8 +3101,7 @@ class DlnaBackend(PlayerBackend):
             # Play loads it there, and the listen goes on; a queue edit moves
             # its slot with its track
             self._current_url = self._current_item = None
-            self._resume = self._position
-            self._hold(item)
+            self._resume, self._held_item = self._position, item
             self._emit_now("paused")
             return True
         if play:
@@ -3376,6 +3402,7 @@ class DlnaBackend(PlayerBackend):
 
     def play(self) -> bool:
         async def _p():
+            self._follow_queue()
             if self._unslotted is not None:
                 # Ours at no slot: the next Play loads the queue's slot (§6.1 P11)
                 await self._load_and_play(self._queue.item_at(max(1, self._index)))
@@ -3640,27 +3667,9 @@ class DlnaBackend(PlayerBackend):
             # hands nothing over: _restore_spot). Nothing of ours loaded —
             # another controller's playback among it — arms nothing: the
             # renderer would roll from what it plays into our next
-            if self._track() is not None:
-                if kind == "reorder" and self._place()[1]:
-                    self._keep_place()
-                self._stand()
-                if self._gone:
-                    self._spot_let_go()
-            elif self._held_item is not None:
-                # Another controller holds it, or a spot of ours is held with
-                # nothing of ours loaded (a switch's, a take-back's hand-over
-                # stopped, a play that waits for its stream): the slot Play
-                # loads follows its item, and the spot and the wait go with it
-                if self._queue.index_of(self._held_item) is not None:
-                    self._hold(self._held_item)
-                else:
-                    place = place_behind(self._head, self._queue.snapshot())
-                    if self._unslotted is not None:     # what sounds keeps its second
-                        self._hold(self._queue.item_at(place + 1) or self._queue.item_at(place))
-                    else:
-                        self._out_over()
-                        self._parked = None
-                        self._spot_gone(place)
+            if kind == "reorder" and self._track() is not None and self._place()[1]:
+                self._keep_place()
+            self._follow_queue()
             if self._current_url is not None and self._unslotted is None:
                 self._arm_preload()
             self._emit_now()
