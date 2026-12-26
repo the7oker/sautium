@@ -2723,7 +2723,12 @@ says it is stopped with its `track_serial` still the one from before the
 command — it has yet to take the start: Desktop 6.2.4, a heavy SDM filter on
 CUDA, answered the Play at once and said so until its engine ran
 (2026-10-21), where a start it takes moves the serial, one it refuses at once
-included (since 2026-10-24); the serial from before is the latest Status the
+included (since 2026-10-24) — but where the command found HQPlayer on an entry,
+playing or paused, a stop with the serial moved is the tail of that entry and
+the build of the next, as on its own advance, and the start goes on
+(`Attempt.from_entry`; from a pause since 2026-12-26, B-678: until then a Play
+pressed in that stop went as a start of its own, and HQPlayer, on no entry,
+played the queue's first track); the serial from before is the latest Status the
 poller asked before that command, whichever of its reads asked it (since
 2026-11-29: a start tapped inside the poller's first read of an HQPlayer, or
 the read of its return, knew none, and such a build was taken for its stop) —

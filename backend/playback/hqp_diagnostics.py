@@ -93,6 +93,7 @@ LOG_LINES = 200
 
 HTTP_MODES = frozenset({"stream", "cut", "transcode", "preview"})
 TRANSPORT = frozenset({"Play", "SelectTrack", "Next", "Previous"})
+ON_AN_ENTRY = frozenset({"playing", "paused"})
 STEP_COMMANDS = TRANSPORT | {"Stop", "Pause", "Seek", "PlaylistClear", "PlaylistRemove"}
 # Sent from outside an attempt's own intent, these end it: the owner moved on
 # — a stop or a pause, a DSP change (HQPlayer may stop the transport for its
@@ -235,11 +236,11 @@ class Attempt:
     # None where HQPlayer names none (HQPlayer 5). A start HQPlayer has yet
     # to take leaves it so (_yet_to_take)
     serial_before: Optional[int] = None
-    # HQPlayer played an entry as the command was sent — the same latest
-    # status before it — as before HQPlayer's own advance: a stop with the
-    # serial moved is then the tail of that entry and the build of the next
-    # (_stopped_after_take)
-    from_playing: bool = False
+    # HQPlayer stood on an entry, playing or paused, as the command was sent
+    # — the same latest status before it — as before HQPlayer's own advance:
+    # a stop with the serial moved is then the tail of that entry and the
+    # build of the next (_stopped_after_take)
+    from_entry: bool = False
     # When its own Stop before its start went (its bytes): a status asked
     # before it says nothing of what the start goes to (_before_command)
     stop_sent: Optional[float] = None
@@ -271,7 +272,7 @@ class Attempt:
             if command == "Stop" and not o.failed and self.t0 is None:
                 # Its own Stop before its start (a new queue's, a play
                 # press's): the start goes to a stopped HQPlayer
-                self.from_playing = False
+                self.from_entry = False
                 self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
@@ -316,8 +317,8 @@ class Attempt:
         no tick of the attempt: it says what HQPlayer held before the
         command, which another thread may send between the poller's
         questions — its track_serial is the one before (serial_before), and
-        whether it played (from_playing). The attempt's own sequence may
-        hand it the status it read before its command, too."""
+        whether it stood on an entry (from_entry). The attempt's own sequence
+        may hand it the status it read before its command, too."""
         with _lock:
             if meter is not None:
                 self.meter, self.meter_at = _since(meter, self.started), read_at
@@ -339,7 +340,7 @@ class Attempt:
     def _before_command(self, status, state: str, read_at: float) -> bool:
         """Was the status asked for at `read_at` asked before t0? Kept then
         as what HQPlayer held before the command (serial_before,
-        from_playing). The link carries one request at a time from its bytes
+        from_entry). The link carries one request at a time from its bytes
         to its answer (HqpLink._take): bytes that went before the command's
         outcome went before the command's own. Called under _lock."""
         if self.t0 is not None and read_at >= self.t0:
@@ -347,7 +348,7 @@ class Attempt:
         if status.track_serial is not None:
             self.serial_before = status.track_serial
         if self.stop_sent is None or read_at > self.stop_sent:
-            self.from_playing = state == "playing"
+            self.from_entry = state in ON_AN_ENTRY
         return True
 
     def stopped_at_start(self) -> bool:
@@ -489,18 +490,20 @@ class Attempt:
         it plays the take — a status past serial_before: the entry it played
         before the command is none of it — or, sent to a stopped HQPlayer,
         once the serial moved: it moves it as it takes a start there or
-        refuses one. From an entry it played, a stop with the serial moved
-        and nothing of the take played is HQPlayer between the two — the tail
-        of the one before, then the build of the next, as on its own advance
-        (from_playing) — and the attempt's own close ends it. Called under
-        _lock."""
+        refuses one. From an entry it played or paused on, a stop with the
+        serial moved and nothing of the take played is HQPlayer between the
+        two — the tail of the one before, then the build of the next, as on
+        its own advance (from_entry) — and the attempt's own close ends it.
+        Till 2026-12-26 one from a pause was read as its refusal: a Play
+        pressed there went to an HQPlayer on no entry, which starts its list
+        from the top. Called under _lock."""
         last = self.ticks[-1] if self.ticks else None
         if last is None or last["state"] != "stopped":
             return False
         if any(t["state"] == "playing" and (self.serial_before is None or t.get("serial") != self.serial_before)
                for t in self.ticks):
             return True
-        return (not self.from_playing and self.serial_before is not None
+        return (not self.from_entry and self.serial_before is not None
                 and last.get("serial") not in (None, self.serial_before))
 
     def snapshot(self) -> dict:
@@ -513,7 +516,7 @@ class Attempt:
                    "steps": copy.deepcopy(self.steps), "adds": copy.deepcopy(self.adds),
                    "ticks": copy.deepcopy(self.ticks), "misses": list(self.misses),
                    "seeks": list(self.seeks), "serial_before": self.serial_before,
-                   "from_playing": self.from_playing}
+                   "from_entry": self.from_entry}
             if self.advance is not None:
                 out["advance"] = dict(self.advance)
             if self.taken_back:
@@ -714,7 +717,7 @@ def advance(entry: int, serial: int, output_delay: Optional[float], now: float, 
     attempt on the entry after it, watched from that tick to its deadline
     (ADVANCE_DELAYS)."""
     delay = output_delay or ADVANCE_DELAY_S
-    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, take_at=at, from_playing=True,
+    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, take_at=at, from_entry=True,
                    advance={"from": entry, "serial": serial, "output_delay": delay,
                             "delay_assumed": not output_delay,
                             "deadline": now + ADVANCE_DELAYS * delay + ADVANCE_BUILD_S,

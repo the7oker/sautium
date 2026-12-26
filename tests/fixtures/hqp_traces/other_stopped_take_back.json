@@ -193,7 +193,7 @@
   "generation": 4,
   "take": 1000.2,
   "serial_before": 2,
-  "from_playing": false,
+  "from_entry": false,
   "taken_back": true,
   "held_paused": true
  }

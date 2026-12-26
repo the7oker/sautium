@@ -765,9 +765,21 @@ def test_a_status_asked_before_the_attempts_own_stop_says_nothing_of_what_its_st
     att = diag.Attempt(intent="replace", slot=1)
     att.record(CommandOutcome(1000.0, "h", 1, "Stop", {}, "OK", sent=999.8, at=1000.0))
     att.asked_before(_stopped_status(serial=7), "playing", 999.7)
-    assert (att.from_playing, att.serial_before) == (False, 7)
+    assert (att.from_entry, att.serial_before) == (False, 7)
     att.asked_before(_stopped_status(serial=7), "playing", 999.9)     # asked after the Stop went
-    assert att.from_playing
+    assert att.from_entry
+
+
+@pytest.mark.parametrize("before, going", [("playing", True), ("paused", True), ("stopped", False)])
+def test_a_stop_with_its_take_moved_is_a_refusal_only_where_hqplayer_stood_on_no_entry(before, going):
+    """Sent to an HQPlayer that plays or is paused, a start stops it on no
+    entry, its take one more, while it changes the rate; sent to a stopped
+    one, that stop is its refusal. Till 2026-12-26 it was one from a pause."""
+    att = diag.Attempt(intent="next")
+    att.asked_before(_stopped_status(serial=7), before, 999.9)
+    att.record(CommandOutcome(1000.0, "h", 1, "Next", {}, "OK", sent=1000.0, at=1000.0))
+    att.tick(_stopped_status(8), "stopped", 1000.5)
+    assert att.under_way() is going
 
 
 def test_a_status_asked_for_before_the_transport_command_is_no_tick_of_the_attempt():

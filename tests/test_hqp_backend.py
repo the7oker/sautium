@@ -5830,7 +5830,7 @@ def test_a_new_queue_hqplayer_refuses_at_its_play_while_it_played_is_under_way_n
     mgr.replace_queue([_item(f"E:/Music/D/0{i}.flac", 300 + i) for i in range(1, 4)], play=True)
     assert _wait(lambda: fake.track_serial > serial and fake.state == int(PlaybackState.STOPPED), 5.0)
     _polls(fake, 3)
-    assert not b._attempt.snapshot()["from_playing"] and not mgr._latest_status.get("starting")
+    assert not b._attempt.snapshot()["from_entry"] and not mgr._latest_status.get("starting")
 
 
 def test_a_dsp_changes_resume_hqplayer_refuses_at_once_is_under_way_no_more_from_that_stop(fake, output):
@@ -5848,7 +5848,7 @@ def test_a_dsp_changes_resume_hqplayer_refuses_at_once_is_under_way_no_more_from
                  and fake.state == int(PlaybackState.STOPPED), 10.0)
     att = b._attempt
     _polls(fake, 3)
-    assert att.intent == "resume" and not att.snapshot()["from_playing"]
+    assert att.intent == "resume" and not att.snapshot()["from_entry"]
     assert not mgr._latest_status.get("starting")
 
 
@@ -19431,6 +19431,94 @@ def test_a_word_right_after_a_step_on_a_paused_hqplayer_plays_that_track(
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot)
     sent = [c for c, _ in fake.commands[n:] if c in ("Play", "SelectTrack")]
     assert (sent == []) == (lands == "playing"), sent
+
+
+def _paused_on(fake, mgr, b, slot) -> None:
+    """HQPlayer paused on `slot`, that start over and the pause read."""
+    if slot != 1:
+        assert b.select(slot, f"track-{slot}")
+    assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == slot)
+    assert b.pause()
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    _polls(fake, 1)
+
+
+def _another_rate(fake, slot, *, polls=6) -> None:
+    """HQPlayer's next jump — Next, Previous, SelectTrack — goes to `slot`, a
+    track of another sample rate: it stands stopped on no entry, its take one
+    more, for `polls` reads, then plays it. The Play of that very jump is
+    answered; one meant for no jump starts its list from the top, as
+    HQPlayer's does there."""
+    real = fake._dispatch
+
+    def jumps(cmd, attrs):
+        if cmd not in ("Next", "Previous", "SelectTrack"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+            fake.track = slot - 1
+            fake._end_of_track()
+            fake._advancing = [slot, polls]
+        fake._dispatch = selected if cmd == "SelectTrack" else real
+        return f'<{cmd} result="OK"/>'
+
+    def selected(cmd, attrs):
+        if cmd != "Play":
+            return real(cmd, attrs)
+        fake._dispatch = real
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+        return '<Play result="OK"/>'
+    fake._dispatch = jumps
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["at once", "a status later"])
+@pytest.mark.parametrize("word", ["Play", "a tap on its row"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_word_as_a_paused_hqplayer_changes_the_rate_for_a_step_is_that_start(
+        fake, output, step, slot, word, read):
+    """Paused on track 2 the person presses Next onto a track of another
+    sample rate, then Play: HQPlayer stands stopped between the two tracks,
+    as it does from a playing one, and that track plays. The poller reads the
+    stop before the Play's turn comes. Till 2026-12-26 the stop was taken for
+    a refusal, and the Play started the queue's first track."""
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    _paused_on(fake, mgr, b, 2)
+    _another_rate(fake, slot)
+    n = len(fake.commands)
+    assert getattr(b, step)()
+    if read:
+        _polls(fake, 1)
+    else:
+        assert _wait(lambda: b._attempt.snapshot()["ticks"], timeout=5)
+    assert b.play() if word == "Play" else b.select(slot, f"track-{slot}")
+    _settled(fake)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING))
+    assert (fake.track, [c for c, _ in fake.commands[n:] if c in ("Play", "SelectTrack")]) == (slot, [])
+
+
+@pytest.mark.parametrize("does", ["a radio", "a play next"])
+def test_an_edit_as_a_paused_hqplayer_changes_the_rate_for_a_tap_keeps_that_track(fake, output, does):
+    """Paused on track 1 the person taps track 2, of another sample rate, and
+    starts the radio, or queues another to play next, once the stop between
+    the two is read: the tapped track plays, the rest behind it. Till
+    2026-12-26 it left the radio's queue, and the other went to the end."""
+    mgr, b = output
+    _paused_on(fake, mgr, b, 1)
+    _another_rate(fake, 2)
+    n = len(fake.commands)
+    assert b.select(2, "track-2")
+    _polls(fake, 1)
+    if does == "a radio":
+        _a_radio(mgr)
+        _radio_plays_from(fake, mgr, b, _A.format(2))
+    else:
+        mgr.append([_item("E:/Music/A/07.flac", 7)], position="next")
+        assert [it.track_id for it in mgr.queue.snapshot()] == [f"track-{i}" for i in (1, 2, 7, 3)]
+        assert _read_on(fake, lambda: fake.playlist[fake.track - 1:] == [_A.format(i) for i in (2, 7, 3)]
+                        and b._mirror in ("step", "tail"), limit=12), (fake.playlist, fake.track, b._mirror)
+    assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
 
 
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])

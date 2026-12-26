@@ -5411,7 +5411,7 @@ class HqpBackend(PlayerBackend):
         """A new play intent's attempt: the one watched now, superseding the
         one before — knowing HQPlayer's track_serial as the poller last heard
         it (a start HQPlayer has yet to take leaves it so), and whether it
-        played an entry then (its tail and the next one's build follow): the
+        stood on an entry then (its tail and the next one's build follow): the
         latest status answered the poller, whichever tick asked it — in
         before the watch, so asked before any command of the attempt's — or
         the one the tick in flight hands it (_asked_now)."""
@@ -5425,7 +5425,7 @@ class HqpBackend(PlayerBackend):
             if self._asked is not None:
                 # (nobody sees the attempt yet: its fields need no lock of its own)
                 status, state = self._asked
-                att.serial_before, att.from_playing = status.track_serial, state == "playing"
+                att.serial_before, att.from_entry = status.track_serial, state in diag.ON_AN_ENTRY
             old, self._attempt = self._attempt, att
             if old is not None:
                 old.request_end("superseded")
