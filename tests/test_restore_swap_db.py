@@ -554,18 +554,18 @@ def test_the_server_says_what_is_free_where_it_keeps_its_databases(admin, tmp_pa
 
 # ─── Two at once (DATA-LOWS-2, B-634) ─────────────────────────────────────
 
-def _cut_out(monkeypatch, name: str):
-    """A method of the launcher's window, cut out of the file: the test image
-    has no customtkinter to import it with. desktop.restore names it too."""
+def _cut_out(monkeypatch, file: str, window: str, name: str, **scope):
+    """A window's method, cut out of its file: the test image has no
+    customtkinter to import it with. desktop.restore names it too."""
     try:
         import customtkinter  # noqa: F401
     except ImportError:
         monkeypatch.setitem(sys.modules, "customtkinter", types.SimpleNamespace(CTkToplevel=object))
-    source = (REPO / "desktop" / "launcher.py").read_text(encoding="utf-8")
-    window = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "LauncherApp")
-    method = next(n for n in window.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    scope = {"logger": logging.getLogger("desktop.launcher"), "threading": threading, "closing": closing}
-    exec(compile(ast.Module([method], []), "desktop/launcher.py", "exec"), scope)
+    of = next(n for n in ast.parse((REPO / file).read_text(encoding="utf-8")).body
+              if isinstance(n, ast.ClassDef) and n.name == window)
+    method = next(n for n in of.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    scope.update(logger=logging.getLogger("a window"), threading=threading)
+    exec(compile(ast.Module([method], []), file, "exec"), scope)
     return scope[name]
 
 
@@ -573,8 +573,12 @@ def _cut_out(monkeypatch, name: str):
 def ways(monkeypatch, backup, tmp_path, capsys):
     """Every way a restore of the node begins: {way: what it said, None where
     it was done}. A node that runs is left as it is where it is refused."""
-    from_the_window = _cut_out(monkeypatch, "_restore_from_backup")
-    from desktop import restore
+    from_the_window = _cut_out(monkeypatch, "desktop/launcher.py", "LauncherApp", "_restore_from_backup",
+                               closing=closing)
+    from_the_set_up = _cut_out(monkeypatch, "desktop/wizard.py", "SetupWizard", "_finish",
+                               save_config=lambda _config: None, SettingsError=OSError)
+    from desktop import db_init, restore
+    from desktop.p2p import birth_cert
     import backup as cli
     for name, value in {"launcher_target": lambda _config=None: _of(NODE), "held_seeds": lambda: [SEED],
                         "identity_dir": lambda: tmp_path, "get_data_dir": lambda: tmp_path}.items():
@@ -583,6 +587,11 @@ def ways(monkeypatch, backup, tmp_path, capsys):
                         "identity_dir": lambda: None, "this_machine": lambda: None}.items():
         monkeypatch.setattr(cli, name, value)
     monkeypatch.setattr("serving.hold_secrets", lambda: set())
+    stopped_server = []
+    for name, value in {"ensure_media_tools": lambda _progress: {}, "full_init": lambda *_a, **_k: None,
+                        "stop_postgres": lambda: stopped_server.append(True)}.items():
+        monkeypatch.setattr(db_init, name, value)
+    monkeypatch.setattr(birth_cert, "ensure_certificate", lambda: object())
 
     def window():
         done, stopped, texts, shown, states = threading.Event(), [], [], [], {}
@@ -616,10 +625,18 @@ def ways(monkeypatch, backup, tmp_path, capsys):
             return end.code.removeprefix("error: ")
 
     def first_start():
-        try:
-            restore.restore_launcher_node(backup, config={}, replace=True)
-        except nb.BackupError as e:         # the set-up's window shows it as it is (wizard._init_failed)
-            return str(e)
+        done, said = threading.Event(), []
+        shown = types.SimpleNamespace(configure=lambda **_k: None, start=lambda: None)
+        stopped_server.clear()
+        from_the_set_up(types.SimpleNamespace(
+            _account={"restore": True}, _restore={"path": backup}, _birth_preset="", config={}, start_notes=[],
+            _progress_label=shown, _progress_bar=shown, btn_next=shown, btn_back=shown, _report_row=None,
+            _say_error=lambda _text: None, _status=lambda *_a, **_k: None, ui_call=lambda fn: fn(),
+            _init_complete=done.set, _init_failed=lambda why: (said.append(why), done.set())))
+        assert done.wait(60)
+        # a set-up that failed stops its server, never under the restore at work on it
+        assert bool(stopped_server) is (bool(said) and said != [AT_WORK])
+        return said[0] if said else None
     return {"window": window, "console": console, "first start": first_start}
 
 
@@ -686,6 +703,25 @@ def test_one_begun_amid_the_firsts_swap_is_refused_at_once(admin, backup, monkey
         for run in runs:
             run.join(120)
     assert _says(admin) == {NODE: "restored", PREVIOUS: HAD} and second == [AT_WORK]
+
+
+def test_a_failed_set_up_stops_its_server_only_where_no_restore_is_at_work(admin, ways, monkeypatch):
+    """Whatever it failed at: the server may be one an earlier set-up left
+    running, with a console's restore at work on it. None begins as it stops."""
+    from desktop import db_init, restore
+    stops = []
+
+    def stop():
+        with pytest.raises(nb.RestoreAtWork):
+            nb.hold_restore(_of(NODE))
+        stops.append(True)
+    monkeypatch.setattr(db_init, "stop_postgres", stop)
+    with closing(nb.hold_restore(_of(NODE))):
+        restore.stop_server({})
+        assert stops == []
+    _place_is_free(admin)
+    restore.stop_server({})
+    assert stops == [True]
 
 
 def _place_is_free(admin, name: str = NODE) -> None:

@@ -53,6 +53,27 @@ def launcher_target(config: Optional[dict] = None, dbname: str = "sautium") -> n
                        pg_bin=pg_bin)
 
 
+def stop_server(config: dict) -> None:
+    """The server of a set-up that failed is stopped, so that it neither
+    outlives the window nor holds the port: never under another restore, a
+    console's on a server an earlier set-up left running. Its place is held
+    until the server is down, so none begins meanwhile."""
+    from desktop.db_init import stop_postgres
+    place = None
+    try:
+        place = nb.hold_restore(launcher_target(config))
+    except nb.RestoreAtWork:
+        logger.info("PostgreSQL is left running: another restore is at work on it")
+        return
+    except nb.Refused:
+        pass                    # it lets no restore in, or does not run
+    try:
+        stop_postgres()
+    finally:
+        if place is not None:
+            place.close()
+
+
 def identity_dir() -> Path:
     return get_config_dir() / "node_identity"
 

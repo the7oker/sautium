@@ -256,6 +256,10 @@ class Refused(BackupError):
     existing database, another identity's backup, no key here to open one."""
 
 
+class RestoreAtWork(Refused):
+    """Another restore of the same database is under way (hold_restore)."""
+
+
 class Cancelled(BackupError):
     pass
 
@@ -1557,8 +1561,8 @@ def free_where_kept(admin_conn) -> Optional[int]:
 
 def hold_restore(target: PgTarget):
     """The place of the one restore of `target.dbname`: the session it does its
-    maintenance in, held until that closes. Refused at once beside another
-    restore. Asked for by a caller with something to stop first (the launcher's
+    maintenance in, held until that closes. RestoreAtWork, at once, beside
+    another. Asked for by a caller with something to stop first (the launcher's
     services), who hands it to restore_database; else by that itself."""
     admin = target.reach(target.maintenance_db, admin=True)
     try:
@@ -1566,7 +1570,7 @@ def hold_restore(target: PgTarget):
         with admin.cursor() as cur:
             cur.execute("SELECT pg_try_advisory_lock(%s, hashtext(%s))", (RESTORING_LOCK_KEY, target.dbname))
             if not cur.fetchone()[0]:
-                raise Refused(RESTORE_AT_WORK)
+                raise RestoreAtWork(RESTORE_AT_WORK)
             cur.execute("SELECT pg_advisory_lock_shared(%s)", (RESTORE_LOCK_KEY,))
     except BaseException:
         admin.close()
@@ -1875,7 +1879,7 @@ def restore_database(reader: BackupReader, target: PgTarget, *, manifest: Option
 
     One restore of a database at a time: `place` is hold_restore's session of
     a caller that asked before this, closed here; without one it is asked for
-    here, before anything is touched (Refused beside another restore).
+    here, before anything is touched (RestoreAtWork beside another).
 
     The dump lands in `<dbname>__restore` first; only a complete, migrated
     restore is swapped into place, so a failure half-way leaves the node's

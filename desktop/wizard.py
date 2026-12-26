@@ -1953,8 +1953,8 @@ class SetupWizard(ctk.CTkToplevel):
                 # retry (or a data-dir wipe) would otherwise collide with it
                 # ("could not bind ... Address already in use").
                 try:
-                    from desktop.db_init import stop_postgres
-                    stop_postgres()
+                    from desktop.restore import stop_server
+                    stop_server(self.config)
                 except Exception as se:
                     logger.warning(f"Cleanup stop_postgres failed: {se}")
                 # Python unbinds `e` at the end of the except block, and the

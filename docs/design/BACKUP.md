@@ -634,7 +634,10 @@ from the sketch above, each for a reason found while building:
   way it began, is refused at once with nothing touched, and one that was
   killed leaves none. The launcher's window asks for the place before it
   stops P2P and the backend: a restore refused there, by another one's place,
-  by a server that is away or by its password, leaves the node running. What
+  by a server that is away or by its password, leaves the node running. A
+  set-up that failed takes the place before it stops the server
+  (`desktop/restore.stop_server`), so it never stops one that another restore
+  works on. What
   the server says at a restore's first sessions is said in the program's
   words since the same day (`PgTarget.reach`, B-596); its own go to the log.
 - **No identity move (since 2026-11-26).** A restore never changes the
