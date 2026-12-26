@@ -19700,6 +19700,39 @@ def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_st
     _radio_plays_from(fake, mgr, b, _A.format(slot))
 
 
+@pytest.mark.parametrize("edit", ["a radio", "the track it stands on removed"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_play_kept_with_a_step_hqplayer_did_not_make_starts_that_track_after_an_edit_too(
+        fake, output, step, slot, edit):
+    """Paused on track 2, an HQPlayer that takes a Next and does not move; the
+    person starts the radio, or removes track 2, and presses Play: the track
+    the Next names plays, never track 2, which the queue holds no more."""
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    _paused_on(fake, mgr, b, 2)
+    real = fake._dispatch
+
+    def stays(cmd, attrs):
+        if cmd not in ("Next", "Previous"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+        return f'<{cmd} result="OK"/>'
+    fake._dispatch = stays
+    assert getattr(b, step)()
+    if edit == "a radio":
+        _a_radio(mgr)
+    else:
+        assert mgr.remove(2, "track-2")
+    assert b.play()
+    _settled(fake)
+    plays = lambda: (fake.state == int(PlaybackState.PLAYING)
+                     and fake.playlist[fake.track - 1] == _A.format(slot))
+    assert _read_on(fake, plays, limit=12), (fake.state, fake.track, fake.playlist)
+    if edit == "a radio":
+        _radio_plays_from(fake, mgr, b, _A.format(slot))
+
+
 @pytest.mark.parametrize("edit", ["a radio", "the track above removed"])
 def test_next_before_a_tick_reads_the_list_an_edit_renumbered_goes_to_the_track_after(
         fake, output, monkeypatch, edit):

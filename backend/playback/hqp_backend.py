@@ -6635,8 +6635,14 @@ class HqpBackend(PlayerBackend):
         n = att.play_due()
         if n is None:
             return
-        if att.target is not None and self._queue.index_of(att.target[0]) is not None:
-            self._leave_spot(*att.target)
+        target, last = att.target, self._last_tick
+        if target is not None and self._queue.index_of(target[0]) is not None:
+            self._leave_spot(*target)
+            if self._mirror != "step" and (last is None or last.item is not target[0]):
+                # On a playlist that is no mirror a Play resumes the entry
+                # HQPlayer is paused on (_press_play), and that is another
+                self._carry_later(lambda: self._press(*target, item=Item("start", n)))
+                return
         self._carry_later(lambda: self._send_words([(n, "Play", None)]))
 
     def _here(self, layout: _Layout, read: Optional[Callable[[], Optional[TrackStatus]]] = None
