@@ -426,10 +426,11 @@ def test_a_radio_is_like_the_track_the_queue_kept_and_holds_it_once(node, monkey
     before, kept = owned[0]["track_id"], owned[1]["track_id"]
     _embed(node, before)
     node["pool"][:] = owned
-    scorer, seeds = player.track_similarity.similar_tracks, []
+    scorer, seeds, tails = player.track_similarity.similar_tracks, [], []
 
     def similar(seed, **kw):
         seeds.append(seed)
+        tails.append(player._radio_last_artist)
         return scorer(seed, **kw) if analysed or seed != kept else []
     monkeypatch.setattr(player.track_similarity, "similar_tracks", similar)
     mgr.replace_queue(player.queue_mod.items_for_owned_rows(
@@ -441,6 +442,7 @@ def test_a_radio_is_like_the_track_the_queue_kept_and_holds_it_once(node, monkey
     ids = [it.track_id for it in mgr.queue.snapshot()]
     assert ids[0] == kept and len(set(ids)) == len(ids) and before not in ids, ids
     assert seeds[1:] == ([kept] if analysed else [kept, before])
+    assert set(tails[1:]) == {owned[1]["artist"]}           # the batch does not open with the kept track's
     mgr.set_radio_mode(False)
 
 

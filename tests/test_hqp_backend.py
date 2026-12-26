@@ -17871,7 +17871,8 @@ def test_a_radio_begun_while_hqplayer_still_plays_the_track_before_the_tap(fake,
 @pytest.mark.parametrize("under, protocol", [
     ("a tap", 6),                               # HQPlayer 5 names no take: the track it leaves reads as the tap's
     ("between two tracks", 6), ("between two tracks", 5),
-    ("between two, the stop read", 6), ("between two, the stop read", 5)])
+    ("between two, the stop read", 6), ("between two, the stop read", 5),
+    ("between two, read since", 6), ("between two, read since", 5)])
 @pytest.mark.parametrize("word, plays", [("next", "file:///E:/Music/R/01.flac"), ("previous", None)])
 def test_a_step_in_a_radio_hqplayer_has_not_been_handed_counts_from_its_track(
         fake, output, monkeypatch, word, plays, under, protocol):
@@ -17893,6 +17894,8 @@ def test_a_step_in_a_radio_hqplayer_has_not_been_handed_counts_from_its_track(
         _between_two_tracks(fake, b, read=under.endswith("read"))
     n = len(fake.commands)
     _a_radio(mgr)
+    if under.endswith("since"):
+        _polls(fake, 1)                         # the stop is the last status by the word
     if under == "a tap" and word == "next":
         fake._dispatch = dispatch               # it takes the start pressed now
     assert getattr(b, word)() is (True if plays else None), b.refusal()
@@ -17927,6 +17930,29 @@ def test_a_step_as_a_removed_track_plays_out_on_a_list_the_queue_has_left(fake, 
     assert not {"Next", "Previous"} & {c for c, _ in fake.commands[n:]}
 
 
+def test_a_next_in_a_radio_whose_seed_was_removed_before_hqplayer_reached_it_starts_the_track_after(
+        fake, output, monkeypatch):
+    """A radio under a tap Status does not name yet, and the tapped track is
+    removed too: Next counts from the place it had, onto the radio's first
+    track, and nothing of the list the queue has left goes on."""
+    mgr, b = output
+    _moving_transport(fake, monkeypatch)
+    dispatch = fake._dispatch
+    _still_names(fake, 2)
+    assert b.select(2, "track-2")
+    _polls(fake, 1)
+    _a_radio(mgr)
+    assert mgr.remove(1, "track-2")
+    n = len(fake.commands)
+    fake._dispatch = dispatch                   # it takes the start pressed now
+    assert b.next() is True, b.refusal()
+    _settled(fake)
+    assert "Next" not in [c for c, _ in fake.commands[n:]]
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING)
+                    and fake.playlist[fake.track - 1:] == [f"file:///E:/Music/R/0{i}.flac" for i in (1, 2)]
+                    ), (fake.playlist, fake.track)
+
+
 def test_a_next_that_waits_its_turn_behind_a_radios_clear_stays_out_of_the_old_list(fake, output, monkeypatch):
     """Next is pressed as the radio's clear goes, under a tap Status does not
     name yet: its turn come, the queue has left HQPlayer's list, and it counts
@@ -17942,6 +17968,13 @@ def test_a_next_that_waits_its_turn_behind_a_radios_clear_stays_out_of_the_old_l
     def rotates():
         pressed.start()
         assert _wait(lambda: len(_link().lock._waiting) == 1, timeout=5)
+    lose = b.lose_mirror
+
+    def leaves(why, **k):
+        pressed.join(0.5)                       # its turn is not before the list is known to be left
+        assert said == [], said
+        lose(why, **k)
+    monkeypatch.setattr(b, "lose_mirror", leaves)
     mgr.clear_for_radio(rotates, station=lambda: None)
     pressed.join(10)
     mgr.append([_item(f"E:/Music/R/0{i}.flac", 50 + i) for i in (1, 2)])
@@ -19675,14 +19708,16 @@ def test_a_status_from_before_a_step_does_not_say_what_the_step_did(
         assert took == [slot] and "Play" not in [c for c, _ in fake.commands[n:]], took
 
 
+@pytest.mark.parametrize("word", ["Play", "a tap on its row", "a tap as the radio's clear goes"])
 @pytest.mark.parametrize("read", [False, True], ids=["at once", "a status later"])
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
-def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_step(fake, output, step, slot, read):
+def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_step(
+        fake, output, step, slot, read, word):
     """Paused on track 2 the person presses Next onto a track of another
-    sample rate, starts the radio and presses Play, and HQPlayer comes out of
-    the stop between the two paused: the Play goes then, that track with the
-    radio behind it. Until it was kept on this road too it was taken for the
-    Next and lost."""
+    sample rate, starts the radio and presses Play, or taps the track, and
+    HQPlayer comes out of the stop between the two paused: the word goes
+    then, a Play alone, and that track plays with the radio behind it. Until
+    it was kept on this road too it was taken for the Next and lost."""
     mgr, b = output
     mgr.append([_item("E:/Music/A/04.flac", 4)])
     _paused_on(fake, mgr, b, 2)
@@ -19690,14 +19725,85 @@ def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_st
     assert getattr(b, step)()
     if read:
         _polls(fake, 1)
-    _a_radio(mgr)
-    assert b.play()
+    n, said = len(fake.commands), []
+    tapped = threading.Thread(target=lambda: said.append(b.select(slot, f"track-{slot}")), daemon=True)
+
+    def rotates():
+        if word.endswith("goes"):
+            tapped.start()
+            assert _wait(lambda: len(_link().lock._waiting) == 1, timeout=5)
+    mgr.clear_for_radio(rotates, station=lambda: None)
+    mgr.append([_item(f"E:/Music/R/0{i}.flac", 50 + i) for i in (1, 2)])
+    if word.endswith("goes"):
+        tapped.join(10)
+    else:
+        said.append(b.play() if word == "Play" else b.select(1, f"track-{slot}"))
+    assert said == [True], b.refusal()
     with fake._lock:
         if fake._advancing is not None:             # the build ends, on a pause
             fake._advancing, fake.track, fake.position = None, slot, 0.0
             fake.state = int(PlaybackState.PAUSED)
     _settled(fake)
     _radio_plays_from(fake, mgr, b, _A.format(slot))
+    assert "Stop" not in [c for c, _ in fake.commands[n:]]
+
+
+@pytest.mark.parametrize("word", ["Play", "a tap on its row"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_word_held_by_an_edit_is_kept_with_the_step_it_is_taken_for(fake, output, step, slot, word):
+    """Paused on track 2, a Next HQPlayer takes and does not move at; a track
+    is being added, and Play, or a tap on the Next's row, is held till that
+    is done. Taken for the Next then, it goes once HQPlayer says it is
+    paused still."""
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    _paused_on(fake, mgr, b, 2)
+    real = fake._dispatch
+
+    def stays(cmd, attrs):
+        if cmd not in ("Next", "Previous"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+        return f'<{cmd} result="OK"/>'
+    fake._dispatch = stays
+    assert getattr(b, step)()
+    go, came = fake.hold("PlaylistAdd"), len(fake.arrivals)
+    adding = threading.Thread(target=lambda: mgr.append([_item("E:/Music/A/07.flac", 7)]), daemon=True)
+    adding.start()
+    assert _wait(lambda: "PlaylistAdd" in [c for _, c in fake.arrivals[came:]], timeout=5)
+    assert b.play() if word == "Play" else b.select(slot, f"track-{slot}")
+    go()
+    adding.join(10)
+    _settled(fake)
+    assert _read_on(fake, lambda: (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot), limit=12), (
+        fake.state, fake.track)
+
+
+@pytest.mark.parametrize("start", ["a tap", "Next"])
+def test_a_pause_in_hqplayers_window_is_not_undone_by_a_play_taken_for_a_start(fake, output, monkeypatch, start):
+    """A Play right behind a tap, or a Next, is that start; then somebody
+    pauses HQPlayer in its own window. It stays paused: the Play is kept for
+    a Next that may leave HQPlayer paused, till HQPlayer plays, and never
+    for a start the node sent a Play for."""
+    mgr, b = output
+    _moving_transport(fake, monkeypatch)
+    _paused_on(fake, mgr, b, 2)
+    fake.start_polls = 100                      # it stands at 0:00, the start not over
+    go = _holding_ticks(monkeypatch) if start == "a tap" else None
+    assert b.select(3, "track-3") if start == "a tap" else b.next()
+    assert b.play()
+    if go is None:
+        _polls(fake, 2)
+        assert b._attempt.ticks[-1]["state"] == "playing"
+    n = len(fake.commands)
+    with fake._lock:
+        fake.state, fake._starting = int(PlaybackState.PAUSED), 0
+    if go is not None:
+        go.set()
+    _polls(fake, 4)
+    assert fake.state == int(PlaybackState.PAUSED)
+    assert not {"Play", "SelectTrack"} & {c for c, _ in fake.commands[n:]}
 
 
 @pytest.mark.parametrize("edit", ["a radio", "the track it stands on removed"])
