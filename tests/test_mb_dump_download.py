@@ -34,6 +34,7 @@ OLD, NEW = "20261007-002148", "20261017-002244"
 CORE_OLD = os.urandom(300_000)
 CORE_NEW = os.urandom(300_000)       # the same length: a full-size file meets 416
 DERIVED_NEW = os.urandom(50_000)
+TAIL = 5_000                         # of a partial, 64 MB on a node
 
 
 @pytest.fixture
@@ -73,6 +74,7 @@ def mirror(tmp_path, monkeypatch):
     data.mkdir()
     monkeypatch.setattr(mb, "_MIRROR", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setattr(mb, "_DATA", str(data))
+    monkeypatch.setattr(mb.dump_common, "_TAIL", TAIL, raising=False)
     yield SimpleNamespace(files=files, seen=seen, data=data)
     server.shutdown()
     server.server_close()
@@ -118,7 +120,22 @@ def test_an_interrupted_download_of_the_same_version_resumes(mirror):
     path = mb.download(NEW, "mbdump")
 
     assert Path(path).read_bytes() == CORE_NEW
-    assert (f"/{NEW}/mbdump.tar.bz2", "bytes=123456-") in mirror.seen
+    assert (f"/{NEW}/mbdump.tar.bz2", f"bytes={123_456 - TAIL}-") in mirror.seen
+
+
+@pytest.mark.parametrize("on_disk", [200_000, len(CORE_NEW), TAIL // 2], ids=["a part", "the whole", "less than a tail"])
+def test_what_a_power_cut_left_at_a_partials_end_is_fetched_again(mirror, on_disk):
+    """Its size was on the disk and its last bytes were zeros: 25 GB were fetched to their end and thrown away."""
+    _publish(mirror, NEW, CORE_NEW)
+    target = mirror.data / f"mbdump-{NEW}.tar.bz2"
+    target.write_bytes(CORE_NEW[:on_disk - 2_000] + bytes(2_000))
+
+    assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+
+    asked = f"bytes={on_disk - TAIL}-" if on_disk > TAIL else None
+    assert [rng for name, rng in mirror.seen if name.endswith("mbdump.tar.bz2")] == [asked]
+    assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+    assert mirror.seen[-1][1] == f"bytes={len(CORE_NEW)}-"          # its own work it goes on from as it stands
 
 
 def test_a_complete_but_corrupt_archive_is_deleted_instead_of_loaded(mirror):

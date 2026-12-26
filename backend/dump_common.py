@@ -272,6 +272,10 @@ RETRY_WAIT_S = 3.0
 # What reaches the disk at once: a connection that drops loses what it brought
 # since the last of these
 _CHUNK = 1 << 18
+# What a power cut may leave as zeros at a partial's end, whose size reaches
+# the disk before its bytes do: cut back where another process wrote it
+_TAIL = 64 << 20
+_written_here: set = set()
 
 
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
@@ -302,6 +306,10 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
     fruitless = 0
+    if path not in _written_here:
+        _written_here.add(path)
+        if os.path.exists(path):
+            os.truncate(path, max(0, os.path.getsize(path) - _TAIL))
     furthest = os.path.getsize(path) if os.path.exists(path) else 0
     expected = float(PACE_AT_FIRST)
     while True:

@@ -1211,7 +1211,10 @@ does not fetch it again; a person's Update does. A full disk, the database's
 too, a database that went away, or an unpacker the system ended is no fault of
 the archive, and it stays. A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
-version, one of a file fetched whole does.
+version, one of a file fetched whole does. Of a partial another process began
+the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
+`dump_common._TAIL`): a power cut leaves a file its length and not its last
+bytes, and gone on with it cost the whole archive a second time.
 
 **One load of a family at a time, across processes too**: the load's lock is
 taken before its first COPY, and whoever waited for it asks again what stands;
