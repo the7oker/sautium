@@ -2741,6 +2741,24 @@ def test_a_play_just_after_a_scan_starts_a_track_of_the_queue(fake, output, monk
     assert fake.playlist == [_A.format(2), _A.format(3)] and fake.track == 1, (fake.track, fake.playlist)
 
 
+@pytest.mark.parametrize("silent", [3, 8, 20])
+def test_a_play_waits_out_a_silence_that_begins_as_it_is_asked(fake, output, silent):
+    """HQPlayer rests paused, its playlist no mirror, and answers nothing for
+    a while just as Play is pressed: the question before it waits as long as
+    the Play itself would, said to be a build once it is late, and the music
+    goes on. Till 2026-12-26 that Play was lost past 5 s."""
+    mgr, b = output
+    assert b.pause()
+    assert _wait(lambda: mgr._latest_status.get("state") == "paused")
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    buildings = _seen(mgr, "building")
+    fake.silence(silent)
+    assert b.play(), b.refusal()
+    assert any(buildings), "the build was never said"
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING) and b._mirror == "step", limit=30), (
+        fake.state, b._mirror)
+
+
 def test_a_play_in_the_second_of_a_stop_starts_the_track_it_stopped_on(fake, output):
     """HQPlayer stopped on track 3, the node has not read that yet, and its
     playlist is no mirror: the Play starts there, as one after the stop is

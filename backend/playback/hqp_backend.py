@@ -7308,7 +7308,9 @@ class HqpBackend(PlayerBackend):
                 nonlocal stopped
                 if self._start_is_this_play(n):
                     return None                 # the start under way, as its turn came: this Play
-                now = h.get_status()
+                # Waited for, and said to be a build once it is late, as the
+                # Play itself is: a silence that Play waits out ends none here
+                now = h.get_status(wait=h.waits.get("Play"), watched=True)
                 if now is not None and now.state == PlaybackState.STOPPED:
                     stopped = True
                     return None
