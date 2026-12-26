@@ -33,7 +33,7 @@ from sqlalchemy import text as _sql
 import mb_backend as mb
 from database import SessionLocal
 from album_identity import dir_disc as _dir_disc
-from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches, transaction
+from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
 from discography import base_title, fold_group_rows
 import mb_answers
 from canon import confirm, versions
@@ -1101,27 +1101,6 @@ def arriving_albums(album_ids) -> set:
                 out.add(album)
                 break
     return out
-
-
-def files_went(db, album_ids) -> int:
-    """Albums some files of which left them — removed, or tagged into another
-    album: the artists of an album that has others, whose files declare
-    positions, are due again, in the caller's transaction. It is still arriving
-    by its own files' words from here on, and was decided with files it has no
-    more; of those that stay none is newer for it. Returns how many artists."""
-    woken = 0
-    for part in id_batches(sorted({str(a) for a in album_ids})):
-        woken += db.execute(_sql("""
-            UPDATE artists ar SET last_mb_sync = NULL
-             WHERE ar.last_mb_sync IS NOT NULL AND ar.id IN (
-                   SELECT ta.artist_id FROM albums a
-                     JOIN album_variants av ON av.album_id = a.id JOIN media_files f ON f.album_variant_id = av.id
-                     JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-                    WHERE a.id = ANY(CAST(:a AS uuid[])) AND NOT a.loose AND EXISTS (
-                          SELECT 1 FROM album_variants y JOIN media_files x ON x.album_variant_id = y.id
-                           WHERE y.album_id = a.id AND (x.track_total IS NOT NULL OR x.disc_total IS NOT NULL)))"""),
-            {"a": part}).rowcount
-    return woken
 
 
 # The names an album (`a`, its copies `av` that hold files) goes by: its files'
@@ -3923,26 +3902,42 @@ _CANON_CLOCK_SQL = """
      WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid()"""
 
 # What the last whole pass that took the arriving albums as they stood wrote of
-# itself (user_settings): `since`, the clock it began at, and `mb_data`,
-# MusicBrainz's rows then (mb_backend.MB_DATA_MARK_SQL)
+# itself (user_settings): `since`, the clock it began at, `mb_data`,
+# MusicBrainz's rows then (mb_backend.MB_DATA_MARK_SQL), and `stood`, those
+# albums as they stood (_AS_THEY_STAND_SQL)
 ARRIVING_ASKED_KEY = "canon.arriving_asked"
 
-# The artists of the albums that arrive (`albums`), due again: of an album a
-# file of which came or changed since that pass, and those a pass has marked
-# since — one that leaves such albums (a watcher's, the trigger's), whatever
-# woke him for it. Every one where MusicBrainz's rows are others now (`anew`)
-_WAKE_THE_ARRIVING_SQL = """
+# How many files each copy of an album holds: a file that went leaves nothing
+# newer behind. By its copies, for an album's id is a name, which the pass that
+# asks it may change. Of the albums that arrive, and of those of `copies`, which
+# did: a disc begun and taken back leaves a whole one
+_AS_THEY_STAND_SQL = """
+    SELECT album_id::text AS id, jsonb_object_agg(copy, files) AS stands
+      FROM (SELECT av.album_id, av.id AS copy, count(*) AS files
+              FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
+             WHERE av.album_id = ANY(%(albums)s::uuid[])
+                OR av.album_id IN (SELECT was.album_id FROM album_variants was WHERE was.id = ANY(%(copies)s::int[]))
+             GROUP BY av.id) c
+     GROUP BY album_id"""
+
+# The artists of the albums that arrive (`albums`) who are to be asked again: of
+# an album that holds fewer files than it did, or did not arrive then (`fewer`),
+# or a file of which came or changed since that pass, and those a pass has
+# marked since — one that leaves such albums (a watcher's, the trigger's),
+# whatever woke him for it. Every one where MusicBrainz's rows are others now
+# (`anew`)
+_AGAIN_FOR_THE_ARRIVING_SQL = """
     WITH f AS (
         SELECT av.album_id, mf.track_id, max(mf.content_at) OVER (PARTITION BY av.album_id) AS came
           FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
          WHERE av.album_id = ANY(%(albums)s::uuid[])),
     his AS (
-        SELECT ta.artist_id, max(f.came) AS came
+        SELECT ta.artist_id, max(f.came) AS came, bool_or(f.album_id = ANY(%(fewer)s::uuid[])) AS fewer
           FROM f JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
          GROUP BY ta.artist_id)
-    UPDATE artists ar SET last_mb_sync = NULL FROM his
-     WHERE ar.id = his.artist_id AND ar.last_mb_sync IS NOT NULL
-       AND (%(anew)s OR greatest(his.came, ar.last_mb_sync) >= %(since)s::timestamptz)"""
+    SELECT ar.id::text AS id FROM artists ar JOIN his ON his.artist_id = ar.id
+     WHERE ar.last_mb_sync IS NOT NULL
+       AND (%(anew)s OR his.fewer OR greatest(his.came, ar.last_mb_sync) >= %(since)s::timestamptz)"""
 
 
 def _ask_the_arriving() -> datetime:
@@ -3952,31 +3947,41 @@ def _ask_the_arriving() -> datetime:
     for the next.
 
     An album that never becomes whole is asked as it stands once, and again
-    when that changed: a file of it came or changed (content_at), files of it
-    went (files_went), MusicBrainz's rows here are others, or a pass that
-    leaves such albums has decided its artist since. That a scan ended is no
-    cause (until 2026-12-26 it was: each press took every such artist, B-670).
+    when that changed: a file of it came or changed (content_at), it holds
+    fewer than that pass found (what takes files away writes no mark: it would
+    wait for a pass that holds one, or be overtaken by it), MusicBrainz's rows
+    here are others, or a pass that leaves such albums has decided its artist
+    since. That a scan ended is no cause (until 2026-12-26 it was: each press
+    took every such artist, B-670).
 
-    The marks are cleared in the transaction that writes the clock, so a pass
-    cut anywhere leaves whom it did not reach due by his own mark, to whichever
-    pass is next; where that one leaves the album, its mark is no older than
-    the clock, and the next that takes such albums takes this one."""
+    The marks are cleared one by one, so that none is held while another is
+    waited for, and before the clock is written: a pass cut there clears them
+    again, and one cut later leaves whom it did not reach due by his own mark,
+    to whichever pass is next; where that one leaves the album, its mark is no
+    older than the clock, and the next that takes such albums takes this one."""
     began = db_query_one(_CANON_CLOCK_SQL)["since"]
     albums = arriving_albums(r["id"] for r in db_query("""
         SELECT DISTINCT av.album_id::text AS id FROM album_variants av
           JOIN media_files mf ON mf.album_variant_id = av.id
          WHERE mf.track_total IS NOT NULL OR mf.disc_total IS NOT NULL"""))
-    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(mb.MB_DATA_MARK_SQL)
-        mb_data = cur.fetchone()["v"]
-        cur.execute("""SELECT (value->>'since')::timestamptz AS since, value->>'mb_data' AS mb_data
-                         FROM user_settings WHERE key = %s""", (ARRIVING_ASKED_KEY,))
-        last = cur.fetchone()
-        cur.execute(_WAKE_THE_ARRIVING_SQL, {"albums": sorted(albums), "since": last and last["since"],
-                                             "anew": last is None or last["mb_data"] != mb_data})
-        cur.execute("""INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
-                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP""",
-                    (ARRIVING_ASKED_KEY, json.dumps({"since": began.isoformat(), "mb_data": mb_data})))
+    mb_data = db_query_one(mb.MB_DATA_MARK_SQL)["v"]
+    last = (db_query_one("SELECT value FROM user_settings WHERE key = %s", (ARRIVING_ASKED_KEY,)) or {}).get("value")
+    stood = {copy: sum(album.values()) for album in (last["stood"] if last else ()) for copy in album}
+    stand = {r["id"]: r["stands"] for r in db_query(_AS_THEY_STAND_SQL, {"albums": sorted(albums),
+                                                                        "copies": [int(copy) for copy in stood]})}
+    fewer = set()
+    for album, now in stand.items():
+        had = [stood[copy] for copy in now if copy in stood]
+        if not had or sum(now.values()) < max(had):
+            fewer.add(album)
+    for artist in db_query(_AGAIN_FOR_THE_ARRIVING_SQL, {
+            "albums": sorted(albums | fewer), "fewer": sorted(fewer), "since": last and last["since"],
+            "anew": last is None or last["mb_data"] != mb_data}):
+        db_execute("UPDATE artists SET last_mb_sync = NULL WHERE id = %s::uuid", (artist["id"],))
+    db_execute("""INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP""",
+               (ARRIVING_ASKED_KEY, json.dumps({"since": began.isoformat(), "mb_data": mb_data,
+                                                "stood": [stand[a] for a in sorted(albums & stand.keys())]})))
     return began - timedelta(microseconds=1)
 
 

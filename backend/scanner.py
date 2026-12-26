@@ -1824,10 +1824,8 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     has moved. An album of `standing` follows no copy."""
     if db is None:
         from canon.album_titles import _sessions_follow
-        from canon.content import files_went
         from canon.identity import _update_album_uuid
         with get_db_context() as db:
-            left = _albums_of(db, moves)
             leaving, standing = _give_up_names(db, moves, sink)
             moved = move_albums(moves, sink, touched_albums, db, leaving, standing)
             if standing:
@@ -1841,7 +1839,6 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                          WHERE NOT EXISTS (SELECT 1 FROM album_variants x WHERE x.album_id = CAST(s.album AS uuid))"""),
                         {"a": list(standing), "f": list(standing.values())}).all():
                     _update_album_uuid(db, album, theirs, retagged=True)
-            files_went(db, left)
             name_by_discs(db, touched_albums | _albums_of(db, moves), touched_albums)
             db.commit()
         return moved
@@ -3448,8 +3445,6 @@ class LibraryScanner:
                         DELETE FROM albums al WHERE al.id = ANY(CAST(:aids AS uuid[]))
                           AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
                     """), {"aids": [str(a) for a in affected_albums]})
-                    from canon.content import files_went
-                    files_went(db, affected_albums)
                     name_by_discs(db, affected_albums)
 
                 db.commit()
@@ -4345,8 +4340,6 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
-        from canon.content import files_went
-        files_went(db, albums_named)
         name_by_discs(db, albums_named)
         if then is not None:
             then(db)

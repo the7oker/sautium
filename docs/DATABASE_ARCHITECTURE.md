@@ -1667,13 +1667,16 @@ the trigger's, and taken as it stands by a whole pass a person's scan, the
 start, a Rescan or a loaded dump runs: once, and again when that changed
 (`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
 pass took all their artists, 170 at each press of Scan on one library). The
-pass keeps when it began and what MusicBrainz's rows were (`user_settings`,
-`canon.arriving_asked`), and all its marks say a moment before that. So the
-next one asks an artist of such an album where he is marked later than that
-(a pass that leaves the album had him), where a file of it is newer, or all
-of them where MusicBrainz's rows are others. Files that went leave nothing
-newer behind: what removes them or moves them to another album clears the
-marks of those who stay, in its transaction (`files_went`). A batch
+pass keeps when it began, what MusicBrainz's rows were and how many files each
+copy of those albums held (`user_settings`, `canon.arriving_asked`), and all
+its marks say a moment before that. So the next one asks an artist of such an
+album where he is marked later than that (a pass that leaves the album had
+him), where a file of it is newer, where it holds fewer than it did or was
+whole then, or all of them where MusicBrainz's rows are others. Files that
+went leave nothing newer behind, and what removes them or moves them to
+another album writes no artist's mark: it would wait, the files it took still
+locked, for a pass that holds him, or be overtaken by one that had read them.
+A batch
 holds its artists at 'epoch', which is due to every reader, and marks only
 those still there, so a wake (NULL) that comes meanwhile stays one. The
 track layer holds its artists anew, for the group that woke one since is
