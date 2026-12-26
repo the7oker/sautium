@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
+from config import running_version
 from desktop import machine_tier, node_backup, tls_trust
 from desktop.config_manager import write_whole
 from desktop.dump_sizes import GROWTH, Dump, gb_asked, gb_free
@@ -479,6 +480,20 @@ class BadArchive(RuntimeError):
     away are no fault of its."""
 
 
+# The Sautium in memory: asked later, the checkout names the one an update has
+# put there and nobody has started yet
+SAUTIUM = running_version()
+
+
+class NewerFormat(RuntimeError):
+    """The archive's rows have not the columns of ours: MusicBrainz changed
+    its schema, and this Sautium is of before it. Every version from now on
+    has them so."""
+
+    def __init__(self):
+        super().__init__("The newest one needs a newer Sautium")
+
+
 @contextmanager
 def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False):
     """A bad archive of `version` is removed, for the next load to take the
@@ -489,17 +504,20 @@ def refusing(refused_key: str, version: str, path: str, *gone: str, checked: boo
     the version's first failure keeps it, for a later try with nothing to
     fetch. `refused_key` keeps which version failed, when, and whether its
     archive is `kept`, for the night's check (DumpJob.nightly_check); the
-    settings `gone` go with the archive."""
+    settings `gone` go with the archive. One of a NewerFormat is no bad one:
+    it waits for a Sautium that is not the one `newer_than` names."""
     from db_pool import transaction
     try:
         yield
-    except BadArchive:
+    except (BadArchive, NewerFormat) as e:
+        newer = isinstance(e, NewerFormat)
         with transaction() as cur:
             cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s", (refused_key, version))
-            kept = checked and cur.fetchone() is None
+            kept = newer or checked and cur.fetchone() is None
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept})))
+                        (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept,
+                                                  "newer_than": SAUTIUM if newer else None})))
             if not kept:
                 cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
         if not kept:
@@ -522,24 +540,31 @@ def reading(path: str, *broken: type):
 
 class _Rows:
     """A COPY's source that keeps its own error: psycopg2 makes one of the
-    server's of it."""
+    server's of it. `columns`: how many the first row must have."""
 
-    def __init__(self, fh):
-        self._fh, self.failed = fh, None
+    def __init__(self, fh, columns: Optional[int]):
+        self._fh, self._columns, self.failed = fh, columns, None
 
     def read(self, size: int = -1) -> bytes:
         try:
-            return self._fh.read(size)
+            chunk = self._fh.read(size)
+            row, whole, _ = chunk.partition(b"\n")
+            if self._columns and whole and row.count(b"\t") + 1 != self._columns:
+                raise NewerFormat()
         except Exception as e:
             self.failed = e
             raise
+        self._columns = None
+        return chunk
 
 
-def copy_rows(cur, statement: str, rows, path: str) -> None:
+def copy_rows(cur, statement: str, rows, path: str, columns: Optional[int] = None) -> None:
     """COPY from the archive at `path`, under `reading`. Rows the parser or
-    the server cannot take are the archive's fault."""
+    the server cannot take are the archive's fault, but where the first has
+    not the table's `columns` (NewerFormat): one line may be broken, and a
+    schema that changed is every line's."""
     import psycopg2
-    source = _Rows(rows)
+    source = _Rows(rows, columns)
     try:
         cur.copy_expert(statement, source)
     except psycopg2.Error as e:

@@ -1219,7 +1219,13 @@ full disk, the database's
 too, a database that went away, or an unpacker the system ended is no fault of
 the archive, and it stays. A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
-version, one of a file fetched whole does. Of a partial another process began
+version, one of a file fetched whole does. A table
+whose rows have another number of columns than ours is no bad archive either:
+MusicBrainz changed its schema, and the versions after it have them so
+(`dump_common.NewerFormat`). Nothing is removed and nothing fetched, by the
+night's check, a start or an Update, until another Sautium runs: that one finds
+the archive on the disk. The row says "The newest one needs a newer Sautium".
+Of a partial another process began
 the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
 `dump_common._TAIL`): a power cut leaves a file its length and not its last
 bytes, and gone on with it cost the whole archive a second time.

@@ -290,7 +290,18 @@ class DumpJob:
         line = tuple(_line)
         before = line[:line.index(self)] if self in line else line
         return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before
-                                         if not job._from_disk or job.loader.cut_on_disk()))
+                                         if not job._from_disk or job._on_disk()))
+
+    def _needs_newer(self) -> bool:
+        """The mirror's newest has columns this Sautium does not know
+        (dump_common.NewerFormat): its archive waits on the disk for one that
+        does, and no newer version is fetched to meet the same."""
+        bad = self._read(f"{self.prefix}.dump_refused")
+        return bool(bad and bad.get("newer_than") == dump_common.SAUTIUM)
+
+    def _on_disk(self) -> bool:
+        """Whether a load that was cut can be finished with nothing fetched."""
+        return self.loader.cut_on_disk() is not None and not self._needs_newer()
 
     def finish_cut(self) -> None:
         """At the backend's start: what a load that the last one's end cut —
@@ -300,7 +311,7 @@ class DumpJob:
         Update or the night's check finishes it. No disk is asked for here:
         what the job mends first needs none of it, and it asks before it
         loads (run)."""
-        on_disk = self.loader.cut_on_disk() is not None
+        on_disk = self._on_disk()
         if on_disk or self.loader.to_mend():
             logger.warning("%s: the last load was cut before its end; %s now", self.family,
                            "it is finished" if on_disk else "what it left is put right")
@@ -328,7 +339,7 @@ class DumpJob:
         under the lock: a request finds this job and has it download, or finds
         none and queues its own. ``loads``: the job comes to its load, and is
         from here on the one that runs."""
-        on_disk = self._from_disk and self.loader.cut_on_disk() is not None
+        on_disk = self._from_disk and self._on_disk()
         with self.lock:
             leaves = self._from_disk and not on_disk
             if leaves:
@@ -356,6 +367,8 @@ class DumpJob:
                     return logger.info("%s: what the cut load left is put right", self.family)
                 with self.lock:
                     self.state["finishes_cut"] = True
+            if self._needs_newer() and not force:
+                raise dump_common.NewerFormat()
             self._ask_room()
             # Held before the job while HQPlayer plays here or the quiet
             # hours are on, as "queued": the scan and the canon go on
@@ -484,6 +497,7 @@ class DumpJob:
             "missing_tables":  st.get("missing_tables") or [],
             # The last load was cut before its end and nothing finishes it now
             "cut":             bool(st.get("cut")) and not update["running"],
+            "needs_newer":     self._needs_newer(),
             "version":         st.get("version"),
             "total_records":   st.get("total_records", 0),
             "size_bytes":      st.get("size_bytes", 0),
@@ -500,6 +514,9 @@ class DumpJob:
         "last checked". True when it queued one. Called on the nightly
         check's thread."""
         try:
+            if self._needs_newer():
+                self._record_check("needs_newer")
+                return False
             loader = self.loader
             latest = loader.latest_version()
             if not latest:

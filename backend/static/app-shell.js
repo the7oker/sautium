@@ -23105,6 +23105,7 @@
     newer: 'a newer version found',
     unreachable: 'the server did not answer',
     failed: 'the check failed',
+    needs_newer: 'the newest one needs a newer Sautium',
     no_room: 'not enough free space',
     busy: 'an update was already running',
     deferred: 'a newer version waits for the next night',
@@ -23164,7 +23165,7 @@
 
   // Why the last download of a family failed, while none runs
   function _dumpFailed(d) {
-    return d.update && !d.update.running && d.update.error ? 'Failed: ' + d.update.error : '';
+    return d.update && !d.update.running && d.update.error && !d.needs_newer ? 'Failed: ' + d.update.error : '';
   }
 
   function _dumpBlockHTML(family, d, w) {
@@ -23186,7 +23187,7 @@
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
-      ${cut ? `<div class="action-progress">${d.loaded
+      ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>' : cut ? `<div class="action-progress">${d.loaded
         ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
         : 'The last load was cut short. Download finishes it.'}</div>` : ''}
       ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}

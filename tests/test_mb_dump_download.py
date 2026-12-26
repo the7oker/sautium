@@ -202,8 +202,8 @@ def test_a_failed_copy_keeps_the_old_rows_and_their_indexes(pool, tmp_path, monk
     cur.execute(indexes)
     before = cur.fetchall()
     assert len(before) == 2   # the primary key's and ours
-    # Three fields of mb_area's fourteen: the COPY fails on the first row.
-    _archive(tmp_path, [("area", b"3\t\\N\tFrance\n")])
+    # Three fields of mb_area's fourteen: the COPY fails on the second row.
+    _archive(tmp_path, [("area", b"3\t\\N\tFrance" + b"\t\\N" * 11 + b"\n4\t\\N\tChad\n")])
 
     with pytest.raises(mb.BadArchive, match="missing data for column"):
         mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
@@ -292,10 +292,11 @@ def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_
 def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     # The link member precedes url, as in the real core archive, so it is
-    # spooled; the url row is a field short, so the url COPY fails after it.
+    # spooled; the second url row is a field short, so the url COPY fails after it.
     _archive(tmp_path, [
         ("l_artist_url", b"100\t1\t7\t1\t0\t\\N\t0\t\t\n"),
-        ("url", b"1\t\\N\thttps://jonhopkins.bandcamp.com/\t0\n"),
+        ("url", b"1\t\\N\thttps://jonhopkins.bandcamp.com/\t0\t\\N\n"
+                b"2\t\\N\thttps://sade.bandcamp.com/\t0\n"),
     ])
 
     with pytest.raises(mb.BadArchive, match="missing data for column"):

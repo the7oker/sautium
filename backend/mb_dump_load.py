@@ -628,7 +628,9 @@ def stream_load(archive: str, version: str,
                         cur.execute("BEGIN")
                         cur.execute(f"CREATE TABLE {table}_loading "
                                     f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
-                        copy_rows(cur, f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader, path)
+                        cur.execute(f"SELECT * FROM {table}_loading LIMIT 0")
+                        copy_rows(cur, f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader, path,
+                                  len(cur.description))
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,

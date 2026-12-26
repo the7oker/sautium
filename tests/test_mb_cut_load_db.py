@@ -341,9 +341,9 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
         path.write_text("<html>Not found</html>")
     else:
         with tarfile.open(path, "w:bz2") as tar:
-            info = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw"))
-            info.size = 7
-            tar.addfile(info, io.BytesIO(b"1\trock\n"))
+            info, rows = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw")), b"1\trock\t5\n2\tpop\n"
+            info.size = len(rows)
+            tar.addfile(info, io.BytesIO(rows))
     sums["mbdump-derived"] = hashlib.sha256(path.read_bytes()).hexdigest()
     _mirror(monkeypatch, NEW, sums)
     fetched = []
@@ -363,6 +363,49 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
     job.start()
     assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEWER
     assert not mb.stats()["cut"] and _refused(node) is None and not list(node.data.glob("*.tar.bz2"))
+
+
+@pytest.mark.parametrize("columns", [1, -1], ids=["a column more", "a column fewer"])
+def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypatch, columns):
+    """A column MusicBrainz added read as a bad archive: 8 GB fetched and thrown away with each version after it."""
+    sums, fetched = node.publish(NEW), []
+    path = Path(mb._dump_path("mbdump", NEW))
+    with tarfile.open(path) as tar:
+        rows = {m.name: tar.extractfile(m).read().splitlines() for m in tar}
+    rows["mbdump/area"] = [row + b"\tnew" if columns > 0 else row.rsplit(b"\t", 1)[0] for row in rows["mbdump/area"]]
+    with tarfile.open(path, "w:bz2") as tar:
+        for name, lines in rows.items():
+            info, text = tarfile.TarInfo(name), b"\n".join(lines) + b"\n"
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text))
+    _mirror(monkeypatch, NEW, {**sums, "mbdump": hashlib.sha256(path.read_bytes()).hexdigest()})
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    monkeypatch.setattr(mb.dump_common, "SAUTIUM", "0.3.22", raising=False)
+    job.start()
+    assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium" and len(fetched) == 2
+
+    _mirror(monkeypatch, NEWER, {})                                 # the next version has it too
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    for hours in (4, 24, 240):
+        assert _night(node, job, "musicbrainz", after=hours) == "needs_newer"
+    job.finish_cut()
+    assert not job.state["running"]                                 # nor does each start load it again
+    job.start()
+    assert _ended(job) and job.state["error"] == "The newest one needs a newer Sautium"
+    row = job.section()
+    assert row["needs_newer"] and row["loaded"] and node.one("SELECT count(*) FROM mb_area WHERE name LIKE %s", f"%{OLD}")
+    assert len(fetched) == 2 and len(list(node.data.glob("*.tar.bz2"))) == 2
+
+    monkeypatch.setattr(mb.dump_common, "SAUTIUM", "0.3.23", raising=False)
+    node.cur.execute("ALTER TABLE mb_area " + ("ADD COLUMN new text" if columns > 0 else "DROP COLUMN comment"))
+    try:
+        assert not job.section()["needs_newer"]
+        job.finish_cut()                                            # it knows them, and has them on the disk
+        assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW and len(fetched) == 2
+        assert _failed(node, kept=True) is None and not list(node.data.glob("*.tar.bz2"))
+    finally:
+        node.cur.execute("ALTER TABLE mb_area " + ("DROP COLUMN new" if columns > 0
+                                                   else "ADD COLUMN comment text"))
 
 
 def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
