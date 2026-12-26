@@ -249,6 +249,69 @@ def _disks(volumes=(), places=(), crumbs=()):
     return json.loads(out.stdout)
 
 
+SHEET = r"""
+'use strict';
+const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const escapeProfileHtml = escapeHtml, fmtNum = String, _folderCrumb = at => at, _folderPlaceRow = p => p.path;
+const PROFILE_ICONS = { close: '' }, addGearDrag = () => {}, onceInFlight = (el, f) => f();
+const libraryWake = { on: () => ({ abort() {} }) };
+const window = { Sautium: { console: %(place)s } };
+%(console)s
+window.Sautium.consoleCommand = consoleCommand;
+let sheet;
+const el = () => { const kids = {}; return {
+  dataset: {}, style: {}, hidden: false, innerHTML: '', textContent: '', addEventListener(t, f) { this[t] = f; },
+  querySelector(sel) { return kids[sel] = kids[sel] || el(); }, remove() {} }; };
+const document = { querySelector: () => null, body: { appendChild: o => { sheet = o; } }, createElement: () => {
+  const o = el(), child = o.querySelector.bind(o);
+  // the one part the sheet is made with words in: as the browser would read it back
+  o.querySelector = sel => { const c = child(sel);
+    if (sel === '[data-unlisted]' && !c.read) { c.read = true;
+      c.innerHTML = o.innerHTML.match(/data-unlisted[^>]*hidden>([^]*?)<\/p>/)[1]; }
+    return c; };
+  return o; } };
+const fetch = async url => ({ ok: true, json: async () => url.includes('under=')
+  ? { under: '/mnt/a', parent: null, folders: [], audio_files: 3 } : { under: null, places: %(places)s } });
+%(sheet)s
+(async () => {
+  openMusicFolderSheet(() => {});
+  await new Promise(setImmediate);
+  const said = () => { const p = sheet.querySelector('[data-unlisted]'); return p.hidden ? null : p.innerHTML; };
+  const places = said(), crumb = sheet.querySelector('[data-crumb]').textContent;
+  sheet.querySelector('[data-list]').click({ target: { closest: () => ({ dataset: { path: '/mnt/a' } }) } });
+  await new Promise(setImmediate);
+  console.log(JSON.stringify({ crumb, places, folder: said() }));
+})();
+"""
+
+
+def _sheet(place, places=()):
+    script = SHEET % {"place": json.dumps(place), "places": json.dumps(list(places)), "console": console_command_js(),
+                      "sheet": _function("copyButtonHtml(attr, label)") + _function("consoleCommandHtml(args)")
+                      + _function("unlistedFolderHtml()") + _function("openMusicFolderSheet(onChosen, startAt)")}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_folder_sheet_says_how_a_folder_it_does_not_list_is_named():
+    """A person whose music lies in the machine's own folder (a NAS's) met
+    "No disk is plugged in, and no folder was named" and no way on, first
+    install of a stranger's kind, 2026-12-27: the step is under the list of
+    places, with places in it or none, and gone inside a folder."""
+    step = "cd /srv/sautium && ./sautium --music /path/to/your/music"
+    for places in ([], [{"kind": "disk", "path": "/media/sautium/x"}]):
+        said = _sheet({"kind": "agent", "folder": "/srv/sautium"}, places)
+        assert said["crumb"].startswith("Where is your music?" if places else "No disk is plugged in")
+        assert said["places"].startswith("Is your music in a folder that is not listed here? On the machine that runs "
+                                         f"Sautium, run <code>{step.replace('&', '&amp;')}</code> <button")
+        assert said["places"].endswith("</button>, with the path of that folder. Then open this window again.")
+        assert said["folder"] is None
+    # A node with no such step says none
+    assert _sheet({"kind": "by_hand", "folder": None})["places"] is None
+
+
 def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text():
     copies = _disks(volumes=[
         {"label": "Elements <img src=x onerror=alert(1)>", "format": "exFAT", "mounts": True},

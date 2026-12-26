@@ -1758,6 +1758,11 @@ def last_screen(m: dict, preset: Optional[str]) -> None:
         say("  This node has its account already: sign in with its nickname and password.")
     else:
         say("  Setup code     in the node's log: docker compose logs backend")
+    if not keeps_music_line(agent.read_env(ROOT / ".env")) and \
+            set(held_roots(ROOT / ROOTS_OVERRIDE)) <= {AUTOMOUNT_BASE}:
+        # No folder named: the Web UI has none to offer, and cannot ask for one
+        say("  Your music     " + ("plug in its disk, or name its folder:" if automount_installed()
+                                   else "name its folder:") + " ./sautium --music /path/to/your/music")
     say()
     if preset == "nano":
         say(f"  This machine: {machine_line(m, preset)}. Nothing is analysed here; sound features")

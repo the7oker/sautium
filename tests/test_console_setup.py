@@ -3530,6 +3530,29 @@ def test_the_last_screen_says_what_a_nano_node_does(monkeypatch, capsys):
     assert "passes_on" not in SOURCE
 
 
+def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout, monkeypatch, capsys):
+    """The Web UI offers the folders the setup was told of and cannot ask for
+    one: a first run without --music ended with no word of it."""
+    for name, value in (("own_addresses", lambda: ["192.0.2.10"]), ("setup_code", lambda: None),
+                        ("tailnet_address", lambda: None), ("automount_installed", lambda: False)):
+        monkeypatch.setattr(setup, name, value)
+    m = {"ram_gib": 15.5, "cores": 4, "docker_root_medium": "nvme", "docker_root_free_gb": 50.0, "swaps": []}
+
+    def said():
+        setup.last_screen(m, None)
+        return next((line.strip() for line in capsys.readouterr().out.splitlines() if "Your music" in line), None)
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    assert said() == "Your music     name its folder: ./sautium --music /path/to/your/music"
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    assert said() == "Your music     plug in its disk, or name its folder: ./sautium --music /path/to/your/music"
+    setup.write_roots(["/srv/music", setup.AUTOMOUNT_BASE])
+    assert said() is None
+    # An install that reads its music by its .env line has no roots to name
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    (checkout / ".env").write_text("MUSIC_LIBRARY_PATH=/srv/music\n")
+    assert said() is None
+
+
 def test_the_machine_line_says_an_asked_preset_as_asked():
     """The arrow is the machine's own verdict: Nano asked for on a board the
     rule reads as a full node is not said as read off it (item 8, W1)."""

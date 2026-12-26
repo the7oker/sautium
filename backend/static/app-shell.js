@@ -25559,6 +25559,15 @@
     return [disk.label || 'USB disk', ...at.slice(disk.path.length).split('/').filter(Boolean)].join(' › ');
   }
 
+  // A folder of the machine's own (a NAS's, a second disk's) is a place only
+  // once the setup was told of it, and no page can tell it: the step, said
+  // under the list of places. null on a node with no such step.
+  function unlistedFolderHtml() {
+    const run = consoleCommandHtml('--music /path/to/your/music');
+    return run && `Is your music in a folder that is not listed here? On the machine that runs Sautium, run ${run}, `
+      + 'with the path of that folder. Then open this window again.';
+  }
+
   /* The folder sheet of a node that reads its music under roots (backend
      library_root.py): the places an added folder can start at — each disk
      plugged in, each folder named at setup — then down through folders, and
@@ -25585,6 +25594,7 @@
         <div class="add-gear-row">
           <div data-crumb style="font-size:calc(12.5*var(--px));color:var(--color-text-muted);line-height:1.5;"></div>
           <div data-list></div>
+          <p data-unlisted style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;" hidden>${unlistedFolderHtml() || ''}</p>
           <div data-standing style="font-size:calc(12*var(--px));line-height:1.45;color:var(--color-text-muted);" hidden></div>
           <button class="profile-btn primary" data-use hidden>Add this folder</button>
           <div data-msg style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
@@ -25598,6 +25608,7 @@
     const list = overlay.querySelector('[data-list]');
     const use = overlay.querySelector('[data-use]');
     const standingLine = overlay.querySelector('[data-standing]');
+    const unlisted = overlay.querySelector('[data-unlisted]');
     const msg = overlay.querySelector('[data-msg]');
     let at = null;                       // the folder shown, null = the places
     let drawnPlaces = null;              // the places' rows as drawn, null = a folder is shown
@@ -25626,6 +25637,7 @@
       }
       at = data.under;
       msg.textContent = '';
+      unlisted.hidden = !!at || !unlisted.innerHTML;
       if (!at) {
         crumb.textContent = data.places.some(p => p.kind !== 'unread')
           ? 'Where is your music?'
