@@ -804,9 +804,9 @@ class Engine:
         identity (queue mutations move item refs, never copy them), decode
         again what follows it now where the ring holds another track, un-close
         a drained tail when new items were appended past it. If the current
-        item was removed, what took its slot plays where it was playing — or
-        playback stops at the queue end — and waits for the next play where it
-        was not."""
+        item was removed, what took its slot — the last slot, of the queue's
+        last track — plays where it was playing, and waits for the next play
+        where it was not."""
         if self._current is None:
             return
         was = self._index
