@@ -29,8 +29,8 @@ import scanner  # noqa: E402
 from mutagen.apev2 import APEv2  # noqa: E402
 from routers import settings as settings_router  # noqa: E402
 from tests.test_library_reread_db import _flac, _tag, pytestmark, template  # noqa: E402,F401
-from tests.test_library_watch_db import _settled, watching  # noqa: E402,F401
-from tests.test_scan_unreachable import _job_ended, cur, heard, library, main_module  # noqa: E402,F401
+from tests.test_library_watch_db import _settled, _source, watching  # noqa: E402,F401
+from tests.test_scan_unreachable import _job_ended, _wait_until, cur, heard, library, main_module  # noqa: E402,F401
 from tests.test_wavpack import AUDIO, at_rate  # noqa: E402
 
 
@@ -287,13 +287,21 @@ def _parts(library):
     return whole[:third], whole[third:2 * third], whole[2 * third:]
 
 
+def _made_and_watched(folder):
+    """A new folder with its watch placed: what was written in it before is
+    its walk's to find and to read, no file seen being written
+    (library_watch's add_tree)."""
+    folder.mkdir()
+    assert _wait_until(lambda: str(folder) in _source().paths.values())
+
+
 def test_an_album_copied_in_is_one_word_at_its_end_and_a_growing_file_none(
         cur, library, template, watching, main_module):
     """The folder watcher scans while the album lands, a round a file: no
     file is said while another is being written, a file that grows over three
     rounds is never said, and the last one's end says what stays untaken."""
     lp = library / "LP"
-    lp.mkdir()
+    _made_and_watched(lp)
     source = _flac(template, library.parent / "source.flac", None, "Aurora", "LP").read_bytes()
     with open(lp / "00.wv", "ab") as growing:
         for n, part in enumerate(_parts(library), 1):
@@ -429,7 +437,7 @@ def test_a_folder_that_goes_with_a_file_open_in_it_silences_nobody(
     """The close comes under another path, or under none: the file was then
     "being written" until the node's next start, and no burst ended."""
     folder = library / "Incoming"
-    folder.mkdir()
+    _made_and_watched(folder)
     data = _flac(template, library.parent / "source.flac", None, "Aurora", "LP").read_bytes()
     with open(folder / "1.flac", "wb") as f:
         f.write(data[:100])

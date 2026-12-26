@@ -42,8 +42,8 @@ from sqlalchemy import text
 import mb_answers
 from canon import confirm, versions
 from canon.album_titles import leave, leaving_in_turn
-from canon.content import (_CASCADE, _GROUP_TRACKS_SQL, _RESIDUE_FIT_SHARE, _TRACK_STRIP, WAKE_OWNED_SQL, _group_fit,
-                           _norm)
+from canon.content import (_CASCADE, _CREDITED, _GROUP_TRACKS_SQL, _HEARD, _RECORDING_OF, _RESIDUE_FIT_SHARE,
+                           _TRACK_STRIP, WAKE_OWNED_SQL, _group_fit, _norm)
 from canon.identity import AUTHORED_ELSEWHERE
 from canon.occurrence import TRACK_LENGTH_FIT_S
 from credits import lock_credits
@@ -65,17 +65,9 @@ _GATES = {"letter": UNSEEN_LETTER, "strip": _TRACK_STRIP, "sim": min(p[3] for p 
           "ftol": max(p[2] for p in _TIMED), "tol": max(p[1] for p in _TIMED), "title_sim": _TITLE_SIM,
           "share": _RESIDUE_FIT_SHARE, "place": TRACK_LENGTH_FIT_S,
           "search": 0.3}    # pg_trgm's own threshold, the artist search's
-# A file's recording by the rows here: MusicBrainz may have merged it since
-_RECORDING_OF = """coalesce((SELECT x.id FROM mb_recording x WHERE x.gid = {f}.recording_mbid),
-                          (SELECT x.new_id FROM mb_recording_gid_redirect x WHERE x.gid = {f}.recording_mbid))"""
-
 # An album's credit is the cascade's to take back
 _OWN_ALBUM = ("(b.mb_match_confidence IS NULL OR b.mb_match_confidence = 'overlap_verified') "
               f"AND NOT {AUTHORED_ELSEWHERE.format(a='b')}")
-# The artists a recording is credited to, on itself or on a track of it
-_CREDITED = """(SELECT c.artist FROM mb_artist_credit_name c WHERE c.artist_credit IN (
-                   SELECT cr.artist_credit FROM mb_recording cr WHERE cr.id = {rid}
-                   UNION ALL SELECT ct.artist_credit FROM mb_track ct WHERE ct.recording = {rid}))"""
 # How alike two names are with letters: wholly, where one holds the other
 # ("DJ Смеш & Владимир Преображенский" and "DJ Смеш")
 _SEEN = """greatest(similarity(lower({s}), lower(a.name)),
@@ -298,14 +290,7 @@ def _false_groups(st: dict, gates: dict) -> None:
 _CREDITED_STILL = f"""
     SELECT NOT EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
                         WHERE ta.artist_id = CAST(%(artist)s AS uuid) AND ta.role = 'primary')
-        OR EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
-                    WHERE ta.artist_id = CAST(%(artist)s AS uuid) AND ta.role = 'primary'
-                      AND %(mb)s IN {_CREDITED.format(rid=_RECORDING_OF.format(f='f'))})
-        OR EXISTS (SELECT 1 FROM album_artists aa JOIN albums b ON b.id = aa.album_id
-                     JOIN mb_release_group rg ON rg.gid = b.musicbrainz_id
-                     JOIN mb_artist_credit_name c ON c.artist_credit = rg.artist_credit
-                    WHERE aa.artist_id = CAST(%(artist)s AS uuid) AND aa.role = 'primary' AND c.artist = %(mb)s
-                      AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = b.id)) AS yes"""
+        OR {_HEARD.format(artist='CAST(%(artist)s AS uuid)', mb='%(mb)s')} AS yes"""
 
 
 def _false_artists(st: dict, alike: List[dict], wrong: set) -> None:

@@ -38,7 +38,9 @@ def _function(name: str) -> str:
 
 CODE = "\n".join([_object("guide"), "const GUIDE_PUCK_ARROW = '<svg></svg>'; const _guidePucks = new Map();",
                   _function("scrollParentOf"), _function("attachGuidePuck"), _function("detachGuidePuck"),
-                  _object("moreDrawer"), _function("renderProfile")])
+                  _object("moreDrawer"), _function("renderProfile"),
+                  "const _sectionSubs = new Map(); const _freshSeq = new Map();", _function("sectionSubs"),
+                  _function("claimFresh"), _function("backupLine"), _function("paintBackupLine")])
 
 DRIVER = r"""
 'use strict';
@@ -62,7 +64,10 @@ function page({ tasks, lastfm = false }) {
     disconnect() { this.live = false; }
     see(ratio) { this.cb([{ target: this.el, isIntersecting: ratio > 0, intersectionRatio: ratio }]); }
   }
+  const heard = {};         // {the node's word: who on the page listens to it}
+  const say = async word => { [...heard[word]].forEach(fn => fn({})); await settle(); };
   const answers = {
+    '/api/backup': { job: { running: false }, newest: { at: 'six days ago', size: 7 } },
     '/api/profile': { display_name: 'Olena' }, '/api/p2p/account': { username: 'olena' },
     '/config': { lastfm_username: lastfm ? 'listener' : '', lastfm_authorized: lastfm },
     '/api/profile/scrobbling': { enabled: true }, '/api/profile/listenbrainz': { connected: false },
@@ -73,7 +78,11 @@ function page({ tasks, lastfm = false }) {
     IntersectionObserver, ResizeObserver: class { constructor(cb) { sized.push(cb); } observe() {} disconnect() {} },
     getComputedStyle: el => ({ overflowY: layout.scroller && el.matches(layout.scroller) ? 'auto' : 'visible',
                                bottom: el.className === 'guide-puck' ? layout.bottom : 'auto' }),
-    libraryWake: { onEvent() {} }, siteLink: p => 'https://sautium.net' + p, SITE_PATHS: { home: '/' },
+    libraryWake: { onEvent(word, fn) {
+      (heard[word] = heard[word] || new Set()).add(fn);
+      return { abort: () => heard[word].delete(fn) };
+    } },
+    fmtRelative: at => at, fmtBytes: n => n + ' GB', siteLink: p => 'https://sautium.net' + p, SITE_PATHS: { home: '/' },
     escapeHtml: s => String(s ?? ''), escapeProfileHtml: s => String(s ?? ''), countryName: () => '',
     PROFILE_ICONS: new Proxy({}, { get: () => '' }), identityCodeHTML: () => '',
     emailRowHTML: () => '<div class="form-row" data-row="email" data-guide="verify_email"></div>',
@@ -82,7 +91,7 @@ function page({ tasks, lastfm = false }) {
       return root.querySelector('.body');
     },
     paintBody: (body, html) => { body.innerHTML = html; },
-    _loadHistoryBlocks() {}, wireIdentityCopy() {}, _refreshEmailRow() {}, paintBackupLine() {},
+    _loadHistoryBlocks() {}, wireIdentityCopy() {}, _refreshEmailRow() {},
     nodeHardware: async () => null,
     fetch: async (url, opts = {}) => {
       if (opts.method === 'POST') {
@@ -104,7 +113,7 @@ function page({ tasks, lastfm = false }) {
   const marked = () => [...document.querySelectorAll('.is-guided')].map(el =>
     el.dataset.route ? `tab ${el.dataset.route}` : el.dataset.go ? `tile ${el.dataset.go}`
       : el.classList.contains('form-row') ? 'row ' + el.querySelector('.form-label').textContent : el.textContent);
-  return { document, guide, node, answer, posts, observers, marked, layout, resize: () => sized.forEach(cb => cb()), puck: () => !!document.querySelector('.guide-puck'),
+  return { document, main, win, heard, say, answers, guide, node, answer, posts, observers, marked, layout, resize: () => sized.forEach(cb => cb()), puck: () => !!document.querySelector('.guide-puck'),
            live: () => observers.filter(o => o.live).length, profile: async () => { await renderProfile(main); await settle(); } };
 }
 
@@ -156,6 +165,26 @@ function page({ tasks, lastfm = false }) {
   t.observers[1].see(0.96);
   await settle();
   out.turned.shown = { posts: t.posts, watched: t.live() };
+
+  // a backup made while Profile is open: its row follows the node's word, whoever made it
+  const b = page({ tasks: [] });
+  await b.profile();
+  const row = () => b.document.querySelector('[data-backup-line]').textContent;
+  out.backup = { rows: [row()] };
+  b.answers['/api/backup'].job.running = true;
+  await b.say('backup');
+  out.backup.rows.push(row());
+  b.answers['/api/backup'] = { job: { running: false }, newest: { at: 'moments ago', size: 8 } };
+  await b.say('backup');
+  out.backup.rows.push(row());
+  b.answers['/api/backup'].newest.at = 'a minute ago';
+  await b.say('stream');
+  out.backup.rows.push(row());
+  await b.profile();                    // drawn again in its place
+  out.backup.listeners = [b.heard.backup.size];
+  b.main.innerHTML = '';
+  b.win.dispatchEvent({ type: 'sautium:route' });
+  out.backup.listeners.push(b.heard.backup.size);
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -214,3 +243,10 @@ def test_a_phone_turned_is_watched_on_the_scroller_it_has_now(ran):
     assert turned["before"] == [["body", "0px 0px -16px 0px", True]]       # a resize that moves neither keeps it
     assert turned["after"] == [["body", "0px 0px -16px 0px", False], [None, "0px 0px -72px 0px", True]]
     assert turned["shown"] == {"posts": [SEEN], "watched": 0}
+
+
+def test_profiles_backup_row_follows_a_backup_made_while_it_is_open(ran):
+    """Read once at the page's drawing, it said the age of the backup before
+    until the page was opened again (the owner's find of 2026-12-26)."""
+    assert ran["backup"]["rows"] == ["six days ago · 7 GB", "running…", "moments ago · 8 GB", "a minute ago · 8 GB"]
+    assert ran["backup"]["listeners"] == [1, 0]     # one a drawing, none once the page has left

@@ -340,6 +340,25 @@ def test_a_copy_holding_another_artist_s_track_is_no_release_of_his(node, cur, l
     assert _copies(cur)["Music/Artist"][:4] == (str(album_uuid("Artist", "Artist")), "Artist", False, RG)
 
 
+@pytest.mark.parametrize("folder, more, lifted", (
+    ("Night Works", 1, False), ("Night Works", 0, True), ("Album Title", 1, True), ("Album Title II", 1, True)))
+def test_a_record_of_three_songs_of_four_lifts_no_copy_of_another_name(node, cur, library, template, folder, more, lifted):
+    """CANON-FLOOR-1. The songs have MusicBrainz's recordings where they lie."""
+    for t in TITLES + ("Reel 9",)[:more]:
+        _flac(template, library / "Artist" / folder / "[TR24]" / f"{t}.flac", t, "Artist")
+    _flac(template, library / "Artist" / "Stray.flac", "Stray", "Artist")
+    _scan()
+    bucket = str(loose_album_uuid("Artist"))
+    with node.cursor() as c:
+        _release(c)
+    for once in (lifted, False):
+        assert _apply()["lifted"] == once
+        assert _copies(cur)[f"{folder}/[TR24]"][:4] == (
+            (str(album_uuid(folder, "Artist")), folder, False, RG) if lifted else (bucket, LOOSE_NAME, True, None))
+        cur.execute("SELECT count(*) FROM media_files WHERE recording_mbid IS NOT NULL")
+        assert cur.fetchone() == (3,)
+
+
 def test_the_canon_never_gives_the_loose_tracks_a_group(node, cur, library, template):
     """Two folders of singles whose tracks together are one release: the
     bucket's tracks bind their recordings as any album's do, but neither

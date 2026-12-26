@@ -1031,6 +1031,8 @@ def run(dsn, signals, library, monkeypatch):
     from playback import substitute
     from routers import settings as settings_router
     monkeypatch.setattr(hqp_library, "request_sync", lambda host, port, first: None)
+    # The fake HQPlayer offloads to CUDA whatever GPU the machine of the tests has
+    monkeypatch.setattr(hqp_library, "nvidia_here", lambda: True)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [None] * len(items))
     monkeypatch.setattr(settings_router, "_read", lambda key: "hqplayer" if key == "output.type" else None)
     mgr = PlaybackManager()

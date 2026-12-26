@@ -70,7 +70,8 @@ def heard(scratch_dsn):
     said = []
 
     def read():
-        conn.poll()
+        # a round trip: every notice committed before it is here, which a bare poll() may miss
+        conn.cursor().execute("SELECT 1")
         said.extend(n.payload for n in conn.notifies)
         conn.notifies.clear()
         return said

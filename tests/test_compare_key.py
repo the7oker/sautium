@@ -215,6 +215,8 @@ def test_the_delta_gives_a_node_of_before_the_same_columns(library):
     for t in ("genres", "tags"):
         library.execute(f"ALTER TABLE {t} ALTER COLUMN name_key SET EXPRESSION AS "
                         "(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'))")
+    for t in ("media_files", "hqp_library_files"):      # their key is 146's
+        library.execute(f"ALTER TABLE {t} DROP COLUMN album_key")
     library.execute("DROP FUNCTION compare_key(text)")
     for _ in range(2):
         library.execute((MIGRATIONS / "132_compare_key.sql").read_text(encoding="utf-8"))
@@ -224,6 +226,8 @@ def test_the_delta_gives_a_node_of_before_the_same_columns(library):
         assert library.fetchone()[0] == ["nujazz", "фольк"]
     library.execute("SELECT indexname FROM pg_indexes WHERE indexname IN ('idx_tags_name_key', 'idx_genres_name_key')")
     assert len(library.fetchall()) == 2
+    for _ in range(2):
+        library.execute((MIGRATIONS / "146_card_names.sql").read_text(encoding="utf-8"))
 
 
 def test_gear_and_hqplayer_names_keep_every_script():

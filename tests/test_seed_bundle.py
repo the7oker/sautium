@@ -83,3 +83,23 @@ def test_unreachable_url_is_a_retry_not_an_error(tmp_path, monkeypatch):
 
     assert seed_import.ensure_bundle(info) is None
     assert list((tmp_path / "seed").iterdir()) == []
+
+
+def test_the_manifest_gives_a_rank_to_one_album_and_never_a_spent_one_again():
+    """seed_picks.rank is unique and a node keeps the picks of the seeds it
+    took: a new pick at an old one's rank would never land there, and its
+    import never end. Out of the seed: 12, 15, 19, 26, 40."""
+    import uuid
+
+    from backend import seed_manifest
+    from backend.uuid_utils import album_uuid
+    picks = seed_manifest.load()["picks"]
+    ranks = [p["rank"] for p in picks]
+    assert len(set(ranks)) == len(picks) == 48
+    assert not {12, 15, 19, 26, 40} & set(ranks)
+    assert len({str(album_uuid(p["title"], p["artist"])) for p in picks}) == len(picks)
+    named = seed_manifest.releases()
+    assert len(named) == sum("release" in p for p in picks)
+    assert all(str(uuid.UUID(r)) == r for r in named.values())
+    assert {k for p in picks for k in p} <= {"rank", "tier", "artist", "title", "year", "owned_on_master",
+                                              "release", "description", "analysis_waiver"}

@@ -7685,7 +7685,9 @@
       for (const t of tracksList) {
         if (hasMultipleDiscs && t.disc_number && t.disc_number !== lastDisc) {
           lastDisc = t.disc_number;
-          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}</div>`);
+          const discName = (d.disc_names || {})[t.disc_number];
+          trackParts.push(`<div class="disc-header">Disc ${t.disc_number}${
+            discName ? ` <span class="disc-name">${escapeHtml(discName)}</span>` : ''}</div>`);
         }
         if (isPhantom) {
           // No local audio → the row streams. Key/BPM appear once a preview has
@@ -7966,8 +7968,6 @@
       : `<div class="album-hero-fallback"
             style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
 
-    const artistName = d.artist ? d.artist.name : '';
-    const artistId = d.artist ? d.artist.id : '';
     const editions = d.editions || [];
     // Reuse the artist discography's album-tile (104×104) so the Editions shelf
     // matches that screen exactly — both render under .detail-screen .h-scroll.
@@ -7997,9 +7997,7 @@
       </div>
       <div class="album-meta-block">
         <h1 class="album-title-line">${escapeHtml(d.name || '')}</h1>
-        ${artistName ? `<button class="album-artist-line"
-                                style="background:none;border:0;padding:0;cursor:pointer;text-align:left;"
-                                data-artist-id="${escapeHtml(artistId)}">${escapeHtml(artistName)}</button>` : ''}
+        ${albumCreditHtml(d.credit)}
         <div class="album-meta-row">
           <span class="am-dur" style="margin-left: 0;">${editions.length} editions</span>
         </div>
@@ -8013,9 +8011,8 @@
 
     screen.querySelector('[data-action="back"]')
       .addEventListener('click', () => goBack());
-    const artistBtn = screen.querySelector('[data-artist-id]');
-    if (artistBtn) artistBtn.addEventListener('click', () =>
-      navigateToEntity('artist', artistBtn.getAttribute('data-artist-id')));
+    screen.querySelectorAll('[data-artist-id]').forEach(el =>
+      el.addEventListener('click', () => navigateToEntity('artist', el.dataset.artistId)));
     screen.querySelectorAll('.h-scroll [data-album-id]').forEach(el =>
       el.addEventListener('click', () =>
         navigateToEntity('album', el.getAttribute('data-album-id'))));
@@ -8107,6 +8104,18 @@
       </div>`;
   }
 
+  // The artist a run of a session's rows need not name, its album's header
+  // (`credit`) having said it: the header's one name, or one of several where
+  // he is behind every row of the run (the album page's rule for its own rows,
+  // albums._PEOPLE_SQL; one row is no repetition). Null: every row names its
+  // artist — under "Various Artists" too, so no list of titles stands bare.
+  function headerArtist(credit, tracks) {
+    if (credit.length === 1) return credit[0].id;
+    const id = tracks[0].artist_id;
+    return tracks.length > 1 && tracks.every(t => t.artist_id === id)
+      && credit.some(c => c.id === id) ? id : null;
+  }
+
   // Listening-history session detail. Modelled on renderAlbum's
   // .detail-screen — the same hero / title / artist / meta / actions /
   // tracklist anatomy — but the context comes from the snapshot's CONTENT,
@@ -8150,10 +8159,8 @@
                             && anyPhantom && !anyOwned) ? d.origin_album_id : null;
     if (phantomAlbumId) screen.dataset.phantomAlbumId = phantomAlbumId;
 
-    // Album groups = consecutive runs of slots queued from one album. A
-    // group's artist is whoever is behind at least half its rows; a row by
-    // anyone else (a guest, one name on a compilation) says so under its
-    // title, so a many-artist session never shows a bare list of titles.
+    // Album groups = consecutive runs of slots queued from one album, each
+    // under whom the album is by, as its own page says (`credits`).
     const groups = [];
     for (const t of tracksList) {
       const albumId = t.album_id || null;
@@ -8162,15 +8169,8 @@
       else groups.push({ albumId, title: t.album_title || '', tracks: [t] });
     }
     for (const g of groups) {
-      const tally = new Map();
-      for (const t of g.tracks) {
-        if (!t.artist_id) continue;
-        const e = tally.get(t.artist_id) || { id: t.artist_id, name: t.artist, n: 0 };
-        e.n += 1;
-        tally.set(t.artist_id, e);
-      }
-      const top = [...tally.values()].sort((a, b) => b.n - a.n)[0];
-      g.artist = (top && top.n * 2 >= g.tracks.length) ? top : null;
+      g.credit = d.credits[g.albumId] || [];
+      g.artistId = headerArtist(g.credit, g.tracks);
     }
     const albumIds = [...new Set(tracksList.map(t => t.album_id).filter(Boolean))];
     const singleAlbumId = albumIds.length === 1 ? albumIds[0] : null;
@@ -8182,8 +8182,7 @@
     // The artist a row is measured against: its run's when grouped, the
     // session's own (whoever is behind at least half the rows) when flat.
     const top = artists[0];
-    const sessionArtist = (top && top.track_count * 2 >= tracksList.length)
-      ? { id: top.id, name: top.name } : null;
+    const sessionArtist = (top && top.track_count * 2 >= tracksList.length) ? top.id : null;
 
     const out = sessionOut(d);
     const trackParts = [];
@@ -8194,15 +8193,15 @@
           <button class="disc-header session-album-header" type="button"
                   data-album-id="${escapeHtml(g.albumId)}">
             <span class="sah-title">${escapeHtml(g.title)}</span>
-            ${g.artist ? `<span class="sah-artist">${escapeHtml(g.artist.name)}</span>` : ''}
+            <span class="sah-artist">${escapeHtml(albumCreditText(g.credit))}</span>
             <span class="sah-chevron" aria-hidden="true">›</span>
           </button>`);
       }
-      const ref = grouped ? g.artist : sessionArtist;
+      const ref = grouped ? g.artistId : sessionArtist;
       for (const t of g.tracks) {
         n += 1;
         const line = [
-          (t.artist && !(ref && ref.id === t.artist_id)) ? t.artist : null,
+          (t.artist && ref !== t.artist_id) ? t.artist : null,
           (!grouped && albumIds.length > 1) ? t.album_title : null,
         ].filter(Boolean).join(' · ');
         const artistLine = line
@@ -8380,13 +8379,13 @@
     draw();
   }
 
-  // An owned album page's Play all — started at `startTrackId`, or at its
-  // first track (null). One request builder, so "from here" is Play all of
+  // An owned album page's Play all — started at a row of it (`at`, startAt's
+  // words), or at its first track (null). One request builder, so "from here" is Play all of
   // the same page: the same copies (the shown variant's files, or each
   // track's copy by the album's uuid) and the same session.
-  function playAllRequest(ctx, startTrackId) {
+  function playAllRequest(ctx, at) {
     const ids = ctx.tracks.map(t => t.media_file_id).filter(Boolean);
-    const start = startTrackId ? { start_track_id: startTrackId } : {};
+    const start = at || {};
     if (ctx.albumId && (ctx.byAlbum
         || (ids.length < ctx.tracks.length && ctx.tracks.some(t => t.location === 'hqplayer')))) {
       // A pick that lives in the HQPlayer's own library has no file id,
@@ -8412,19 +8411,28 @@
     }).catch(() => null);
   }
 
+  // The row a play starts at: its track, and which of the track's rows of
+  // the page where it has several (a song of two discs is one track).
+  function startAt(screen, row) {
+    const tid = row.getAttribute('data-track-id');
+    const nth = [...screen.querySelectorAll('.track-row')]
+      .filter(r => r.getAttribute('data-track-id') === tid).indexOf(row);
+    return { start_track_id: tid, ...(nth > 0 && { start_nth: nth }) };
+  }
+
   // "▶ From here" (B-156): the whole album, started at the row's track —
   // Previous goes back to the tracks before it. A not-owned album streams
   // from it (its rows say what does not stream, as Stream all's answer).
-  async function playAlbumFrom(screen, ctx, trackId) {
+  async function playAlbumFrom(screen, ctx, at) {
     window.maybeClaimRenderer();
     if (!ctx.phantomAlbumId) {
-      await reportPlaybackResult(await playAllRequest(ctx, trackId));
+      await reportPlaybackResult(await playAllRequest(ctx, at));
       return;
     }
     const resp = await fetch('/api/player/play-phantom-album', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ album_id: ctx.phantomAlbumId, start_track_id: trackId }),
+      body: JSON.stringify({ album_id: ctx.phantomAlbumId, ...at }),
     }).catch(() => null);
     let body = null;
     try { body = resp ? await resp.json() : null; } catch (_) {}
@@ -8438,8 +8446,7 @@
   // with it (`has-play`). The bar stays up, its buttons disabled, until the
   // request settles: closing it first put the row body under a second tap.
   function addFromHere(bar, row, fromHere) {
-    const tid = row.getAttribute('data-track-id');
-    if (!fromHere || !tid) return;
+    if (!fromHere || !row.getAttribute('data-track-id')) return;
     const name = 'Play the album from this track';
     bar.classList.add('has-play');
     bar.insertAdjacentHTML('afterbegin', `<button class="track-confirm-play" type="button"
@@ -8448,7 +8455,7 @@
       e.stopPropagation();
       onceInFlight(bar, async () => {
         bar.querySelectorAll('button').forEach(b => { b.disabled = true; });
-        try { await fromHere(tid); } finally { closeQueueConfirm(row); }
+        try { await fromHere(row); } finally { closeQueueConfirm(row); }
       });
     });
   }
@@ -9494,7 +9501,7 @@
     // all, started at the row — every row kind with a bar; no other screen
     // has an ordered context to start in
     const fromHere = ctx.albumId
-      ? (tid) => playAlbumFrom(screen, ctx, tid) : null;
+      ? (row) => playAlbumFrom(screen, ctx, startAt(screen, row)) : null;
     screen.querySelectorAll('.track-row:not(.is-phantom-track) .track-add').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -11672,6 +11679,7 @@
     ['library',          root => renderLibrary(root)],
     ['picture-credits',  root => renderPictureCredits(root)],
     ['files-not-added',  root => renderFilesNotAdded(root)],
+    ['files-not-analysed', root => renderFilesNotAnalysed(root)],
     ['phantoms',         root => renderPhantoms(root)],
     ['databases',        root => renderDatabases(root)],
     ['ai',               root => renderAI(root)],
@@ -16675,6 +16683,12 @@
     const backupRow = root.querySelector('[data-action="backup"]');
     if (backupRow) {
       backupRow.addEventListener('click', () => openBackupSheet());
+      // A backup's making began or ended, whoever makes it, or this page was
+      // out of the node's hearing
+      const subs = sectionSubs('profile-backup', backupRow);
+      const read = subs.live(() => paintBackupLine(root));
+      subs.add(libraryWake.onEvent('backup', read));
+      subs.add(libraryWake.onEvent('stream', read));
       paintBackupLine(root);
     }
     const deviceRow = root.querySelector('[data-action="add-device"]');
@@ -17253,11 +17267,30 @@
   };
   // Said where one of the sheets opens (`empty`): only the owner settles that
   const LEFT_OUT_EMPTY_SHEET = 'Rescan asks about a sheet that opens and names no track.';
+  // The files of the library that cannot be analysed now
+  // (backend/not_analysed.py): the row in Settings › Library and its page
+  const NOT_ANALYSED = {
+    gone: { label: 'Not found', said: n => `${n === 1 ? 'was' : 'were'} not found`,
+      why: 'The file was deleted, moved or renamed. It stays in your library until you remove it on the Library '
+        + 'page, and comes back by itself when a scan finds it.' },
+    changed: { label: 'Changed since the last scan', said: () => 'changed since the last scan',
+      why: 'Tap Scan for new, and Sautium reads it again.' },
+    short: { label: 'Ends too early', said: n => `${n === 1 ? 'ends' : 'end'} too early`,
+      why: 'The file holds less music than it says, as a copy that was cut short does. Copy it again from where '
+        + 'you got it.' },
+    no_decode: { label: 'Could not be decoded', said: () => 'could not be decoded',
+      why: 'The file is damaged, or it is not what its name says. Copy it again from where you got it.' },
+    no_address: { label: 'No fingerprint', said: n => `${n === 1 ? 'has' : 'have'} no fingerprint`,
+      why: 'Sautium knows a recording by its fingerprint and could not make one of this file, so it keeps no '
+        + 'analysis of it. A later version of Sautium tries again.' },
+    too_short: { label: 'Shorter than 10 seconds', said: n => `${n === 1 ? 'is' : 'are'} shorter than 10 seconds`,
+      why: 'Too short to analyse. Nothing is wrong with the file.' },
+  };
   const leftOutTotal = counts => Object.values(counts).reduce((sum, n) => sum + n, 0);
   // Every reason with its count; `most` of them, the most frequent, and the
   // rest as one sum
-  function leftOutWords(counts, most = Infinity) {
-    let told = Object.entries(counts).map(([reason, n]) => [n, LEFT_OUT[reason].said(n)]);
+  function leftOutWords(counts, most = Infinity, reasons = LEFT_OUT) {
+    let told = Object.entries(counts).map(([reason, n]) => [n, reasons[reason].said(n)]);
     if (told.length > most) {
       told.sort((a, b) => b[0] - a[0]);
       const rest = told.slice(most).reduce((sum, [n]) => sum + n, 0);
@@ -19966,12 +19999,12 @@
   function _rereadLine(r) {
     if (!r) return '';
     const count = n => `${fmtNum(n)} ${n === 1 ? 'track' : 'tracks'}`;
-    const unread = r.failed ? ` ${count(r.failed)} could not be read.` : '';
     if (r.stopping) return 'Finishing the tracks under way…';
-    if (r.running) return `${fmtNum(r.done)} of ${count(r.total)} read again.${unread}${r.line ? ` ${r.line}` : ''}`;
+    const later = r.waiting ? ` ${count(r.waiting)} ${r.waiting === 1 ? 'is' : 'are'} left for later.` : '';
+    if (r.running) return `${fmtNum(r.done)} of ${count(r.total)} read again.${later}${r.line ? ` ${r.line}` : ''}`;
     const one = r.tracks === 1;
-    if (r.on) return `${count(r.tracks)} could not be read now. Sautium tries ${one ? 'it' : 'them'} again when your library changes or when it starts.`;
-    return `${count(r.tracks)} ${one ? 'has' : 'have'} the key and tempo an earlier version read: the key was wrong more often, the tempo less exact. On: this machine reads ${one ? 'its file' : 'their files'} again in the background, never while HQPlayer plays.${unread}`;
+    if (r.on) return `${count(r.tracks)} ${one ? 'waits: its file' : 'wait: their files'} could not be opened, or there was too little free memory. Sautium tries ${one ? 'it' : 'them'} again when your library changes or when it starts.`;
+    return `${count(r.tracks)} ${one ? 'has' : 'have'} the key and tempo an earlier version read: the key was wrong more often, the tempo less exact. On: this machine reads ${one ? 'its file' : 'their files'} again in the background, never while HQPlayer plays.`;
   }
   // as Recognise instruments' switch: a payload paints it once no write of
   // this tab is in flight, unless it was asked for before a tap
@@ -21478,9 +21511,11 @@
   async function paintBackupLine(root) {
     const line = root.querySelector('[data-backup-line]');
     if (!line) return;
+    const fresh = claimFresh('profile.backup');
     try {
       const r = await fetch('/api/backup');
-      if (r.ok) line.textContent = backupLine(await r.json());
+      const b = r.ok ? await r.json() : null;
+      if (b && fresh()) line.textContent = backupLine(b);
     } catch (_) { /* the row keeps its last line */ }
   }
   const BACKUP_PHASES = { starting: 'Starting…', counting: 'Counting what there is…',
@@ -25106,7 +25141,8 @@
   // of albums it found again elsewhere — counted apart, since a copy that
   // goes is not music that goes — and the images whose cue sheet gives no
   // track any more (`uncut`): their files are there. "away": the owner's removal of the copies
-  // that are away, which takes their albums when nothing else holds them.
+  // that are away, which takes their albums when nothing else holds them, and
+  // of the files away while their album is here (`files_away`).
   // "folder": "Forget this disk (folder) and its albums" — what it alone
   // holds, its disk out or in (LIBRARY-FOLDERS-1 §4.4), or the copies under
   // no folder ("Elsewhere"). A plan of one folder (a folder's Rescan, its
@@ -25118,7 +25154,8 @@
   function _prunePlanTitle(p) {
     if (p.kind === 'folder') return p.elsewhere ? 'Forget the albums elsewhere?'
       : `Forget ${_planPlace(p)} and its albums?`;
-    if (p.kind === 'away') return 'Remove albums that are away?';
+    if (p.kind === 'away') return !p.files_away ? 'Remove albums that are away?'
+      : p.albums || p.copies ? 'Remove what is away?' : 'Remove files that are away?';
     return p.files ? 'Remove missing files?' : p.copies ? 'Remove the old copies?'
       : 'Remove tracks their cue sheet no longer names?';
   }
@@ -25144,12 +25181,14 @@
       const gone = [];
       if (p.albums) gone.push(_count(p.albums, 'album', 'albums'));
       if (p.copies) gone.push(_count(p.copies, 'album copy (its album stays)', 'album copies (their albums stay)'));
+      const albums = gone.length > 0;
+      if (p.files_away) gone.push(_count(p.files_away, 'file of an album that stays', 'files of albums that stay'));
       // the copies under no folder: no scan walks them, so they come back
       // only with their folder added again
       return (p.elsewhere
-          ? 'These albums are from a folder no longer in your library, and their files were not found at the last Rescan.'
-          : `The files of these albums were not found${p.name ? ` in ${_planPlace(p)}` : ''} at the last Rescan.`)
-        + ` Removing them deletes ${_listed(gone.concat(also.map(x => x + ' that nothing else holds')))}.`
+          ? `${albums ? 'These albums are from a folder no longer in your library, and their files' : 'These files are from a folder no longer in your library, and'} were not found at the last scan.`
+          : `${albums ? `The files of these albums${p.files_away ? ', and files of others,' : ''}` : 'These files'} were not found${p.name ? ` in ${_planPlace(p)}` : ''} at the last scan.`)
+        + ` If you remove them, your library loses ${_listed(gone.concat(also.map(x => x + ' that nothing else holds')))}. Nothing on your disks is deleted.`
         + (p.albums ? ' Tracks you have played or analysed stay, without their album.'
                     : ' Tracks you have played or analysed stay.')
         + (p.elsewhere
@@ -25172,13 +25211,17 @@
     return lines.join(' ');
   }
   let _prunePlanOpen = false;
-  // The Away row's count: the copies away, and of them the albums no other
-  // copy holds (lib.away.albums) — what a removal takes with them.
+  // What is away, of a place or in all: whole copies, and files whose copy is
+  // here
+  const _awayOf = (copies, files, one = 'album', many = 'albums') => _listed(
+    [...(copies ? [_count(copies, one, many)] : []), ...(files ? [_count(files, 'file', 'files')] : [])]);
+  // The Away row's count, and of the copies the albums no other copy holds
+  // (lib.away.albums) — what a removal takes with them.
   function _awayCount(away) {
-    const copies = `${_count(away.copies, 'copy', 'copies')} away`;
-    return away.albums
-      ? `${copies} — ${_count(away.albums, 'album has', 'albums have')} no other copy`
-      : `${copies} — each album has another copy`;
+    const held = `${_awayOf(away.copies, away.files, 'copy', 'copies')} away`;
+    return !away.copies ? held
+      : away.albums ? `${held} — ${_count(away.albums, 'album has', 'albums have')} no other copy`
+      : `${held} — each album has another copy`;
   }
   // The yeses this tab sent (plan id → kind) until the run that answers one
   // ends: a removal the node refused when it looked — the folder gone
@@ -25256,15 +25299,18 @@
   // under a folder of the library on one (folder.pullable).
   const SAFE_TO_PULL = 'Sautium only reads this disk and writes nothing to it. '
     + 'You can unplug it at any time.';
-  // A place's copies away (a folder's `away_copies`, Elsewhere's), each an
-  // album's folder whose files the last Rescan did not find: its line, and
-  // its own removal (FOLDER-AWAY-1, the owner's words).
-  const _awayLine = n => (n ? `<div class="folder-away">${escapeProfileHtml(_count(n, 'album', 'albums'))} away</div>` : '');
-  const _removeAwayLabel = n => (n === 1 ? 'Remove the album away' : `Remove the ${fmtNum(n)} albums away`);
+  // What a place has away (a folder's `away_copies` and `away_files`,
+  // Elsewhere's): the albums' folders whose files the last scan did not find,
+  // and the files it did not find of the others. Its line, and its own
+  // removal (FOLDER-AWAY-1).
+  const _holdsAway = p => !!(p.away_copies || p.away_files);
+  const _awayLine = p => (_holdsAway(p) ? `<div class="folder-away">${escapeProfileHtml(_awayOf(p.away_copies, p.away_files))} away</div>` : '');
+  const _removeAwayLabel = (copies, files) => ((copies || 0) + (files || 0) === 1
+    ? `Remove the ${copies ? 'album' : 'file'} away` : `Remove the ${_awayOf(copies, files)} away`);
   // A folder's row. `streams`: what its albums do while it is out — stream
   // where this node streams, else wait (lib.streams). Its acts, by use: its
   // Rescan (only where the library has `several` folders — with one it is
-  // the library's own), the removal of its copies away, Forget. The first
+  // the library's own), the removal of what it has away, Forget. The first
   // two are offered while no scan runs (`idle`, the Away row's rule), and
   // wait while the folder is out (paintLibraryFolders); Forget asks nothing
   // of the folder's state.
@@ -25283,8 +25329,8 @@
     const acts = [
       idle && several && id !== null
         ? `<button class="profile-btn secondary" type="button" data-action="rescan-folder" data-folder-id="${id}">Rescan</button>` : '',
-      idle && f.away_copies && id !== null
-        ? `<button class="profile-btn secondary" type="button" data-action="remove-folder-away" data-folder-id="${id}">${_removeAwayLabel(f.away_copies)}</button>` : '',
+      idle && _holdsAway(f) && id !== null
+        ? `<button class="profile-btn secondary" type="button" data-action="remove-folder-away" data-folder-id="${id}">${_removeAwayLabel(f.away_copies, f.away_files)}</button>` : '',
       f.forgettable
         ? `<button class="profile-btn secondary" type="button" data-action="forget-folder" data-folder-id="${id}">Forget this ${what} and its albums</button>` : '',
     ].join('');
@@ -25294,7 +25340,7 @@
           <span class="row-stack-label"><span class="status-dot ${f.connected ? 'green' : 'dim'}"></span>${escapeProfileHtml(head)}${under ? `<span class="folder-under">${escapeProfileHtml(under)}</span>` : ''}</span>
         </div>
         <div class="row-stack-value">${f.connected ? '' : `<span class="folder-state">${f.refused ? 'Cannot be read' : 'Not connected'} · </span>`}<span class="folder-counts">${escapeProfileHtml(counts)}</span></div>
-        ${_awayLine(f.away_copies)}
+        ${_awayLine(f)}
         ${sub ? `<div class="row-stack-sub">${escapeProfileHtml(sub)}</div>` : ''}
         ${acts ? `<div class="folder-actions">${acts}</div>` : ''}
       </div>`;
@@ -25317,16 +25363,16 @@
         </div>
       </div>`;
   }
-  // The copies under no folder: their copies away go with no folder to
+  // The copies under no folder: what is away of them goes with no folder to
   // wait for; nothing of them is walked, so no Rescan.
   function _elsewhereRow(e, idle = true) {
-    const remove = idle && e.away_copies
-      ? `<button class="profile-btn secondary" type="button" data-action="remove-elsewhere-away">${_removeAwayLabel(e.away_copies)}</button>` : '';
+    const remove = idle && _holdsAway(e)
+      ? `<button class="profile-btn secondary" type="button" data-action="remove-elsewhere-away">${_removeAwayLabel(e.away_copies, e.away_files)}</button>` : '';
     return `
       <div class="form-row stacked folder-row is-out">
         <div class="row-stack"><span class="row-stack-label">Elsewhere</span></div>
         <div class="row-stack-value"><span class="folder-counts">${escapeProfileHtml(`${_count(e.albums, 'album', 'albums')} · ${_count(e.tracks, 'track', 'tracks')}`)}</span></div>
-        ${_awayLine(e.away_copies)}
+        ${_awayLine(e)}
         <div class="row-stack-sub">Albums from a folder no longer in your library.</div>
         <div class="folder-actions">${remove}<button class="profile-btn secondary" type="button" data-action="forget-elsewhere">Forget them</button></div>
       </div>`;
@@ -25349,24 +25395,25 @@
         ${add}
       </section>`;
   }
-  // The places whose copies away can go now — each folder that answers and
-  // holds some, and Elsewhere — and how many copies they hold: the Away
+  // The places whose copies and files away can go now — each folder that
+  // answers and holds some, and Elsewhere — and how many they hold: the Away
   // row's button is theirs, drawn where two or more can go (with one, its
   // own row's button alone) and counting what its question will (the
   // owner's Q3: "Remove all 4 albums away" while 2 of 6 wait).
   function _awayNow(lib) {
-    const held = (lib.folders || []).filter(f => f.connected && f.away_copies).map(f => f.away_copies)
-      .concat(lib.elsewhere && lib.elsewhere.away_copies ? [lib.elsewhere.away_copies] : []);
-    return { places: held.length, copies: held.reduce((a, b) => a + b, 0) };
+    const held = (lib.folders || []).filter(f => f.connected).concat(lib.elsewhere || []).filter(_holdsAway);
+    return { places: held.length, copies: held.reduce((n, p) => n + (p.away_copies || 0), 0),
+             files: held.reduce((n, p) => n + (p.away_files || 0), 0) };
   }
-  // drawn with two places, so two copies or more; a wake while a worker runs
-  // may leave one before the screen is drawn again
-  const _removeAllLabel = n => (n === 1 ? 'Remove the album away' : `Remove all ${fmtNum(n)} albums away`);
+  // drawn with two places, so two or more; a wake while a worker runs may
+  // leave one before the screen is drawn again
+  const _removeAllLabel = now => ((now.copies || now.files) === 1      // no "all 1 album"
+    ? _removeAwayLabel(now.copies, now.files) : `Remove all ${_awayOf(now.copies, now.files)} away`);
   // Scan for new and Rescan wait while no folder of the library answers —
   // the node refuses a scan then; a folder's Rescan and its removal of what
   // is away while that folder is out. The Away row's Remove says what can go
-  // now, with the line saying how many wait (`away.waiting`) for a disk that
-  // is out, how many for a folder the system refuses; the screen is drawn
+  // now, with the line saying how many wait for a disk that is out, how many
+  // for a folder the system refuses; the screen is drawn
   // again when its places change, and
   // until then (a wake while a worker runs) a Remove left with nothing to
   // take waits.
@@ -25380,20 +25427,21 @@
       const out = !answers.has(btn.dataset.folderId);
       if (btn.disabled !== out) btn.disabled = out;
     });
-    const away = lib.away || {};
-    const now = _awayNow(lib).copies;
+    const now = _awayNow(lib);
     const remove = document.querySelector('[data-action="remove-away"]');
     if (remove) {
-      if (now && remove.textContent !== _removeAllLabel(now)) remove.textContent = _removeAllLabel(now);
-      if (remove.disabled !== !now) remove.disabled = !now;
+      if (now.places && remove.textContent !== _removeAllLabel(now)) remove.textContent = _removeAllLabel(now);
+      if (remove.disabled !== !now.places) remove.disabled = !now.places;
     }
     const awayWhy = document.querySelector('[data-away-why]');
     if (awayWhy) {
-      const unread = folders.reduce((n, f) => n + (!f.connected && f.refused ? f.away_copies : 0), 0);
-      const line = [[(away.waiting || 0) - unread, 'a disk that is not connected'],
-                    [unread, 'a folder Sautium cannot read']]
-        .filter(([n]) => n > 0)
-        .map(([n, what]) => `${_count(n, 'copy waits', 'copies wait')} for ${what}.`).join(' ');
+      const sum = (out, what) => out.reduce((n, f) => n + (f[what] || 0), 0);
+      const line = [[folders.filter(f => !f.connected && !f.refused), 'a disk that is not connected'],
+                    [folders.filter(f => !f.connected && f.refused), 'a folder Sautium cannot read']]
+        .map(([out, what]) => [sum(out, 'away_copies'), sum(out, 'away_files'), what])
+        .filter(([copies, files]) => copies + files)
+        .map(([copies, files, what]) => `${_awayOf(copies, files, 'copy', 'copies')} ${copies + files === 1 ? 'waits' : 'wait'} for ${what}.`)
+        .join(' ');
       if (awayWhy.textContent !== line) awayWhy.textContent = line;
       awayWhy.hidden = !line;
     }
@@ -25648,15 +25696,15 @@
       : `${lead}<div class="placeholder">None is shown yet.</div>`);
   }
 
-  /* Files not added — #more/files-not-added: what the scans met and did not
-     take (GET /api/settings/library/left-out), by reason and folder, a
-     folder opened by its row. Read again as the notice moves, the folders a
-     person opened open still. */
-  async function renderFilesNotAdded(root) {
-    const body = sectionFrame(root, 'Files not added', { back: 'more/library' });
-    const subs = sectionSubs('files-not-added', body);
-    const standing = () => JSON.stringify(notices.get('library.left_out'));
-    let drawn = null;
+  /* A page of files by reason and folder (backend left_out.by_folder), a
+     folder opened by its row. `page`: its hash, title and url, the words of
+     its reasons, the line on top, and what is said where there is none.
+     Returns { subs, read }: read again when the list moved, the folders a
+     person opened open still, and nothing drawn where it says the same. */
+  function filesByReason(root, page) {
+    const body = sectionFrame(root, page.title, { back: 'more/library' });
+    const subs = sectionSubs(page.hash, body);
+    let drawn = null, reading = false, moved = false;
     const paint = said => {
       const open = new Set([...body.querySelectorAll('details[open]')].map(el => el.dataset.folder));
       const places = new Set(said.reasons.flatMap(g => g.folders.map(f => f.place)));
@@ -25672,31 +25720,67 @@
           </details>`;
       };
       const group = g => settingsGroup({
-        label: `${LEFT_OUT[g.reason].label} · ${fmtNum(g.files)}`,
-        rows: `<div class="form-row stacked"><div class="row-stack-sub">${LEFT_OUT[g.reason].why}${g.empty ? ` ${LEFT_OUT_EMPTY_SHEET}` : ''}</div></div>`
+        label: `${page.reasons[g.reason].label} · ${fmtNum(g.files)}`,
+        rows: `<div class="form-row stacked"><div class="row-stack-sub">${page.reasons[g.reason].why}${g.empty ? ` ${LEFT_OUT_EMPTY_SHEET}` : ''}</div></div>`
           + g.folders.map(f => folderRow(g, f)).join(''),
         line: g.more_folders ? `<div class="helper-line">and ${fmtNum(g.more_folders)} more folder${g.more_folders === 1 ? '' : 's'}</div>` : '' });
       paintBody(body, said.reasons.length
-        ? '<div class="helper-line">These files are in your music folders and not in your library. Put right what is said '
-          + 'here, and the next scan adds them.</div>' + said.reasons.map(group).join('')
-        : '<div class="placeholder">Every music file the scans found is in your library.</div>');
+        ? `<div class="helper-line">${page.lead}</div>${said.reasons.map(group).join('')}`
+        : `<div class="placeholder">${page.none}</div>`);
     };
     const read = async () => {
-      const at = standing();
-      if (at === drawn) return;
-      drawn = at;
-      let said = null;
-      try {
-        const r = await fetch('/api/settings/library/left-out');
-        if (r.ok) said = await r.json();
-      } catch (e) { console.warn('Files not added: not read', e); }
-      if (subs.aborted || at !== drawn) return;      // the list moved while this was read
-      if (said) paint(said);
-      else paintBody(body, '<div class="placeholder">Could not load the list.</div>');
+      moved = true;                       // while one read is out: it is read once more
+      if (reading) return;
+      reading = true;
+      while (moved && !subs.aborted) {
+        moved = false;
+        let said = null;
+        try {
+          const r = await fetch(page.url);
+          if (r.ok) said = await r.json();
+        } catch (e) { console.warn(`${page.title}: not read`, e); }
+        if (subs.aborted || drawn === JSON.stringify(said)) continue;
+        drawn = JSON.stringify(said);
+        if (said) paint(said);
+        else paintBody(body, '<div class="placeholder">Could not load the list.</div>');
+      }
+      reading = false;
     };
-    const moved = subs.live(read);
+    return { subs, read };
+  }
+
+  /* Files not added — #more/files-not-added: what the scans met and did not
+     take. Read again as the notice moves. */
+  async function renderFilesNotAdded(root) {
+    const { subs, read } = filesByReason(root, {
+      hash: 'files-not-added', title: 'Files not added', url: '/api/settings/library/left-out', reasons: LEFT_OUT,
+      lead: 'These files are in your music folders and not in your library. Put right what is said here, and the next '
+        + 'scan adds them.',
+      none: 'Every music file the scans found is in your library.',
+    });
+    const standing = () => JSON.stringify(notices.get('library.left_out'));
+    let at = standing();
+    const moved = subs.live(async () => {
+      if (at === standing()) return;
+      at = standing();
+      await read();
+    });
     window.addEventListener('sautium:notices-changed', moved);
     subs.add({ abort: () => window.removeEventListener('sautium:notices-changed', moved) });
+    await read();
+  }
+
+  /* Files not analysed — #more/files-not-analysed: the files of the library
+     that cannot be analysed now. Read again at the Library's word. */
+  async function renderFilesNotAnalysed(root) {
+    const { subs, read } = filesByReason(root, {
+      hash: 'files-not-analysed', title: 'Files not analysed', url: '/api/settings/library/not-analysed',
+      reasons: NOT_ANALYSED,
+      lead: 'These files are in your library, but Sautium cannot analyse them now, so it leaves them out of the '
+        + 'counts under Enrichment. Put right what is said here, and the next scan reads them again.',
+      none: 'Every file here is analysed, or will be.',
+    });
+    subs.add(libraryWake.on(subs.live(read)));
     await read();
   }
 
@@ -25740,26 +25824,27 @@
       </div>
     `;
 
-    // Copies a Rescan found none of the files of stay in the library, away,
-    // until they come back or the owner removes them — on their folder's row
-    // (Elsewhere's), here all at once where two places or more can go now,
-    // or at the Rescan's question for a copy whose album another copy holds.
+    // Copies a scan found none of the files of, and files it did not find of
+    // others, stay in the library, away, until they come back or the owner
+    // removes them — on their folder's row (Elsewhere's), here all at once
+    // where two places or more can go now, or at the Rescan's question for a
+    // copy whose album another copy holds.
     const away = lib.away || {};
     const awayNow = _awayNow(lib);
     const summed = awayNow.places > 1;
-    const awayRow = !away.copies ? '' : `<section class="settings-group">
+    const awayRow = !away.copies && !away.files ? '' : `<section class="settings-group">
       <div class="form-group">
         <div class="form-row stacked">
           <div class="row-stack">
             <span class="row-stack-label">Away</span>
             <span class="row-stack-value" data-library-away>${escapeProfileHtml(_awayCount(away))}</span>
           </div>
-          <div class="row-stack-sub">Their files were not found at the last Rescan. They stay in your library until you remove them${summed ? '' : ' under Music folders'}, and come back by themselves when a scan finds their files.</div>
+          <div class="row-stack-sub">${away.copies ? 'Their files' : 'They'} were not found at the last scan. They stay in your library until you remove them${summed ? '' : ' under Music folders'}, and come back by themselves when a scan finds ${away.copies ? 'their files' : 'them'}.</div>
         </div>
       </div>
       ${scanRunning || !summed ? '' : `
       <div class="btn-row single">
-        <button class="btn btn-secondary" data-action="remove-away">${_removeAllLabel(awayNow.copies)}</button>
+        <button class="btn btn-secondary" data-action="remove-away">${_removeAllLabel(awayNow)}</button>
       </div>
       <div class="helper-line" data-away-why hidden></div>`}
     </section>`;
@@ -25898,6 +25983,7 @@
             </div>
           </div></section>`}
         ${noticeState('left-out')}
+        <div data-not-analysed style="display:contents">${_notAnalysedRow(lib.not_analysed)}</div>
 
         ${libraryStats}
         ${emptyState}
@@ -25917,6 +26003,9 @@
     onAction('[data-notice-state="left-out"]', e => {
       if (e.target.closest('[data-action="files-not-added"]')) navigate('more/files-not-added');
     });
+    onAction('[data-not-analysed]', e => {
+      if (e.target.closest('[data-action="files-not-analysed"]')) navigate('more/files-not-analysed');
+    });
     onAction('[data-action="add-folder"]', () => openMusicFolderSheet(() => render()));
     onAction('[data-action="choose-on-disk"]', e => openMusicFolderSheet(() => render(), e.currentTarget.dataset.path));
     onAction('[data-action="add-disk"]', e => onceInFlight(e.currentTarget, async () => {
@@ -25924,8 +26013,8 @@
       if (refused) notices.toast({ kind: 'error', key: 'library.folders', title: 'Not added', text: escapeProfileHtml(refused) });
       render();
     }));
-    // "Forget this disk (folder) and its albums", a place's removal of its
-    // copies away and the Away row's of all: the node plans it, and the plan
+    // "Forget this disk (folder) and its albums", a place's removal of what it
+    // has away and the Away row's of all: the node plans it, and the plan
     // is asked as every removal is (_askPrunePlan); a refusal is a toast
     const planRemoval = (url, title) => e => onceInFlight(e.currentTarget, async () => {
       const r = await fetch(url, { method: 'POST' });
@@ -26037,6 +26126,21 @@
       if (lib.last_scan_at) set('[data-library-last-scan-at]', fmtAbs(lib.last_scan_at));
     }
     set('[data-library-away]', _awayCount(lib.away || {}));
+    const notAnalysed = root.querySelector('[data-not-analysed]');
+    if (notAnalysed) {
+      const row = _notAnalysedRow(lib.not_analysed);
+      if (notAnalysed.dataset.drawn !== row) { notAnalysed.innerHTML = row; notAnalysed.dataset.drawn = row; }
+    }
+  }
+  // The files of the library with no analysis and why (backend
+  // not_analysed.counts), and the way to their page
+  function _notAnalysedRow(counts) {
+    return !counts || !Object.keys(counts).length ? '' : settingsGroup({ rows: `
+      <div class="form-row stacked is-clickable notice-row" data-action="files-not-analysed" role="button" tabindex="0">
+        <div class="row-stack"><span class="row-stack-label">Files not analysed</span>
+          <span class="form-actions"><span class="form-value">${fmtNum(leftOutTotal(counts))}</span><span class="link-chev">${PROFILE_ICONS.chev}</span></span></div>
+        <div class="row-stack-sub">${leftOutWords(counts, Infinity, NOT_ANALYSED)}.</div>
+      </div>` });
   }
 
   // What decides the Library screen's structure beyond its workers and its
@@ -26045,9 +26149,9 @@
   // the drawn screen (data-library-drawn) so a wake can tell.
   function _libraryDrawn(lib) {
     return encodeURIComponent(JSON.stringify([
-      (lib.folders || []).map(f => [f.id, f.connected, f.refused, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies]),
+      (lib.folders || []).map(f => [f.id, f.connected, f.refused, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies, f.away_files]),
       (lib.new_disks || []).map(d => [d.path, d.audio_files]), lib.elsewhere || null, !!lib.streams,
-      ((lib.away || {}).copies || 0) > 0, !!lib.last_scan_at, _libraryAnalyses(lib)]));
+      _holdsAway({ away_copies: (lib.away || {}).copies, away_files: (lib.away || {}).files }), !!lib.last_scan_at, _libraryAnalyses(lib)]));
   }
 
   // Whether "Analyse library" has its place here: the node runs its models, or

@@ -124,6 +124,9 @@ OWED_COMMANDS = frozenset({"PlaylistAdd"})
 # What changes HQPlayer's playlist: none goes while an add is owed — the add
 # lands behind what HQPlayer holds when it is carried out
 PLAYLIST_EDITS = frozenset({"PlaylistAdd", "PlaylistClear", "PlaylistRemove"})
+# How many playlists the node's unanswered edits may leave possible (each may
+# have been carried out or not) before what it left is not known
+MAX_LISTINGS = 4
 # A failed connect fails the next ones at its address fast for this long: a
 # stalled control port would otherwise make every reconnect wait out the
 # connect timeout. Another address is dialled at once.
@@ -573,6 +576,19 @@ class _LateStop:
             link._let_go_if_undriven()
 
 
+def _listings_after(listings: list, edit: str, attributes: Dict[str, str]) -> list:
+    """What an edit HQPlayer carries out makes of each of `listings`
+    (HqpLink.listings)."""
+    if edit == "PlaylistClear":
+        return []               # it spares the entry HQPlayer plays: which, is not known here
+    if edit == "PlaylistRemove":
+        at = int(attributes["index"])
+        return [held[:at - 1] + held[at:] for held in listings]
+    if attributes.get("clear") == "1":
+        return [[attributes["uri"]]]
+    return [held + [attributes["uri"]] for held in listings]
+
+
 class _Owed:
     """The answer HQPlayer owes to an add this node gave up waiting for
     (HQPlayerClient `owed`). HQPlayer opens what a PlaylistAdd names before
@@ -1011,6 +1027,13 @@ class HqpLink:
         # after it (link_for): another HQPlayer was chosen meanwhile, and this
         # one keeps its playlist all the while
         self.left: frozenset = frozenset()
+        # HQPlayer's playlist entry by entry as the node's own edits left it,
+        # each URI as handed: begun by an add that clears, moved by the answer
+        # to each edit, never by a playlist read (left_so). More than one
+        # while an edit went unanswered; none while it is not known — nothing
+        # handed since the node started, a run on a connection of its own, a
+        # clear that spares the entry playing. Handed on as `left` is
+        self.listings: list = []
         self._state_lock = threading.Lock()
         self._late_stop: Optional[_LateStop] = None
         # The add HQPlayer owes (_Owed), until its answer or its connection's
@@ -1668,6 +1691,15 @@ class HqpLink:
 
     # -- the add HQPlayer owes (_Owed) -------------------------------------------------
 
+    def left_so(self, uris: list) -> bool:
+        """Is `uris`, HQPlayer's playlist as read, exactly what the node's own
+        edits left there? Any other holds somebody's edit, and what the node
+        left is not known from then on, till it hands the queue over whole."""
+        if uris in self.listings:
+            return True
+        self.listings = []
+        return False
+
     def owe(self, command: str, attributes: Dict[str, str], sock: socket.socket,
             buffer: bytes) -> None:
         """The client gave up waiting for the answer to an add (OwedAnswers):
@@ -1777,6 +1809,11 @@ class HqpLink:
             b.poke()
 
     def _route_outcome(self, outcome) -> None:
+        edit = outcome.during or outcome.command
+        if edit in PLAYLIST_EDITS and outcome.result != "Error" and outcome.sent is not None:
+            after = _listings_after(self.listings, edit, outcome.attributes)
+            after = after if not outcome.failed else self.listings + after
+            self.listings = after if len(after) <= MAX_LISTINGS else []
         b = self.attached
         if b is not None:
             b._on_outcome(outcome)
@@ -1899,6 +1936,7 @@ class HqpLink:
     def reclaim(self) -> None:
         with self._state_lock:
             self.lent = False
+            self.listings = []
 
     def retire(self, why: str) -> None:
         """Another HQPlayer was chosen: the backend still attached here sends
@@ -2172,7 +2210,7 @@ def link_for(host: str, port: int) -> HqpLink:
             closed, link = link, HqpLink(key, host, port)
             _links[key] = link
             if closed is not None:
-                link.left = closed.left
+                link.left, link.listings = closed.left, closed.listings
             if _closed_why is not None:
                 link.close(_closed_why)
         return link

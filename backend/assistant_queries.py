@@ -22,7 +22,7 @@ import psycopg2.errors
 import outside_text
 from ensemble_instruments import present_instruments
 from hqplayer_client import format_time
-from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, SearchTooLong, Typed, best_rip_order, owned_rank
+from sql_queries import ARTIST_OWNED, OWNED_IDS, Match, SearchTooLong, Typed, TypedAlbum, best_rip_order, owned_rank
 
 # Lexical candidate sources, each behind its trigram GIN index (`%` — a bare
 # `similarity(col, q) > x` cannot use one and seq-scans 3M rows). A name and a
@@ -59,8 +59,8 @@ def _artist_match(typed: Typed) -> str:
               f"CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS has OFFSET 0) own")}"""
 
 
-def _album_match(typed: Typed) -> str:
-    return _titled(typed.title("al.title_latin", "al.title"), "album", "al", 25)
+def _album_match(typed: TypedAlbum) -> str:
+    return _titled(typed.album("al"), "album", "al", 25)
 
 
 def _track_match(typed: Typed) -> str:
@@ -100,7 +100,7 @@ _ITS_ALBUMS = """
 # (if any — a local rip or a copy in the HQPlayer's library, the one the active
 # output opens natively first: param hqp_id) and the tracklist
 # row that carries a not-owned track's album, length and cover. `here` is the
-# copy's own row alone (not away): the MCP server is a process of its own and
+# file's and its copy's rows alone (not away): the MCP server is a process of its own and
 # holds no record of which folders answer (scanner.gone_prefixes) — the play
 # routes its tools call read each slot's way in themselves.
 _OWN_LATERAL = f"""
@@ -109,7 +109,8 @@ _OWN_LATERAL = f"""
                f.is_lossless, f.track_number, f.disc_number, f.sample_rate, f.bit_depth,
                f.file_path, al.id AS album_id, al.title AS album, al.release_year
         FROM (
-            SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since IS NULL AS here,
+            SELECT mf.id, av.location, av.hqp_endpoint_id,
+                   (av.absent_since IS NULL AND mf.absent_since IS NULL) AS here,
                    mf.album_variant_id, mf.cover_id, mf.duration_seconds, mf.is_lossless,
                    mf.track_number, mf.disc_number, mf.sample_rate, mf.bit_depth, mf.file_path
             FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
@@ -484,7 +485,7 @@ def search_tracks(q, query: str = "", artist: str = "", album: str = "",
             cand.append(_ALB_TRACKS)
         else:
             filters.append(f"""EXISTS (SELECT 1 FROM ({_ITS_ALBUMS}) its JOIN albums al ON al.id = its.album_id
-                WHERE {typed.title("al.title_latin", "al.title").retrieve})""")
+                WHERE {typed.album("al").retrieve})""")
 
     if genre:
         params["genre_like"] = f"%{genre}%"
@@ -783,7 +784,7 @@ def queued_not_playing(detail) -> str | None:
     return None
 
 
-def _typed(q: str, key: str) -> Typed:
+def _typed(q: str, key: str) -> TypedAlbum:
     """`q` as Discovery reads it, its clauses' parameters beginning with
     `key`. The transliterator is imported lazily: the MCP surface can run in
     an environment without anyascii, where an ASCII query still matches and
@@ -794,4 +795,4 @@ def _typed(q: str, key: str) -> Typed:
         ql = latinize(q)
     except ImportError:
         ql = " ".join(re.findall("[a-z0-9]+", q.lower().replace("'", "")))
-    return Typed(q, (ql or "")[:255] or None, key, "psycopg")
+    return TypedAlbum(q, (ql or "")[:255] or None, key, "psycopg")

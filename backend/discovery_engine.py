@@ -33,7 +33,8 @@ import track_similarity
 import zero_shot
 from desktop.machine_tier import usable_cores
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_LATIN, ARTIST_OWNED, OWNED_IDS, QUALITY_GATE, YEAR_GATE,
-                         Typed, best_rip_order, loose_artist, owned_rank, quality_params, year_params)
+                         TypedAlbum, album_artist, best_rip_order, loose_artist, owned_rank, quality_params,
+                         year_params)
 from uuid_utils import artist_uuid
 
 _VA_ID = str(artist_uuid("Various Artists"))
@@ -69,14 +70,13 @@ ENTITIES: dict[str, EntityDef] = {
     "album":  EntityDef("album", "al.id", "al.title", "albums al",
                         "al.release_year DESC NULLS LAST, al.title",
                         surface=", al.release_year AS year, al.cover_url, "
-                        "(SELECT a.name FROM album_artists aa JOIN artists a ON a.id=aa.artist_id "
-                        "WHERE aa.album_id=al.id AND aa.role='primary' LIMIT 1) AS artist, "
+                        f"{album_artist('al')} AS artist, "
                         "EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id=al.id) AS is_owned, "
                         "(SELECT mf.cover_id::text FROM album_variants av JOIN media_files mf "
                         "ON mf.album_variant_id=av.id WHERE av.album_id=al.id AND mf.cover_id IS NOT NULL "
                         "LIMIT 1) AS cover_id, "
                         "(SELECT mf.id FROM album_variants av JOIN media_files mf ON mf.album_variant_id=av.id "
-                        "WHERE av.album_id=al.id ORDER BY (av.absent_since IS NOT NULL), "
+                        "WHERE av.album_id=al.id ORDER BY (COALESCE(mf.absent_since, av.absent_since) IS NOT NULL), "
                         "mf.disc_number NULLS FIRST, mf.track_number "
                         f"LIMIT 1) AS media_file_id, {loose_artist('al')} AS loose_artist_id"),
     # Genre is a CATEGORY level above the containment chain: reachable as a
@@ -99,7 +99,7 @@ ENTITIES: dict[str, EntityDef] = {
                         # a copy that is away last: a tap plays this file
                         "(SELECT mf.id FROM media_files mf JOIN album_variants av "
                         "ON av.id = mf.album_variant_id WHERE mf.track_id=t.id "
-                        f"ORDER BY (av.absent_since IS NOT NULL), {best_rip_order('mf')} "
+                        f"ORDER BY (COALESCE(mf.absent_since, av.absent_since) IS NOT NULL), {best_rip_order('mf')} "
                         "LIMIT 1) AS media_file_id, "
                         # 'local' when a file is here, 'hqplayer' when only the
                         # HQPlayer's library holds it (the UI's held-row contract).
@@ -239,9 +239,9 @@ _LOOSE_NAMED = (
     "WHERE laa.album_id = al.id AND laa.role = 'primary')")
 
 
-def _typed(q: str) -> Typed:
+def _typed(q: str) -> TypedAlbum:
     from transliterate import latinize
-    return Typed(q, (latinize(q) or "")[:255] or None)
+    return TypedAlbum(q, (latinize(q) or "")[:255] or None)
 
 
 def _text_tool(q: str) -> Tool:
@@ -269,7 +269,7 @@ def _text_tool(q: str) -> Tool:
     and its score equals a prefix's 0.85, below an exact name's 1.0."""
     typed = _typed(q)
     artist = typed.name("a.name_latin", "a.name")
-    album = typed.title("al.title_latin", "al.title")
+    album = typed.album("al")
     track = typed.title("t.title_latin", "t.title")
     sources = [
         Source("artist_name", "artists", artist.score,
@@ -291,9 +291,9 @@ def _text_tool(q: str) -> Tool:
     loose = f"CASE WHEN al.loose THEN {_LOOSE_NAMED} END"
     # A title and its artist, a word from each: it lifts what holds the track,
     # as the title alone does.
-    for key, table, row, targets in (("track_halves", "tracks", "t", ("track", "album", "artist")),
-                                     ("album_halves", "albums", "al", ("album",))):
-        halves = typed.halves(table, row)
+    for key, table, halves, targets in (
+            ("track_halves", "tracks", typed.halves("tracks", "t"), ("track", "album", "artist")),
+            ("album_halves", "albums", typed.album_halves("al"), ("album",))):
         if halves:
             sources.append(Source(key, table, halves.score, targets=targets,
                                   floor=0.3, ceil=1.0, weight=1.0, retrieve=halves.retrieve))

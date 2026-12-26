@@ -753,12 +753,14 @@ def test_the_away_count_says_the_copies_and_the_albums_no_other_copy_holds(cur, 
                 (track, cur.fetchone()[0], kept.replace("(CD)", "(Vinyl)") + "/01.flac"))
     (library / "Kept").mkdir()                    # the folder answers
 
-    assert settings_router._library_state()["away"] == {"copies": 2, "albums": 1, "waiting": 0}
+    assert settings_router._library_state()["away"] == {"copies": 2, "albums": 1, "files": 0}
     # its disk pulled: the copies away wait for it — their removal could not see them still missing
     (library / "Kept").rmdir()
     from config import settings
     scanner.check_folder(settings.music_host_path, wait=True)      # the look the pull wakes
-    assert settings_router._library_state()["away"] == {"copies": 2, "albums": 1, "waiting": 2}
+    lib = settings_router._library_state()
+    assert lib["away"] == {"copies": 2, "albums": 1, "files": 0}
+    assert [(f["connected"], f["away_copies"]) for f in lib["folders"]] == [(False, 2)]
 
 
 def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
@@ -778,7 +780,8 @@ def test_the_plan_names_what_the_removal_would_delete_and_deletes_nothing(
     lib = settings_router._library_state()
     assert lib["scan"]["prune_plan"] == {"id": plan["id"], "kind": "rescan", **plan["counts"], "waits": False}
     assert asyncio.run(main_module.scan_status())["prune_plan"] == lib["scan"]["prune_plan"]
-    assert lib["away"] == {"albums": 1, "copies": 1, "waiting": 0}
+    # the file it asks about is away too while the question waits (UNREAD-FILES-1)
+    assert lib["away"] == {"albums": 1, "copies": 1, "files": 1}
     cur.execute("SELECT count(*) FROM tracks")
     assert cur.fetchone()[0] == tracks
     assert _files(cur) == ["Other/01.flac", "Other/02.flac", "Shaped By Time/01.flac"]
@@ -944,7 +947,7 @@ def test_a_rescan_judges_its_folders_alone_and_a_row_under_none_is_elsewhere(
                 "WHERE t.title = 'Old copy'", (old.as_posix(),))
     state = _rescan(main_module, monkeypatch)
     assert state["prune_plan"] is None
-    assert settings_router._library_state()["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0}
+    assert settings_router._library_state()["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0, "away_files": 0}
 
     asyncio.run(main_module.scan_forget(None))
     assert _job_ended(main_module)
@@ -1168,7 +1171,7 @@ def test_a_folder_that_goes_and_comes_back_loses_nothing(
     assert sorted(_files(cur)) == sorted(files + ["Keep/01.flac"])
     cur.execute("SELECT id, musicbrainz_id FROM albums WHERE title <> 'Keep' ORDER BY title")
     assert cur.fetchall() == albums               # the albums, their MusicBrainz match
-    assert settings_router._library_state()["away"] == {"albums": 2, "copies": 2, "waiting": 0}
+    assert settings_router._library_state()["away"] == {"albums": 2, "copies": 2, "files": 0}
     for title in ("Carrier", "Relay", "Probe B"):  # nothing reads a copy that is away
         assert _queued(cur, title) == {"embeddings": False, "features": False, "instruments": False}
 
@@ -1386,7 +1389,7 @@ def test_the_albums_away_are_removed_only_from_their_row_and_as_today(
     assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
     assert plan["counts"] == {"files": 1, "copies": 0, "uncut": 0, "tracks": 1, "albums": 1,
-                              "artists": 1, "away": 0}
+                              "artists": 1, "away": 0, "files_away": 0}
     _answer(main_module, plan["id"], False)
     assert _away(cur) == ["Probe EP"]
 
@@ -1731,7 +1734,8 @@ def test_a_queued_file_of_a_copy_set_aside_moves_to_a_present_copy(
 
     _rescan(main_module, monkeypatch)
 
-    listener.poll()
+    # a round trip: every notice committed before it is here, which a bare poll() may miss
+    listener.cursor().execute("SELECT 1")
     assert [n.channel for n in listener.notifies] == ["sautium_files_removed"]
     listener.close()
     moved, kept = rebind_origins(slots)

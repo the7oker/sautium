@@ -73,8 +73,11 @@ def _key(path):
 def test_a_file_written_makes_its_folder_dirty(source):
     root, heard, _src, lost = source
     album = root / "A" / "LP"
-    album.mkdir(parents=True)
-    assert heard.wait_for(lambda ev: (_key(album), True) in ev or (_key(root / "A"), True) in ev)
+    # One by one: made together, the outer folder's word may come before the
+    # inner one is watched, and the file written then is heard by nobody
+    for folder in (album.parent, album):
+        folder.mkdir()
+        assert heard.wait_for(lambda ev: (_key(folder), True) in ev)
     (album / "01.flac").write_bytes(b"fLaC" + b"\0" * 1000)
     assert heard.wait_for(lambda ev: (_key(album), False) in ev)
     assert lost == []

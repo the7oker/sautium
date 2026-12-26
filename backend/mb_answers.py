@@ -164,7 +164,7 @@ def artist(target: str) -> Optional[dict]:
 
 
 def release_group(target: str) -> Optional[dict]:
-    row = db_query_one("""SELECT mbid::text AS mbid, title, primary_type, first_release_date
+    row = db_query_one("""SELECT mbid::text AS mbid, title, primary_type, first_release_date, comment
                             FROM mbws_release_groups WHERE mbid = %(m)s::uuid""", {"m": target})
     if row is None:
         return None
@@ -404,12 +404,14 @@ def _put_artist(cur, d: dict) -> str:
 def _put_release_group(cur, d: dict, with_credit: bool = True) -> str:
     mbid = d["id"]
     cur.execute("""
-        INSERT INTO mbws_release_groups (mbid, title, primary_type, first_release_date)
-        VALUES (%s::uuid, %s, %s, %s)
+        INSERT INTO mbws_release_groups (mbid, title, primary_type, first_release_date, comment)
+        VALUES (%s::uuid, %s, %s, %s, %s)
         ON CONFLICT (mbid) DO UPDATE SET title = EXCLUDED.title,
                primary_type = EXCLUDED.primary_type,
-               first_release_date = EXCLUDED.first_release_date""",
-                (mbid, d.get("title") or "", d.get("primary-type"), d.get("first-release-date")))
+               first_release_date = EXCLUDED.first_release_date,
+               comment = EXCLUDED.comment""",
+                (mbid, d.get("title") or "", d.get("primary-type"), d.get("first-release-date"),
+                 d.get("disambiguation") or None))
     cur.execute("DELETE FROM mbws_release_group_types WHERE release_group = %s::uuid", (mbid,))
     types = sorted({t for t in d.get("secondary-types") or [] if t})
     if types:

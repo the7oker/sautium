@@ -1310,11 +1310,13 @@ CREATE TABLE IF NOT EXISTS hqp_library_files (
     duration_seconds NUMERIC(10, 2),
     track_number INTEGER,
     disc_number INTEGER DEFAULT 1,
+    disc SMALLINT,                          -- as media_files.disc
     -- Tags as HQPlayer reported them — the same ground truth media_files keeps
     raw_track_name TEXT,
     raw_artist TEXT,
     raw_album_artist TEXT,
     raw_album TEXT,
+    album_key TEXT GENERATED ALWAYS AS (public.compare_key(raw_album)) STORED,
     raw_year TEXT,
     raw_composers TEXT[],                   -- LibraryFile composer, split; NULL = read before CREDITS-1
     recording_mbid UUID,                    -- materialised MB recording for THIS file, stamped by the canon like media_files'
@@ -1480,6 +1482,11 @@ ALTER TABLE albums  ADD COLUMN IF NOT EXISTS cover_url TEXT;
 -- cached Deezer artist id is gone; converge installs that pre-date the move.
 ALTER TABLE artists DROP COLUMN IF EXISTS deezer_id;
 
+-- Why a file of the library has no analysis (backend/not_analysed.py)
+DO $$ BEGIN
+    CREATE TYPE unread_reason AS ENUM ('changed', 'short', 'no_decode', 'no_address');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 CREATE TABLE IF NOT EXISTS media_files (
     id SERIAL PRIMARY KEY,
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
@@ -1496,6 +1503,14 @@ CREATE TABLE IF NOT EXISTS media_files (
     duration_seconds NUMERIC(10, 2),
     track_number INTEGER,
     disc_number INTEGER DEFAULT 1,
+    -- Which disc of its album the file is on, where the album is several
+    -- copies, or one folder's files of several tags (canon.card_names
+    -- .disc_numbers): of `disc_number`, MusicBrainz's medium, the folder and
+    -- the tag the first that tells its discs apart. Said of every file of an
+    -- album or of none: NULL where `disc_number` is the word. An album's songs
+    -- are in the order of this, else of that, a row for a song on a disc
+    -- (sql_queries.song_order, song_place).
+    disc SMALLINT,
     -- The totals the file's own tags declare (TRACKTOTAL / "n/N", DISCTOTAL):
     -- an album whose files declare positions that are not all here is
     -- arriving by its own words, and the canon waits for it (LIBRARY-WATCH).
@@ -1521,6 +1536,7 @@ CREATE TABLE IF NOT EXISTS media_files (
     raw_artist TEXT,
     raw_album_artist TEXT,
     raw_album TEXT,
+    album_key TEXT GENERATED ALWAYS AS (public.compare_key(raw_album)) STORED,  -- finds the album by its files' tag
     raw_year TEXT,
     raw_genre TEXT,                                 -- the genre tag as read; album_genres' filetag counts derive from it
     -- the composers the tags name, split, before naming (credits.split_names);
@@ -1534,10 +1550,18 @@ CREATE TABLE IF NOT EXISTS media_files (
     -- NULL = read before the stat was recorded, so read again once.
     stat_mtime_ns BIGINT,
     stat_ctime_ns BIGINT,
-    -- The analysis passes refused this file's decode (short of the length its
-    -- header declares, or changed under the decode): out of their queues until
-    -- the file is read again — every read clears it (LIBRARY-WATCH M6).
-    decode_refused BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Why no analysis is made of this file (backend/not_analysed.py): it is out of the
+    -- passes' queues and of the Library's counts until it changes, or until a
+    -- release's reader is newer than the one that said so (`unread_rev`,
+    -- not_analysed.READER_REV)
+    unread unread_reason,
+    unread_rev SMALLINT,
+    -- A file of a copy that still has others, not found where its folder was
+    -- walked (renamed by a tagger, deleted by hand): set at that walk, NULL
+    -- again when one meets it. A copy none of whose files is found is away
+    -- itself (album_variants.absent_since). The row stays, as an away copy's
+    -- do, until the owner's confirmed removal (UNREAD-FILES-1, 2026-12-26).
+    absent_since TIMESTAMPTZ,
     -- A CUE slice: the sheet's stat (size, mtime ns, ctime ns) at its last
     -- read — a sheet edited with the image untouched is read again. NULL for
     -- a plain file.
@@ -1562,7 +1586,8 @@ CREATE TABLE IF NOT EXISTS media_files (
             AND (cue_end_seconds IS NULL OR cue_end_seconds > cue_start_seconds))),
     CONSTRAINT chk_mf_file_size CHECK (file_size_bytes IS NULL OR file_size_bytes >= 0),
     CONSTRAINT chk_mf_duration CHECK (duration_seconds IS NULL OR duration_seconds >= 0),
-    CONSTRAINT chk_mf_play_count CHECK (play_count >= 0)
+    CONSTRAINT chk_mf_play_count CHECK (play_count >= 0),
+    CONSTRAINT chk_mf_unread CHECK ((unread IS NULL) = (unread_rev IS NULL))
 );
 
 -- ============================================================
@@ -3384,6 +3409,9 @@ CREATE INDEX IF NOT EXISTS idx_tracks_title_trgm ON tracks USING gin (title gin_
 CREATE INDEX IF NOT EXISTS idx_artists_name_latin_trgm ON artists USING gin (name_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_albums_title_latin_trgm ON albums USING gin (title_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_tracks_title_latin_trgm ON tracks USING gin (title_latin gin_trgm_ops);
+-- An album is found by its files' own tags too (sql_queries.TypedAlbum)
+CREATE INDEX IF NOT EXISTS idx_media_files_album_key_trgm ON media_files USING gin (album_key gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_album_key_trgm ON hqp_library_files USING gin (album_key gin_trgm_ops);
 
 -- Phase 0b: CJK multi-form aliases — a second Latin reading for kana-less Han
 -- (中森明菜 is stored as its pinyin reading in name_latin; its Japanese reading
@@ -3425,6 +3453,8 @@ CREATE INDEX IF NOT EXISTS idx_media_files_raw_composers ON media_files USING gi
 CREATE UNIQUE INDEX IF NOT EXISTS uq_media_files_analysis_source
     ON media_files(track_id) WHERE is_analysis_source;
 CREATE INDEX IF NOT EXISTS idx_media_files_cover_id ON media_files(cover_id);
+CREATE INDEX IF NOT EXISTS idx_media_files_absent ON media_files(album_variant_id) WHERE absent_since IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_files_unread ON media_files(id) WHERE unread IS NOT NULL;
 
 -- One definition of "this node holds the track" for the canon and the gates:
 -- a file on this node's disk or a file the HQPlayer it drives holds.
@@ -6082,7 +6112,8 @@ CREATE TABLE IF NOT EXISTS mbws_release_groups (
     mbid               UUID PRIMARY KEY,
     title              TEXT NOT NULL,
     primary_type       TEXT,
-    first_release_date TEXT
+    first_release_date TEXT,
+    comment            TEXT            -- its disambiguation
 );
 CREATE TABLE IF NOT EXISTS mbws_release_group_types (
     release_group  UUID NOT NULL REFERENCES mbws_release_groups(mbid) ON DELETE CASCADE,

@@ -43,10 +43,13 @@ from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
+from desktop.p2p import material
 import covers
 import file_stat
 import folder_pictures
 import left_out
+import not_analysed
+import provenance
 from album_identity import (LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, disc_names, folder_title, group_key,
                             shared_title)
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
@@ -661,7 +664,8 @@ def _classify_dirs(entries, sink: FileSink):
     if by_dir:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
-        cue_filter = "AND f.cue_start_seconds IS NULL" if local else ""
+        # a file that is away says nothing of its folder's shape, and stays where it is
+        cue_filter = "AND f.cue_start_seconds IS NULL AND f.absent_since IS NULL" if local else ""
         # a folder's rows are its own: the folders a part at a time
         # (db_pool.ID_BATCH, MEM-BOUND-1)
         for part in id_batches(list(by_dir)):
@@ -1061,6 +1065,7 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                     # A file read here makes its copy present: the walk's own
                     # look (_mark_present) knows only the rows it had before.
                     if variant.absent_since is not None:
+                        _elect_again(db, _copies_back(db, [variant.id]))
                         variant.absent_since = None
                     # ── Track-Artist association ──
                     ta_key = (track.id, artist.id, "primary")
@@ -1274,7 +1279,7 @@ _HELD_SQL = text(f"""
     SELECT w.path, array_agg(mf.cue_start_seconds) AS starts,
            bool_or(mf.stat_mtime_ns IS NULL OR mf.file_size_bytes IS DISTINCT FROM w.size
                    OR mf.stat_mtime_ns <> w.mtime OR mf.stat_ctime_ns IS DISTINCT FROM w.ctime
-                   OR {_READ_BY_OLDER})
+                   OR mf.unread IS NOT DISTINCT FROM '{not_analysed.CHANGED}' OR {_READ_BY_OLDER})
                AS changed,
            min(mf.cue_stat) AS cue_stat        -- one sheet stat for all of an image's slices
       FROM w JOIN media_files mf ON mf.file_path = w.path
@@ -1285,7 +1290,7 @@ _REREAD_ROWS_SQL = text("""
     SELECT mf.id, mf.track_id::text AS track_id, mf.album_variant_id, mf.file_path,
            mf.cue_start_seconds, mf.raw_track_name, mf.raw_artist, mf.raw_album_artist,
            mf.raw_album, mf.raw_genre, mf.raw_composers, mf.duration_seconds, mf.sample_rate,
-           mf.bit_depth, mf.is_lossless, mf.stat_mtime_ns, mf.file_size_bytes, mf.tags_read_rev,
+           mf.bit_depth, mf.is_lossless, mf.stat_mtime_ns, mf.file_size_bytes, mf.tags_read_rev, mf.unread,
            av.raw_title AS v_title, av.raw_artist AS v_artist, av.album_id::text AS album_id
       FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
      WHERE mf.file_path = ANY(CAST(:paths AS text[]))
@@ -1310,6 +1315,10 @@ _SAME_PICTURE = """CASE WHEN CAST(:picture AS uuid) IS NOT NULL THEN cover_id = 
                                 OR regexp_replace(c.source_path, '[^/]+$', '')
                                    = regexp_replace(media_files.file_path, '[^/]+$', ''))) END"""
 
+# Why it has no analysis (not_analysed.py) is said of the bytes last read; "it changed"
+# is answered by this read, whatever the stat says
+_STILL_UNREAD = f"unread <> '{not_analysed.CHANGED}' AND {_SAME_STAT}"
+
 _REREAD_SQL = text(f"""
     UPDATE media_files SET
         file_format = :file_format, is_lossless = :is_lossless,
@@ -1325,10 +1334,11 @@ _REREAD_SQL = text(f"""
         raw_track_name = :raw_track_name, raw_artist = :raw_artist,
         raw_album_artist = :raw_album_artist, raw_album = :raw_album, raw_year = :raw_year,
         raw_genre = :raw_genre, raw_composers = CAST(:raw_composers AS text[]),
-        -- a file that changed is decoded again, and its cover looked for again
+        -- a file that changed is analysed again, and its cover looked for again
         -- where the picture in it did too; a file read again only because the
         -- reader sees more (tags_read_rev) keeps both
-        decode_refused = CASE WHEN {_SAME_STAT} THEN decode_refused ELSE false END,
+        unread = CASE WHEN {_STILL_UNREAD} THEN unread END,
+        unread_rev = CASE WHEN {_STILL_UNREAD} THEN unread_rev END,
         cover_id = CASE WHEN {_SAME_STAT} OR {_SAME_PICTURE} THEN cover_id END,
         -- the canon reads the file again when what it decides on moved: a
         -- name, a number, a total (the right-hand columns are the old row's)
@@ -1357,6 +1367,122 @@ _REREAD_SQL = text(f"""
 # again or relinked by its fingerprint. The same length and format is a
 # re-tag, and the analysis stays.
 _MATERIAL_LENGTH_TOLERANCE = 0.5
+
+# What a file is by its samples: as the tags' reader says it, and as its row does
+_MATERIAL = ("file_format", "sample_rate", "bit_depth", "channels")
+
+
+def _follow_renames(entries: Sequence[Tuple[str, Dict[str, Any]]], met: Collection[str],
+                    progress_cb: Optional[callable] = None,
+                    cancel_check: Optional[callable] = None) -> Tuple[List[str], Set[str]]:
+    """A file renamed where it lies keeps its row: of `entries`, names the
+    library does not hold, each that is a file the walk no longer meets in
+    that folder (`met`: every name it met) takes its row — the listens, the
+    sessions, the queue and the analysis name it. Only the path is written;
+    the re-read in place, which follows, does the rest. Returns the names
+    that took one, and those a Cancel left undecided: the caller leaves them
+    for the next scan, or a file imported as new could take no row after.
+
+    One file is: the same folder, neither a slice of an image; the same
+    format, rate, depth and channels, of one length; the same title and
+    artist, or else — a tagger rewrote them — the same disc and track number
+    and the fingerprint of the row's own analysis (material.same_material):
+    a place alone is any song's that is put there. A row this walk was the
+    first to miss goes before one that is away already, which is asked only
+    where none of those fits. No second candidate on either side, or neither
+    is taken. Another take of the song put in under a new name passes for it,
+    as one put in under the old name does, and is told by its fingerprint
+    (reread_metadata). Length alone tells nothing: in a real library 2,290
+    pairs of files of one folder agree to half a second."""
+    new = [(folder, md) for folder, md in entries if md.get("cue_start_seconds") is None]
+    if not new:
+        return [], set()
+    lost = []
+    with get_db_context() as db:
+        for part in id_batches(sorted({folder for folder, _md in new})):
+            lost += [r for r in db.execute(text("""
+                SELECT mf.id, mf.file_path, av.directory_path AS folder, mf.file_format::text AS file_format,
+                       mf.sample_rate, mf.bit_depth, mf.channels, mf.duration_seconds,
+                       mf.raw_track_name AS title, mf.raw_artist, mf.raw_album_artist,
+                       mf.disc_number, mf.track_number,
+                       COALESCE(mf.absent_since, av.absent_since) IS NOT NULL AS away
+                  FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
+                 WHERE av.directory_path = ANY(CAST(:d AS text[])) AND av.location = 'local'
+                   AND mf.cue_start_seconds IS NULL"""), {"d": part}) if r.file_path not in met]
+        analysed = {r.id: r for part in id_batches([r.id for r in lost]) for r in db.execute(text("""
+            SELECT DISTINCT ON (media_file_id) media_file_id AS id, chromaprint, duration_seconds
+              FROM analysis_sources WHERE media_file_id = ANY(CAST(:ids AS int[]))
+             ORDER BY media_file_id, id DESC"""), {"ids": part})}
+    folders = {r.folder for r in lost}
+    new = {md["file_path"]: (folder, md) for folder, md in new if folder in folders}
+
+    named, placed = defaultdict(list), defaultdict(list)
+    for r in lost:
+        what = (r.folder, *(getattr(r, k) for k in _MATERIAL))
+        artist = r.raw_artist or r.raw_album_artist
+        if r.title and artist:
+            named[(what, track_uuid(r.title, artist))].append(r)
+        if r.track_number is not None and r.id in analysed:
+            placed[(what, r.disc_number or 1, r.track_number)].append(r)
+
+    def stopped() -> bool:
+        return bool(cancel_check and cancel_check())
+
+    fitting: Dict[str, List[Tuple[bool, list]]] = {}      # {the new name: (told by its print, the rows), the best first}
+    for path, (folder, md) in new.items():
+        if stopped():
+            return [], set(new)
+        what = (folder, *(md.get(k) for k in _MATERIAL))
+        artist = md.get("artist") or md.get("album_artist")
+        by_name = named.get((what, track_uuid(md["title"], artist)), ()) if md.get("title") and artist else ()
+        by_place = placed.get((what, md.get("disc_number") or 1, md.get("track_number")), ())
+        of = [(by_print, [r for r in rows if r.away == away and _one_length(md, r)])
+              for away in (False, True) for by_print, rows in ((False, by_name), (True, by_place))]
+        fitting[path] = [(by_print, rows) for by_print, rows in of if rows]
+
+    # a print is made only where the best that fits is told by it
+    due = [path for path, of in fitting.items() if of and of[0][0]]
+    prints: Dict[str, Optional[str]] = {}
+    with ThreadPoolExecutor(max_workers=min(4, usable_cores())) as pool:
+        for path, fingerprint in zip(due, pool.map(
+                lambda path: None if stopped() else provenance.chromaprint_file(settings.translate_to_local_path(path)),
+                due)):
+            prints[path] = fingerprint
+            if progress_cb:
+                progress_cb(f"Comparing files under new names: {len(prints)}/{len(due)}")
+    if stopped():
+        return [], set(new)
+
+    def one_material(path: str, row) -> bool:
+        its = analysed[row.id]
+        return prints[path] is not None and material.same_material(
+            prints[path], int(round(float(new[path][1]["duration_seconds"]))), its.chromaprint, its.duration_seconds)
+
+    wanted: Dict[int, List[str]] = defaultdict(list)        # {the row: the names that would take it}
+    for path, of in fitting.items():
+        fit = next(filter(None, ([r for r in rows if not by_print or one_material(path, r)]
+                                 for by_print, rows in of)), [])
+        for row in fit:
+            wanted[row.id].append(path if len(fit) == 1 else "")
+    taken = {row: names[0] for row, names in wanted.items() if len(names) == 1 and names[0]}
+    if not taken:
+        return [], set()
+    with get_db_context() as db:
+        for part in id_batches(sorted(taken)):
+            db.execute(text("""
+                UPDATE media_files mf SET file_path = n.path
+                  FROM unnest(CAST(:ids AS int[]), CAST(:paths AS text[])) AS n(id, path) WHERE mf.id = n.id"""),
+                       {"ids": part, "paths": [taken[i] for i in part]})
+        _bring_back(db, sorted(taken))
+        # a queue's slot opens the file at its row's path
+        db.execute(text("SELECT pg_notify('sautium_files_removed', '')"))
+    logger.info(f"{len(taken)} renamed file(s) keep their place in the library")
+    return sorted(taken.values()), set()
+
+
+def _one_length(md: Dict[str, Any], row) -> bool:
+    return (md.get("duration_seconds") is not None and row.duration_seconds is not None
+            and abs(float(md["duration_seconds"]) - float(row.duration_seconds)) <= _MATERIAL_LENGTH_TOLERANCE)
 
 
 def _split_tracks(db, entries, places: Dict[int, int]) -> Set[str]:
@@ -1536,6 +1662,8 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                         db.execute(text("UPDATE analysis_sources SET media_file_id = NULL "
                                         "WHERE media_file_id = :id"), {"id": row.id})
                         elect_analysis_source(db, track)
+                    if row.unread is not None:
+                        elect_analysis_source(db, track)    # it may be read now
                     if row.v_title is None or row.v_artist is None:
                         # a copy from before its group was kept: filled, never
                         # moved — the canon may have re-keyed its album since
@@ -2024,7 +2152,7 @@ def move_loose_tracks() -> Dict[str, int]:
     for sink in sinks:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
-        cue_filter = "AND f.cue_start_seconds IS NULL" if local else ""
+        cue_filter = "AND f.cue_start_seconds IS NULL AND f.absent_since IS NULL" if local else ""
         dirs = [r["d"] for r in db_query(
             "SELECT DISTINCT directory_path AS d FROM album_variants"
             " WHERE hqp_endpoint_id IS NOT DISTINCT FROM %(e)s ORDER BY 1", {"e": sink.hqp_endpoint_id})]
@@ -3122,6 +3250,11 @@ class LibraryScanner:
         # neither (§3.4 b).
         held_rows: Dict[Tuple[str, Any], Any] = {}
         reread_paths = [md["file_path"] for _d, md in entries if md["file_path"] in held]
+        if not limit:       # a walk cut at a number of files met less than its folders hold
+            followed, undecided = _follow_renames([(d, md) for d, md in entries if md["file_path"] not in held],
+                                                  {*walked, *self.last_not_taken}, _report, _cancelled)
+            reread_paths += followed
+            entries = [(d, md) for d, md in entries if md["file_path"] not in undecided]
         if reread_paths:
             with get_db_context() as db:
                 for part in id_batches(sorted(set(reread_paths))):
@@ -3166,13 +3299,14 @@ class LibraryScanner:
                     _fill_albums(db, rereads)
                     derive_filetag_genres(db, touched_albums)
                     db.commit()
-        # A slot queued on a file of a copy that is away moves to a copy of
-        # its track as soon as one is here: the queue's rebind looks again.
+        # A slot queued on a file that is away moves to another file of its
+        # track as soon as one is here: the queue's rebind looks again.
         if stats["added"]:
             with get_db_context() as db:
                 db.execute(text("""
                     SELECT pg_notify('sautium_files_removed', '')
-                    WHERE EXISTS (SELECT 1 FROM album_variants WHERE absent_since IS NOT NULL)"""))
+                    WHERE EXISTS (SELECT 1 FROM album_variants WHERE absent_since IS NOT NULL)
+                       OR EXISTS (SELECT 1 FROM media_files WHERE absent_since IS NOT NULL)"""))
         # ── Cue supersede post-pass ─────────────────────────────
         # Runs after the re-import so a track whose slices merely moved
         # keeps its row (and listening history). A track left with no
@@ -3293,56 +3427,85 @@ _BOUND = ("tracks", "albums", "artists")
 
 
 def _mark_present(paths: Set[str]) -> int:
-    """Mark present again the away copies one of whose files a walk saw.
-    Returns how many came back."""
+    """Mark present again what a walk saw: each file that was away, and the
+    copy it is of (_bring_back). Returns how many copies came back."""
     with get_db_context() as db:
-        if db.execute(text("SELECT 1 FROM album_variants WHERE absent_since IS NOT NULL "
-                           "LIMIT 1")).first() is None:
+        if not db.execute(text("""SELECT EXISTS (SELECT 1 FROM album_variants WHERE absent_since IS NOT NULL)
+                                      OR EXISTS (SELECT 1 FROM media_files WHERE absent_since IS NOT NULL)""")).scalar():
             return 0
-        # the walk a part at a time (db_pool.ID_BATCH, MEM-BOUND-1): a copy a
-        # part marks present is no longer away for the next
-        back_ids = [vid for part in id_batches(sorted(paths)) for vid in db.execute(text("""
-            UPDATE album_variants av SET absent_since = NULL
-            WHERE av.absent_since IS NOT NULL
-              AND EXISTS (SELECT 1 FROM media_files mf
-                          WHERE mf.album_variant_id = av.id
-                            AND mf.file_path = ANY(CAST(:p AS text[])))
-            RETURNING av.id
-        """), {"p": part}).scalars()]
-        # The rule picks again now that the copy is readable: a better rip
-        # back is an upgrade, as a better rip added is — the passes re-analyse
-        # from it; an equal one leaves the analysis where it is.
-        elect = set()
-        for part in id_batches(back_ids):
-            elect.update(db.execute(text("""
-                SELECT DISTINCT mf.track_id FROM media_files mf
-                WHERE mf.album_variant_id = ANY(CAST(:v AS int[]))
-                  AND EXISTS (SELECT 1 FROM media_files o
-                              WHERE o.track_id = mf.track_id
-                                AND o.album_variant_id <> mf.album_variant_id)
-            """), {"v": part}).scalars())
-        for tid in sorted(elect, key=str):
-            elect_analysis_source(db, tid)
-        back = len(back_ids)
-    if back:
-        logger.info(f"{back} cop(ies) away are present again: the walk saw their files")
-    return back
+        # the walk a part at a time (db_pool.ID_BATCH, MEM-BOUND-1)
+        met = [r for part in id_batches(sorted(paths)) for r in db.execute(text("""
+            SELECT mf.id FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+             WHERE mf.file_path = ANY(CAST(:p AS text[]))
+               AND (mf.absent_since IS NOT NULL OR av.absent_since IS NOT NULL)"""), {"p": part}).scalars()]
+        back = _bring_back(db, met)
+    if back["copies"] or back["files"]:
+        logger.info(f"{back['copies']} cop(ies) and {back['files']} file(s) away are present again: "
+                    "the walk saw them")
+    return back["copies"]
+
+
+def _bring_back(db: Session, met: List[int]) -> Dict[str, int]:
+    """The files `met` are here again, and so is each copy of theirs that was
+    away (_copies_back). The tracks of the files whose word changed are
+    elected again, and no other: a better rip back is an upgrade, as a better
+    rip added is — the passes re-analyse from it; an equal one leaves the
+    analysis where it is."""
+    copies = sorted({vid for part in id_batches(met) for vid in db.execute(text("""
+        SELECT DISTINCT av.id FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
+         WHERE mf.id = ANY(CAST(:ids AS int[])) AND av.absent_since IS NOT NULL"""), {"ids": part}).scalars()})
+    left = _copies_back(db, copies)
+    files = 0
+    for part in id_batches(met):
+        files += db.execute(text("""UPDATE media_files SET absent_since = NULL
+                                     WHERE id = ANY(CAST(:ids AS int[])) AND absent_since IS NOT NULL"""),
+                            {"ids": part}).rowcount
+    _elect_again(db, {*met, *left})
+    return {"copies": len(copies), "files": files}
+
+
+def _copies_back(db: Session, copies: List[int]) -> List[int]:
+    """Copies that were away are here: their files stay away, each by its own
+    mark now, until a walk meets them. Returns the files so marked."""
+    left = []
+    for part in id_batches(copies):
+        left += db.execute(text("""
+            UPDATE media_files mf SET absent_since = av.absent_since FROM album_variants av
+             WHERE av.id = mf.album_variant_id AND av.id = ANY(CAST(:v AS int[])) AND mf.absent_since IS NULL
+            RETURNING mf.id"""), {"v": part}).scalars()
+        db.execute(text("UPDATE album_variants SET absent_since = NULL WHERE id = ANY(CAST(:v AS int[]))"),
+                   {"v": part})
+    return left
+
+
+def _elect_again(db: Session, files: Iterable[int]) -> List[str]:
+    """The analysis source of each of these files' tracks chosen again by the
+    rule, where the track has another file to choose. Returns those tracks."""
+    tracks = sorted({str(t) for part in id_batches(sorted(files)) for t in db.execute(text("""
+        SELECT DISTINCT mf.track_id FROM media_files mf
+         WHERE mf.id = ANY(CAST(:ids AS int[]))
+           AND EXISTS (SELECT 1 FROM media_files o WHERE o.track_id = mf.track_id AND o.id <> mf.id)"""),
+        {"ids": part}).scalars()})
+    for tid in tracks:
+        elect_analysis_source(db, tid)
+    return tracks
 
 
 def _prune_stats() -> Dict[str, Any]:
     return {"checked": 0, "pruned": 0, "kept_unread": 0, "orphan_tracks": 0,
             "orphan_variants": 0, "orphan_albums": 0, "orphan_artists": 0,
             "copies": 0, "copy_files": 0, "uncut": 0, "uncut_slices": 0, "away": 0, "set_aside": 0,
-            "back": 0, "relinked": 0}
+            "files_away": 0, "back": 0, "relinked": 0}
 
 
 # The local copies whose files are ALL among a walk's missing ones, and
 # whether ONE other present copy of the same album holds every one of their
 # tracks — a folder moved within the library, re-ripped elsewhere, the card's
 # copy away while the disk holds the album, the disk moved to the HQPlayer's
-# box. Present means a copy that is not away, through a file this walk did
-# not find missing: inside the walk's scope that file was seen; outside it
-# (a scoped Rescan, a watcher's folder) or under a folder it could not read,
+# box. Present means a copy that is not away, through a file that is not and
+# that this walk did not find missing: inside the walk's scope that file was
+# seen; outside it (a scoped Rescan, a watcher's folder) or under a folder it
+# could not read,
 # the database's word is taken, as an HQPlayer's library is taken on its own
 # sync's (LIBRARY-FIXES-1 §2.2, B-128). A copy wrongly found loses nothing by
 # it: a Rescan asks, and the removal is the person's. One statement over the
@@ -3365,7 +3528,7 @@ _GONE_COPIES_SQL = text("""
                      SELECT 1 FROM media_files mf WHERE mf.album_variant_id = g.vid
                        AND NOT EXISTS (SELECT 1 FROM media_files o
                                        WHERE o.album_variant_id = ov.id
-                                         AND o.track_id = mf.track_id
+                                         AND o.track_id = mf.track_id AND o.absent_since IS NULL
                                          AND NOT EXISTS (SELECT 1 FROM missing x
                                                          WHERE x.id = o.id))
                        AND NOT EXISTS (SELECT 1 FROM hqp_library_files h
@@ -3376,45 +3539,89 @@ _GONE_COPIES_SQL = text("""
 """)
 
 
-def _set_aside(missing_ids: List[int], stats: Dict[str, Any]) -> List[int]:
-    """A copy whose files are all missing is away, not gone: it is marked
-    absent (nothing removed, nothing asked — a walk that sees one of its
-    files marks it present again) and its files leave the removal. A copy
-    found again elsewhere is marked absent too — nothing can read it while
-    the question waits, or after a Keep — and stays in the removal, a copy
-    to remove. Returns the files the removal is left with."""
+def _set_aside(missing_ids: List[int], stats: Dict[str, Any], progress_cb: Optional[callable] = None,
+               cancel_check: Optional[callable] = None) -> List[int]:
+    """What a walk of its folder did not find is away, not gone: marked
+    absent, nothing removed and nothing asked, until a walk that sees it marks
+    it present again. A copy whose files are all missing is marked itself, a
+    file of a copy that has others by itself (a tagger renamed it, a duplicate
+    was deleted). A copy away leaves the removal; one found again elsewhere,
+    marked too — nothing can read it while the question waits, or after a
+    Keep — stays in it, a copy to remove, and so does a file. A file that is
+    there after all is none of them (_looked_again). Returns the files the
+    removal is left with."""
+    missing_ids = _looked_again(missing_ids)
     if not missing_ids:
         return missing_ids
     with get_db_context() as db:
         copies = db.execute(_GONE_COPIES_SQL, {"ids": missing_ids}).fetchall()
         away = [c.vid for c in copies if not c.found_elsewhere]
         newly = [c.vid for c in copies if not c.away]
+        marked = []
         if newly:
-            db.execute(text("UPDATE album_variants SET absent_since = now() "
-                            "WHERE id = ANY(CAST(:v AS int[]))"), {"v": newly})
-            # The queue moves a slot on a file of this copy to a present copy
-            # of its track (playback.queue.rebind_origins), as when files go.
+            marked += db.execute(text("""
+                WITH set_aside AS (UPDATE album_variants SET absent_since = now()
+                                    WHERE id = ANY(CAST(:v AS int[])) RETURNING id)
+                SELECT mf.id FROM media_files mf JOIN set_aside s ON s.id = mf.album_variant_id"""),
+                                 {"v": newly}).scalars().all()
+        files = [i for part in id_batches(missing_ids) for i in db.execute(text("""
+            UPDATE media_files SET absent_since = now()
+             WHERE id = ANY(CAST(:ids AS int[])) AND absent_since IS NULL
+               AND NOT album_variant_id = ANY(CAST(:gone AS int[]))
+            RETURNING id"""), {"ids": part, "gone": [c.vid for c in copies]}).scalars()]
+        marked += files
+        elected = []
+        if marked:
+            # The queue moves a slot on such a file to a present copy of its
+            # track (playback.queue.rebind_origins), as when files go.
             db.execute(text("SELECT pg_notify('sautium_files_removed', '')"))
-            # A track another copy here also holds (a compilation, a second
-            # rip) is elected again by the rule: one with no analysis yet is
-            # analysed from that copy while this one is away; one analysed
-            # keeps its source (canon.identity.ANALYSIS_SOURCE_ORDER).
-            for tid in db.execute(text("""
-                SELECT DISTINCT mf.track_id FROM media_files mf
-                WHERE mf.album_variant_id = ANY(CAST(:v AS int[]))
-                  AND EXISTS (SELECT 1 FROM media_files o
-                              WHERE o.track_id = mf.track_id
-                                AND o.album_variant_id <> mf.album_variant_id)
-            """), {"v": newly}).scalars():
-                elect_analysis_source(db, tid)
+            # A track another file here also holds (a renamed file's new name,
+            # a compilation, a second rip) is elected again by the rule, and no
+            # other track (canon.identity.ANALYSIS_SOURCE_ORDER)
+            elected = _elect_again(db, marked)
         kept = set(db.execute(text(
             "SELECT id FROM media_files WHERE album_variant_id = ANY(CAST(:v AS int[]))"),
             {"v": away}).scalars()) if away else set()
     stats["away"] = sum(1 for c in copies if not c.away and not c.found_elsewhere)
     stats["set_aside"] = len(newly)
-    if newly:
-        logger.info(f"Rescan set {len(newly)} cop(ies) aside as away: none of their files was found")
+    stats["files_away"] = len(files)
+    if marked:
+        logger.info(f"The walk set {len(newly)} cop(ies) and {len(files)} file(s) of other copies aside as away: "
+                    "it did not find them")
+    stats["relinked"] = _relink(elected, progress_cb, cancel_check)
     return [i for i in missing_ids if i not in kept]
+
+
+def _looked_again(missing_ids: List[int]) -> List[int]:
+    """The files a walk did not find, without those it is about to be the
+    first to say so of that are there now: a tagger writes a file anew, a copy
+    ends, while the walk goes on. Such a file keeps its state, and so does its
+    copy; one whose folder cannot be asked now keeps its state too."""
+    with get_db_context() as db:
+        rows = [r for part in id_batches(missing_ids) for r in db.execute(text("""
+            SELECT mf.id, mf.file_path FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+             WHERE mf.id = ANY(CAST(:ids AS int[])) AND mf.absent_since IS NULL AND av.absent_since IS NULL"""),
+            {"ids": part})]
+    disk = _DiskNow()
+    there = {r.id for r in rows if disk.holds(r.file_path) is not False}
+    if there:
+        logger.info(f"{len(there)} file(s) the walk did not find are there now, or cannot be asked: left as they were")
+    return [i for i in missing_ids if i not in there]
+
+
+def _relink(tracks: List[str], progress_cb: Optional[callable], cancel_check: Optional[callable]) -> int:
+    """The elected file may be the analysed material at another path (a
+    renamed file, a folder the same walk found moved): its analysis follows
+    it. What elected it is committed by now, so a failure here is the
+    re-link's alone — the next import or analysis pass looks again."""
+    def progress(done, total):
+        if progress_cb:
+            progress_cb(f"Linking returned files to their analysis: {done}/{total}")
+    try:
+        return relink_returned_files(tracks, cancel_check, progress)
+    except Exception as e:
+        logger.error(f"The re-link of the files elected anew failed: {e}", exc_info=True)
+        return 0
 
 
 def _judged_prefixes(scopes: Sequence[Tuple[str, bool]]) -> List[str]:
@@ -3439,22 +3646,23 @@ def _still_answering(scopes: Sequence[Tuple[str, bool]]) -> List[Tuple[str, bool
 
 
 def set_aside_missing(scopes: Sequence[Tuple[str, bool]], walked: Set[str],
-                      unread: Sequence[str], gone: Sequence[str]) -> int:
+                      unread: Sequence[str], gone: Sequence[str], progress_cb: Optional[callable] = None,
+                      cancel_check: Optional[callable] = None) -> Tuple[int, int]:
     """After a walk that asks no question ("Scan for new", a watcher's
     folders): a copy none of whose files it found in the folders it walked
-    is away — the Rescan's own rule (_set_aside), reversible, nothing
-    removed and nothing asked; the Rescan's question and the Away row stay
-    the only removals. Only what the walk walked is judged (`scopes`, the
-    scanner's last_scopes): a folder of the library that was not walked, or
-    does not answer, keeps every copy's state — its albums are never away
-    for it (LIBRARY-FOLDERS-1: away is a file not found where its folder
-    answers). A folder walked alone judges only its own files; a folder that
+    is away, and so is a file of a copy that has others — the Rescan's own
+    rule (_set_aside), reversible, nothing removed and nothing asked; the
+    Rescan's question and the Away row stay the only removals. Only what the
+    walk walked is judged (`scopes`, the scanner's last_scopes): a folder of
+    the library that was not walked, or does not answer, keeps every copy's
+    state — its albums are never away for it (LIBRARY-FOLDERS-1: away is a
+    file not found where its folder answers). A folder walked alone judges only its own files; a folder that
     is gone judges everything under it; what lies under a folder the walk
     could not read keeps its state. Returns how many copies were set
-    aside."""
+    aside, and how many files of other copies."""
     scopes = _still_answering(scopes)
     if not scopes:
-        return 0
+        return 0, 0
     unverified = {settings.translate_to_host_path(p) for p in unread}
 
     def judged(path: str) -> bool:
@@ -3477,9 +3685,9 @@ def set_aside_missing(scopes: Sequence[Tuple[str, bool]], walked: Set[str],
                           {"p": _judged_prefixes(scopes)}).fetchall()
     missing = [r.id for r in rows if r.file_path not in walked and judged(r.file_path)]
     stats = _prune_stats()
-    _set_aside(missing, stats)
+    _set_aside(missing, stats, progress_cb, cancel_check)
     # no question follows: a copy found again elsewhere is set aside as well
-    return stats["set_aside"]
+    return stats["set_aside"], stats["files_away"]
 
 
 def plan_prune(
@@ -3591,67 +3799,72 @@ def plan_prune(
             missing_ids.append(mf_id)
             logger.info(f"Missing: {file_path}")
 
-    return _prune_files(_set_aside(missing_ids, stats), stats, dry_run=True, uncut=slices,
+    return _prune_files(_set_aside(missing_ids, stats, progress_cb, cancel_check), stats, dry_run=True, uncut=slices,
                         progress_cb=progress_cb, cancel_check=cancel_check)
 
 
 def _away_by_place(folders: Optional[Sequence[str]], elsewhere: bool) -> Dict[Optional[str], Dict[str, Any]]:
-    """The copies away, by the place that holds them: each of `folders`
-    (every folder of the library by default) that holds any, and — with
-    `elsewhere` — None for those under no folder. {place: {ids (their files),
-    copies}}. A file lies in a folder by its stored path's prefix, the rule
-    the Library's counts read (routers.settings._folders_state) and a
-    folder's own files are (_files_of): a folder's count, its plan and its
-    button agree by one rule. Folders never nest (library_root)."""
+    """What is away, by the place that holds it: each of `folders` (every
+    folder of the library by default) that holds any, and — with `elsewhere`
+    — None for what lies under no folder. {place: {ids (every file of the
+    copies away and each file away by itself), copies, files (these last)}}.
+    A file lies in a folder by its stored path's prefix, the rule the
+    Library's counts read (routers.settings._folders_state) and a folder's own
+    files are (_files_of): a folder's count, its plan and its button agree by
+    one rule. Folders never nest (library_root)."""
     import library_root
     every = library_root.paths()
     asked = every if folders is None else list(folders)
     prefix = {f.rstrip("/") + "/": f for f in asked}
     rows = db_query("""
-        SELECT f.p AS place, array_agg(mf.id ORDER BY mf.id) AS ids, count(DISTINCT av.id) AS copies
+        SELECT f.p AS place, array_agg(mf.id ORDER BY mf.id) AS ids,
+               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS copies,
+               count(*) FILTER (WHERE av.absent_since IS NULL) AS files
           FROM unnest(%(asked)s::text[]) AS f(p)
           JOIN media_files mf ON starts_with(mf.file_path, f.p)
           JOIN album_variants av ON av.id = mf.album_variant_id
-         WHERE av.absent_since IS NOT NULL
+         WHERE av.absent_since IS NOT NULL OR mf.absent_since IS NOT NULL
          GROUP BY f.p
         UNION ALL
-        SELECT NULL, array_agg(mf.id ORDER BY mf.id), count(DISTINCT av.id)
+        SELECT NULL, array_agg(mf.id ORDER BY mf.id), count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL),
+               count(*) FILTER (WHERE av.absent_since IS NULL)
           FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-         WHERE %(elsewhere)s AND av.absent_since IS NOT NULL
+         WHERE %(elsewhere)s AND (av.absent_since IS NOT NULL OR mf.absent_since IS NOT NULL)
            AND NOT mf.file_path ^@ ANY(%(every)s::text[])
         HAVING count(*) > 0""",
                     {"asked": list(prefix), "elsewhere": elsewhere,
                      "every": [f.rstrip("/") + "/" for f in every]})
     return {(prefix[r["place"]] if r["place"] is not None else None):
-            {"ids": list(r["ids"]), "copies": int(r["copies"])} for r in rows}
+            {"ids": list(r["ids"]), "copies": int(r["copies"]), "files": int(r["files"])} for r in rows}
 
 
 def away_places(folders: Optional[Sequence[str]] = None, elsewhere: bool = True) -> List[Optional[str]]:
-    """The places that hold copies away, of `folders` (every folder of the
-    library by default) and — with `elsewhere` — None for the copies under
+    """The places that hold a copy or a file away, of `folders` (every folder
+    of the library by default) and — with `elsewhere` — None for those under
     no folder: what a removal's refusal looks at."""
     held = _away_by_place(folders, elsewhere)
     return sorted((p for p in held if p is not None)) + ([None] if None in held else [])
 
 
 def plan_away_removal(folders: Optional[Sequence[str]] = None, elsewhere: bool = True) -> Dict[str, Any]:
-    """The owner's removal of the copies that are away — those under
-    `folders` (every folder of the library by default: the Away row; one,
-    a folder's row) and, with `elsewhere`, under no folder ("Elsewhere"):
-    every file of every such copy whose folder answers now, planned as a
+    """The owner's removal of the copies and the files that are away — those
+    under `folders` (every folder of the library by default: the Away row;
+    one, a folder's row) and, with `elsewhere`, under no folder
+    ("Elsewhere"): every such file whose folder answers now, planned as a
     Rescan's removal is (rolled back, its counts) and removed only at the
     yes — as the prune removed them before copies could be away: the files,
     the tracks only they held, the copy, the album and its own rows when
     nothing else holds it. Those whose folder does not answer wait for it
-    (`waiting`, copies): the yes could not see they are still missing. A
-    copy under no folder waits for none."""
+    (`waiting`, copies and files): the yes could not see they are still
+    missing. A copy under no folder waits for none."""
     stats = _prune_stats()
     file_ids, waiting = [], 0
     for place, held in _away_by_place(folders, elsewhere).items():
         if place is not None and folder_unreachable(place):
-            waiting += held["copies"]
+            waiting += held["copies"] + held["files"]
         else:
             file_ids += held["ids"]
+            stats["files_away"] += held["files"]
     file_ids.sort()
     stats["checked"] = len(file_ids)
     stats["waiting"] = waiting
@@ -3746,44 +3959,33 @@ def prune_missing_files(file_ids: Sequence[int], counts: Dict[str, int], uncut_i
                         progress_cb=progress_cb, cancel_check=cancel_check)
 
 
-def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
-                   stats: Dict[str, Any]) -> Tuple[List[int], Dict[int, str]]:
-    """Of a plan's files, those still in the catalog and still missing now,
-    judged as the plan's walk judged them: from its folder down, every
-    folder of the path listed by its exact name as a folder (not a link to
-    one, which the walk never enters) and the file by its exact name. A path
-    under no folder of the library is missing; a case-only rename on a
-    case-insensitive disk, or a folder swapped for a link, leaves the old
-    spelling openable but not walked, so it is missing too. A folder that
-    cannot be listed keeps what lies under it, as the walk keeps unread
-    folders. Each folder is asked first: one that does not answer keeps
-    every file of it — and where no file's folder answers, nothing goes and
-    the refusal is said (`refused`).
+class _DiskNow:
+    """The disk asked again, file by file, as a walk would find it: from its
+    folder of the library down, every folder of the path listed by its exact
+    name as a folder (not a link to one, which the walk never enters) and the
+    file by its exact name. A path under no folder of the library is missing;
+    a case-only rename on a case-insensitive disk, or a folder swapped for a
+    link, leaves the old spelling openable but not walked, so it is missing
+    too. A folder of the library is asked first, once, whether it answers;
+    each folder below is listed once."""
 
-    Apart from them, by id with its path: the slices of an image that is
-    there, whose folder's cue sheets are read now and give it no track."""
-    import library_root
-    with get_db_context() as db:
-        rows = [r for part in id_batches(list(file_ids)) for r in db.execute(text(
-            "SELECT id, file_path, cue_start_seconds IS NOT NULL FROM media_files "
-            "WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})]
-    stats["checked"] = len(rows)
-    folders = library_root.paths()
-    out: Dict[str, bool] = {}
-    for _id, path, _slice in rows:
-        folder = library_root.folder_of(path, folders)
-        if folder is not None and folder not in out:
-            out[folder] = folder_unreachable(folder)
-    if out and all(out.values()):
-        # the yes's route refused this already (main.scan_prune): only a
-        # folder gone since then reaches here — an expected state
-        logger.warning("Prune aborted at the yes: no folder of its files answers")
-        stats["refused"] = removal_words(next(filter(None, map(folder_refused, out)), ""))
-        return [], {}
-    listings: Dict[Tuple[str, ...], Optional[Dict[str, str]]] = {}
+    def __init__(self):
+        import library_root
+        self._folders = library_root.paths()
+        self.out: Dict[str, bool] = {}          # {a folder of the library asked about: it does not answer}
+        self._listings: Dict[Tuple[str, ...], Optional[Dict[str, str]]] = {}
 
-    def listing(parts: Tuple[str, ...]) -> Optional[Dict[str, str]]:
-        if parts not in listings:
+    def folder_of(self, path: str) -> Optional[str]:
+        """The folder of the library the file lies in, asked whether it answers."""
+        import library_root
+        folder = library_root.folder_of(path, self._folders)
+        if folder is not None and folder not in self.out:
+            self.out[folder] = folder_unreachable(folder)
+        return folder
+
+    def listing(self, parts: Tuple[str, ...]) -> Optional[Dict[str, str]]:
+        """{name: "dir", "file" or "other"} of a folder; None where it cannot be listed."""
+        if parts not in self._listings:
             kinds: Optional[Dict[str, str]] = {}
             try:
                 with os.scandir(file_stat.openable(os.path.join(*parts))) as it:
@@ -3793,22 +3995,55 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
             except (FileNotFoundError, NotADirectoryError):
                 kinds = {}
             except OSError as e:
-                logger.warning(f"Prune at the yes keeps what {os.path.join(*parts)} holds: {e}")
+                logger.warning(f"What {os.path.join(*parts)} holds is kept, it cannot be listed: {e}")
                 kinds = None
-            listings[parts] = kinds
-        return listings[parts]
+            self._listings[parts] = kinds
+        return self._listings[parts]
 
-    def walked(path: str, folder: str) -> Optional[bool]:
+    def holds(self, path: str) -> Optional[bool]:
+        """Whether the file is there; None where that cannot be asked."""
+        folder = self.folder_of(path)
+        if folder is None:
+            return False
+        if self.out[folder]:
+            return None
         top = str(Path(settings.translate_to_local_path(folder)).absolute())
         *names, name = path[len(folder.rstrip("/")) + 1:].split("/")
         for depth in range(len(names) + 1):
-            kinds = listing((top, *names[:depth]))
+            kinds = self.listing((top, *names[:depth]))
             if kinds is None:
                 return None
             want = names[depth] if depth < len(names) else name
             if kinds.get(want) != ("dir" if depth < len(names) else "file"):
                 return False
         return True
+
+
+def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
+                   stats: Dict[str, Any]) -> Tuple[List[int], Dict[int, str]]:
+    """Of a plan's files, those still in the catalog and still missing now,
+    judged as the plan's walk judged them (_DiskNow). A folder that cannot be
+    listed keeps what lies under it, as the walk keeps unread folders. Each
+    folder of the library is asked first: one that does not answer keeps
+    every file of it — and where no file's folder answers, nothing goes and
+    the refusal is said (`refused`).
+
+    Apart from them, by id with its path: the slices of an image that is
+    there, whose folder's cue sheets are read now and give it no track."""
+    with get_db_context() as db:
+        rows = [r for part in id_batches(list(file_ids)) for r in db.execute(text(
+            "SELECT id, file_path, cue_start_seconds IS NOT NULL FROM media_files "
+            "WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})]
+    stats["checked"] = len(rows)
+    disk = _DiskNow()
+    for _id, path, _slice in rows:
+        disk.folder_of(path)
+    if disk.out and all(disk.out.values()):
+        # the yes's route refused this already (main.scan_prune): only a
+        # folder gone since then reaches here — an expected state
+        logger.warning("Prune aborted at the yes: no folder of its files answers")
+        stats["refused"] = removal_words(next(filter(None, map(folder_refused, disk.out)), ""))
+        return [], {}
 
     import library_watch
     written = library_watch.being_written()
@@ -3818,7 +4053,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         """The sheets beside it, as the walk that asked read them: one or
         more, each readable, none that names its tracks or is being written."""
         if image.parent not in sheets:
-            kinds = listing(image.parent.parts) or {}
+            kinds = disk.listing(image.parent.parts) or {}
             sheets[image.parent] = cue_sheet.build_cue_map(
                 [Path(file_stat.openable(str(image.parent / name))) for name, kind in kinds.items()
                  if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], is_audio)
@@ -3829,11 +4064,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
     missing: List[int] = []
     uncut: Dict[int, str] = {}
     for mf_id, path, is_slice in rows:
-        folder = library_root.folder_of(path, folders)
-        if folder is None:
-            missing.append(mf_id)
-            continue
-        there = None if out[folder] else walked(path, folder)
+        there = disk.holds(path)
         if there is None:
             stats["kept_unread"] += 1
         elif not there:
@@ -4029,16 +4260,6 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
     if committed is not None:
         committed()
 
-    # The elected file may be the analysed material at another path (a folder
-    # the same Rescan found moved): its analysis follows it. The removal is
-    # committed by now, so a failure here is the re-link's alone — the next
-    # import or analysis pass looks again.
-    def relink_progress(done, total):
-        if progress_cb:
-            progress_cb(f"Linking returned files to their analysis: {done}/{total}")
-    try:
-        stats["relinked"] = relink_returned_files(still_held, cancel_check, relink_progress)
-    except Exception as e:
-        logger.error(f"Re-link after the prune failed: {e}", exc_info=True)
+    stats["relinked"] = _relink(still_held, progress_cb, cancel_check)
     logger.info(f"Prune complete: {stats}")
     return stats

@@ -153,7 +153,7 @@ def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library,
         with _Arrays() as sent:
             stats = _scan()
         found.append((stats["added"], stats["reread"], stats["skipped"], stats["back"],
-                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since = NULL"),
+                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since IS NOT NULL"),
                       sent.most(held, where="v_title"), max(folders),
                       sent.most(ids, where="mf.disc_number, av.raw_title")))
     assert found == [(0, 2, 4, 3, 1, 1, 1, 1, 1), (0, 2, 4, 3, 6, 6, 2, 2, 2)]
@@ -282,14 +282,14 @@ def test_a_read_again_clears_a_refused_decode(cur, library, template):
     _clean(cur)
     f = _flac(template, library / "A" / "LP" / "01.flac", "T1", "Aurora", "LP")
     _scan()
-    cur.execute("UPDATE media_files SET decode_refused = true")
+    cur.execute("UPDATE media_files SET unread = 'short', unread_rev = 1")
     _scan()
-    cur.execute("SELECT decode_refused FROM media_files")
-    assert cur.fetchone() == (True,)                # unchanged: not read, still refused
+    cur.execute("SELECT unread FROM media_files")
+    assert cur.fetchone() == ("short",)             # unchanged: not read, still refused
     _tag(f, comment="the copy finished")
     _scan()
-    cur.execute("SELECT decode_refused FROM media_files")
-    assert cur.fetchone() == (False,)
+    cur.execute("SELECT unread, unread_rev FROM media_files")
+    assert cur.fetchone() == (None, None)
 
 
 def test_a_cue_sheet_edited_with_the_image_untouched_is_read_again(cur, library, template):

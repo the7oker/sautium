@@ -13,6 +13,9 @@ All queries use the schema:
 import re
 from typing import NamedTuple, Optional
 
+from compare_key import fold
+from desktop.p2p.mb_asks import DUMP_HELD_SQL
+
 # ---------------------------------------------------------------------------
 # Which rip plays when a caller names the music, not a file
 # ---------------------------------------------------------------------------
@@ -31,8 +34,8 @@ def best_rip_order(alias: str) -> str:
             f"{alias}.bit_depth DESC NULLS LAST, {alias}.id")
 
 
-# A local file opens now when its copy is not away (album_variants.
-# absent_since: a Rescan found none of its files) and its path lies under no
+# A local file opens now when neither it nor its copy is away (absent_since:
+# a scan did not find the file, or any of the copy's) and its path lies under no
 # folder the node knows unreachable (param `gone`: scanner.gone_prefixes(),
 # the process's recorded observation — an empty array where every folder
 # answers, and the query then plans as it did without it). A file in an
@@ -43,8 +46,8 @@ def best_rip_order(alias: str) -> str:
 def here(mf: str = "mf", av: str = "av") -> str:
     """The expression, for a media_files row aliased `mf` joined to its
     album_variants row `av`."""
-    return (f"({av}.absent_since IS NULL AND NOT EXISTS (SELECT 1 FROM unnest(%(gone)s::text[]) g "
-            f"WHERE starts_with({mf}.file_path, g)))")
+    return (f"({av}.absent_since IS NULL AND {mf}.absent_since IS NULL "
+            f"AND NOT EXISTS (SELECT 1 FROM unnest(%(gone)s::text[]) g WHERE starts_with({mf}.file_path, g)))")
 
 
 HERE = here()
@@ -53,7 +56,7 @@ HERE = here()
 # Why a file does not open here now, of several copies the first of these that
 # holds of one: 'disk' — its folder does not answer —, 'refused' — its folder is
 # there and the system does not let this node read it (param `refused`, beside
-# `gone`: playback.queue.reach_params) —, 'away' — a Rescan set its copy aside
+# `gone`: playback.queue.reach_params) —, 'away' — a scan did not find it
 NOT_HERE = ("disk", "refused", "away")
 
 
@@ -77,7 +80,7 @@ def track_out(track: str) -> str:
     return f"""(SELECT CASE WHEN bool_or(NOT {_refused('m3.file_path')}) THEN 'disk'
                         WHEN count(*) > 0 THEN 'refused' ELSE 'away' END
                  FROM media_files m3 JOIN album_variants v3 ON v3.id = m3.album_variant_id
-                WHERE m3.track_id = {track} AND v3.absent_since IS NULL)"""
+                WHERE m3.track_id = {track} AND v3.absent_since IS NULL AND m3.absent_since IS NULL)"""
 
 
 def album_away(album: str, variant: str = "NULL") -> str:
@@ -93,7 +96,7 @@ def album_away(album: str, variant: str = "NULL") -> str:
     return f"""(SELECT CASE WHEN count(*) = 0 OR bool_or(x.here) THEN NULL
                         WHEN bool_or(NOT x.absent AND NOT x.refused) THEN 'disk'
                         WHEN bool_or(NOT x.absent) THEN 'refused' ELSE 'away' END
-                 FROM (SELECT {here('xm', 'xv')} AS here, xv.absent_since IS NOT NULL AS absent,
+                 FROM (SELECT {here('xm', 'xv')} AS here, COALESCE(xm.absent_since, xv.absent_since) IS NOT NULL AS absent,
                               {_refused('xm.file_path')} AS refused
                          FROM media_files xm JOIN album_variants xv ON xv.id = xm.album_variant_id
                         WHERE xv.album_id = {album} AND {copy}
@@ -110,6 +113,116 @@ def loose_artist(album: str) -> str:
     first file's art: loose tracks have no sleeve of their own."""
     return (f"CASE WHEN {album}.loose THEN (SELECT lka.artist_id::text FROM album_artists lka "
             f"WHERE lka.album_id = {album}.id AND lka.role = 'primary' LIMIT 1) END")
+
+
+# ---------------------------------------------------------------------------
+# Whom an album is by: its page's header, and every tile, list and history row
+# that names it (ALBUM-CREDITS-1 §0.2-0.3, TILE-NAME-1)
+# ---------------------------------------------------------------------------
+# MusicBrainz's credit of its release group, name by name with its joins: an
+# owned album's as derived (album_credits, of its current group), a phantom's
+# where the derive reads one (credits._read_credits) — the dump, or on a node
+# fed by slices MusicBrainz's kept answer. A composer it writes before its ";"
+# whom the album's tags name as one, and who performs on none of its tracks,
+# leaves it; where he was the last, the name before him has no join. With no
+# credit: the one primary artist of its tracks, or of several the one on more
+# than half of them; else Various Artists, who is no artist row. An album is
+# owned here as its page decides it: it has a copy.
+#
+# A load of the dump puts a new mb_release_group in the old one's place and
+# builds this index after it (mb_dump_load._load_table), so for that long a
+# group's credit would cost a scan of the table for every album of a shelf not
+# owned. The table is not read then: the album's own primary artist
+# (album_artists, minted from that credit) stands for it, the first by name —
+# the credit's own line for 70 % of the albums not owned on a copy of the
+# master's library, where its tracks' rule gives 67 % and takes a sampler from
+# Various Artists. The rest the header reads by a primary key, which a load
+# builds before the change of place.
+RELEASE_GROUP_INDEX = "uq_mb_release_group_gid"
+
+
+def album_header(album: str) -> str:
+    """SELECT of that header for the albums row aliased `album`: (position,
+    name, join_phrase, artist_id), a row a name and always one at least.
+    `position` is the credit's, NULL where the name is not a credit's;
+    `artist_id` is NULL for a name that opens no artist. A phantom's is the row
+    bound to his MBID or of his name; its page reads the tracklist's spelling of
+    him too (credits.album_credit_live)."""
+    nobody = ", ".join(f"'{m}'" for m in SPECIAL_PURPOSE_MBIDS)
+
+    def his(mbid: str, name: str) -> str:
+        return (f"CASE WHEN {mbid} NOT IN ({nobody}) THEN "
+                f"COALESCE((SELECT hm.artist_id FROM artist_mbids hm WHERE hm.mbid = {mbid}), "
+                f"(SELECT hn.id FROM artists hn WHERE hn.name = {name})) END")
+    indexed = f"to_regclass('{RELEASE_GROUP_INDEX}') IS NOT NULL"
+    return f"""
+        WITH own AS MATERIALIZED (
+            SELECT EXISTS (SELECT 1 FROM album_variants hv WHERE hv.album_id = {album}.id) AS held),
+        cr AS MATERIALIZED (
+            SELECT ac.position, ac.name, ac.join_phrase, ac.artist_id
+              FROM album_credits ac
+             WHERE ac.album_id = {album}.id AND ac.release_group = {album}.musicbrainz_id
+               AND (SELECT held FROM own)
+            UNION ALL
+            SELECT cn.position, cn.name, COALESCE(cn.join_phrase, ''), {his('cm.gid', 'cm.name')}
+              FROM mb_release_group cg
+              JOIN mb_artist_credit_name cn ON cn.artist_credit = cg.artist_credit
+              JOIN mb_artist cm ON cm.id = cn.artist
+             WHERE cg.gid = {album}.musicbrainz_id AND NOT (SELECT held FROM own) AND EXISTS ({DUMP_HELD_SQL})
+               AND {indexed}
+            UNION ALL
+            SELECT wc.position, wc.credited_as, wc.join_phrase, {his('wc.artist', 'wc.artist_name')}
+              FROM mbws_answers wa
+              JOIN mbws_credits wc ON wc.owner_kind = 'release_group' AND wc.owner = wa.target
+             WHERE wa.kind = 'release_group' AND wa.mbid = {album}.musicbrainz_id AND wa.status <> 'unknown'
+               AND NOT (SELECT held FROM own) AND NOT EXISTS ({DUMP_HELD_SQL})),
+        ht AS MATERIALIZED (
+            SELECT hf.track_id FROM album_variants hv JOIN owned_files hf ON hf.album_variant_id = hv.id
+             WHERE hv.album_id = {album}.id
+            UNION
+            SELECT hr.track_id FROM album_tracks hr
+             WHERE hr.album_id = {album}.id AND NOT (SELECT held FROM own)),
+        hd AS MATERIALIZED (
+            SELECT cr.position, cr.name, cr.artist_id,
+                   CASE WHEN cr.position = max(cr.position) OVER ()
+                        THEN (SELECT z.join_phrase FROM cr z ORDER BY z.position DESC LIMIT 1)
+                        ELSE cr.join_phrase END AS join_phrase
+              FROM cr
+             WHERE NOT (cr.position <= COALESCE((SELECT min(z.position) FROM cr z WHERE z.join_phrase ~ ';'), -1)
+                        AND EXISTS (SELECT 1 FROM track_credits hc JOIN ht ON ht.track_id = hc.track_id
+                                     WHERE hc.artist_id = cr.artist_id AND hc.role = 'composer')
+                        AND NOT EXISTS (SELECT 1 FROM track_artists hp JOIN ht ON ht.track_id = hp.track_id
+                                         WHERE hp.artist_id = cr.artist_id)))
+        SELECT hd.position, hd.name, hd.join_phrase, hd.artist_id FROM hd
+        UNION ALL
+        SELECT NULL, COALESCE(minted.name, most.name, 'Various Artists'), '',
+               CASE WHEN minted.name IS NULL THEN most.id ELSE minted.id END
+          FROM (VALUES (1)) one
+          LEFT JOIN LATERAL (
+               SELECT ha.name, CASE WHEN hk.mbid NOT IN ({nobody}) THEN ha.id END AS id
+                 FROM album_artists hk JOIN artists ha ON ha.id = hk.artist_id
+                WHERE hk.album_id = {album}.id AND hk.role = 'primary' AND NOT (SELECT held FROM own)
+                  AND EXISTS ({DUMP_HELD_SQL}) AND NOT ({indexed})
+                ORDER BY ha.name
+                LIMIT 1) minted ON TRUE
+          LEFT JOIN LATERAL (
+               SELECT ha.id, ha.name
+                 FROM (SELECT hp.artist_id, count(*) AS n, count(*) OVER () AS several
+                         FROM track_artists hp JOIN ht ON ht.track_id = hp.track_id
+                        WHERE hp.role = 'primary' GROUP BY hp.artist_id) p
+                 JOIN artists ha ON ha.id = p.artist_id
+                WHERE p.several = 1 OR p.n * 2 > (SELECT count(*) FROM ht)
+                ORDER BY p.n DESC, ha.name
+                LIMIT 1) most ON TRUE
+         WHERE NOT EXISTS (SELECT 1 FROM hd)"""
+
+
+def album_artist(album: str) -> str:
+    """SQL expression: album_header of the albums row aliased `album` as the
+    one line its page's header reads as — what a tile, a list or a history row
+    says the album is by."""
+    return (f"(SELECT btrim(string_agg(hh.name || hh.join_phrase, '' ORDER BY hh.position)) "
+            f"FROM ({album_header(album)}) hh)")
 
 
 # The cover id of a file whose disk has no picture for it (covers.py)
@@ -229,8 +342,8 @@ QUALITY_GATE = (
 # by the param %(tid)s, for a play/queue by track uuid.
 def track_files(track: str) -> str:
     return f"""
-    SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
-           mf.is_lossless, mf.sample_rate, mf.bit_depth, mf.file_path AS path
+    SELECT mf.id, av.location, av.hqp_endpoint_id, COALESCE(mf.absent_since, av.absent_since) AS absent_since,
+           {HERE} AS here, mf.is_lossless, mf.sample_rate, mf.bit_depth, mf.file_path AS path
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     WHERE mf.track_id = {track}
@@ -251,22 +364,54 @@ TRACK_FILES = track_files("%(tid)s::uuid")
 # picker can rank copies with owned_rank + best_rip_order. `id` is the row's
 # id IN ITS TABLE; read it with `location`.
 ALBUM_FILES = f"""
-    SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
-           mf.track_id, mf.album_variant_id, mf.is_lossless, mf.sample_rate,
-           mf.bit_depth, mf.duration_seconds, mf.disc_number, mf.track_number,
-           mf.file_format, mf.file_path AS path
+    SELECT mf.id, av.location, av.hqp_endpoint_id, COALESCE(mf.absent_since, av.absent_since) AS absent_since,
+           {HERE} AS here, mf.track_id, mf.album_variant_id, mf.is_lossless, mf.sample_rate,
+           mf.bit_depth, mf.duration_seconds, mf.disc, mf.disc_number, mf.track_number,
+           mf.raw_album, mf.file_format, mf.file_path AS path
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     WHERE av.album_id = %(id)s::uuid
     UNION ALL
     SELECT hf.id, av.location, av.hqp_endpoint_id, av.absent_since, true,
            hf.track_id, hf.album_variant_id, hf.is_lossless, hf.sample_rate,
-           hf.bit_depth, hf.duration_seconds, hf.disc_number, hf.track_number,
-           hf.file_format, hf.hqp_path
+           hf.bit_depth, hf.duration_seconds, hf.disc, hf.disc_number, hf.track_number,
+           hf.raw_album, hf.file_format, hf.hqp_path
     FROM hqp_library_files hf
     JOIN album_variants av ON av.id = hf.album_variant_id
     WHERE av.album_id = %(id)s::uuid
 """
+
+
+def song_disc(file: str) -> str:
+    """The disc of its album a song is on: what the canon says (`disc`), else
+    the file's own number."""
+    return f"COALESCE({file}.disc, {file}.disc_number)"
+
+
+def song_place(file: str) -> str:
+    """What a list of an album has one row for, as DISTINCT ON terms: a song on
+    a disc. A concert's CD and its DVD are the same songs, each one track, and
+    where a card holds both the canon says the disc of every file of it
+    (card_names.disc_numbers); it says none where a second row would be the
+    same song of another rip."""
+    return f"{file}.track_id, {file}.disc"
+
+
+def song_count(album: str) -> str:
+    """How many rows the list of an owned album has."""
+    return f"""(SELECT count(DISTINCT ({song_place('sc')}))::int
+                  FROM (SELECT track_id, disc, album_variant_id FROM media_files UNION ALL
+                        SELECT track_id, disc, album_variant_id FROM hqp_library_files) sc
+                  JOIN album_variants scv ON scv.id = sc.album_variant_id
+                 WHERE scv.album_id = {album})"""
+
+
+def song_order(file: str, title: str, loose: str) -> str:
+    """ORDER BY terms of an album's songs, one file `file` of ALBUM_FILES for
+    each: what the page lists is what plays, and what a session keeps. An
+    artist's loose tracks (`loose`) have no positions: A–Z."""
+    return (f"CASE WHEN {loose} THEN lower({title}) END, {song_disc(file)} NULLS LAST, "
+            f"{file}.disc_number NULLS LAST, {file}.track_number NULLS LAST, {title}")
 
 # ---------------------------------------------------------------------------
 # Embedding similarity queries (track-centric, picks representative media_file)
@@ -300,7 +445,7 @@ def embedding_similarity_from(file_gate: str) -> str:
         JOIN album_variants av ON mf.album_variant_id = av.id
         JOIN albums al ON av.album_id = al.id
         WHERE mf.track_id = t.id{file_gate}
-        ORDER BY (av.absent_since IS NOT NULL), {best_rip_order('mf')}
+        ORDER BY (COALESCE(mf.absent_since, av.absent_since) IS NOT NULL), {best_rip_order('mf')}
         LIMIT 1
     ) mf_rep ON true"""
 
@@ -601,11 +746,12 @@ class Typed:
                      f"THEN CASE WHEN {over} THEN 1.0 ELSE COALESCE(NULLIF({tier}, 0), {likeness}) END "
                      f"ELSE {score} END", named)
 
-    def halves(self, table: str, row: str) -> Optional[Match]:
+    def halves(self, table: str, row: str, latin: str = "{}.title_latin", its: str = "") -> Optional[Match]:
         """A row of `table` (albums, tracks) by its title and its primary
         artist's name together; None where there is nothing to halve. An
         artist's name is matched in the title's stead, so the row is not
-        named by what was typed (`whole` is never true)."""
+        named by what was typed (`whole` is never true). `latin` is the title
+        of the row {}, `its` a join it is read over."""
         if not self.ql or self._joined or not 2 <= len(self._words) <= _HALVES_WORDS:
             return None
         link, col = _HALVES[table]
@@ -624,18 +770,68 @@ class Typed:
             return f"{each} AND NOT ({self._every('ha.name_latin')}) AND NOT ({self._every(title)})"
 
         score = (f"COALESCE((SELECT max(GREATEST({WORDS_APART}, "
-                 f"similarity(ha.name_latin || ' ' || {row}.title_latin, {self._p('ql_once')}))) "
-                 f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id "
-                 f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(f'{row}.title_latin')}), 0)")
+                 f"similarity(ha.name_latin || ' ' || {latin.format(row)}, {self._p('ql_once')}))) "
+                 f"FROM {link} hl JOIN artists ha ON ha.id = hl.artist_id {its.format(row)}"
+                 f"WHERE hl.{col} = {row}.id AND hl.role = 'primary' AND {shared(latin.format(row))}), 0)")
         # An array, which is read once whatever the row is joined with: as an IN
         # it is a join of its own, and the planner made the set anew for every
         # owned track ("for you", 295 s of a library's 38 000)
         found = (f"{row}.id = ANY(ARRAY(SELECT ht.id FROM ({' UNION '.join(named(i) for i in tell)}) hn "
                  f"JOIN artists ha ON ha.id = hn.id "
                  f"JOIN {link} hl ON hl.artist_id = ha.id AND hl.role = 'primary' "
-                 f"JOIN {table} ht ON ht.id = hl.{col} "
-                 f"WHERE {shared('ht.title_latin')}))")
+                 f"JOIN {table} ht ON ht.id = hl.{col} {its.format('ht')}"
+                 f"WHERE {shared(latin.format('ht'))}))")
         return Match(score, found, score, "false")
+
+
+# An album is named after what it is, its files by their own tags: "Sunset",
+# where the album is called what it was issued as, and "Vol. 2 (CD 1)" still
+# find it, below what its title does (CARD-NAME-1). The files' tags and not
+# their copy's (album_variants.raw_title), which two discs of one folder share.
+# A tag is read by the key the files' indexes have it under, in its own
+# script: it has no reading of its own.
+TAG_WEIGHT = 0.5
+_FILES = ("media_files", "hqp_library_files")
+
+
+def _tags_of(album: str) -> str:
+    """The album tags its files carry, each once: `raw_album` and its key."""
+    return "(" + " UNION ".join(
+        f"SELECT f.album_key, f.raw_album FROM {files} f JOIN album_variants v ON v.id = f.album_variant_id "
+        f"WHERE v.album_id = {album}" for files in _FILES) + ")"
+
+
+class TypedAlbum(Typed):
+    """What was typed, and it against the tags of an album's files: they
+    answer only what asks for an album (album, album_halves)."""
+
+    def __init__(self, q: str, ql: Optional[str], key: str = "", style: str = "sqlalchemy"):
+        super().__init__(q, ql, key, style)
+        self._tag = Typed(q, fold(q)[:255] or None, f"{key}tag_", style)
+        self.params |= self._tag.params
+
+    @staticmethod
+    def _either(title: Optional[Match], tag: Optional[Match]) -> Optional[Match]:
+        if title is None or tag is None:
+            return title
+        return Match(f"GREATEST({title.score}, {TAG_WEIGHT} * {tag.score})", f"({title.retrieve} OR {tag.retrieve})",
+                     f"GREATEST({title.order}, {TAG_WEIGHT} * {tag.score})", f"({title.whole} OR {tag.whole})")
+
+    def album(self, row: str) -> Match:
+        """An album by its title, and weaker by a file's tag."""
+        found = self._tag.title("f.album_key", "f.raw_album").retrieve
+        its = self._tag.title("g.album_key", "g.raw_album")
+        tags = f"FROM {_tags_of(f'{row}.id')} g"
+        files = " UNION ".join(f"SELECT v.album_id FROM {files} f JOIN album_variants v ON v.id = f.album_variant_id "
+                               f"WHERE {found}" for files in _FILES)
+        return self._either(self.title(f"{row}.title_latin", f"{row}.title"), Match(
+            f"COALESCE((SELECT max({its.score}) {tags}), 0)", f"{row}.id = ANY(ARRAY({files}))", "",
+            f"EXISTS (SELECT 1 {tags} WHERE {its.whole})"))
+
+    def album_halves(self, row: str) -> Optional[Match]:
+        """An album by its artist's name with its title, or with a file's tag."""
+        return self._either(self.halves("albums", row), self._tag.halves(
+            "albums", row, "{}_g.album_key", f"JOIN LATERAL {_tags_of('{0}.id')} {{0}}_g ON true "))
 
 
 # ---------------------------------------------------------------------------
@@ -673,6 +869,18 @@ ARTIST_ENGAGED_SET = """\
 # phantom shelf is read or synced for it and Last.fm is never asked of it
 # (B-410). Known by its MBID, never its name.
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+# All of them, whom a credit names and who are nobody: canon.match
+# .SPECIAL_PURPOSE_ARTISTS, which imports this module's importers
+# (tests/test_tile_names_db.py holds the two lists equal).
+SPECIAL_PURPOSE_MBIDS = (
+    VARIOUS_ARTISTS_MBID,                      # and in brackets:
+    "f731ccc4-e22a-43af-a747-64213329e088",    # anonymous
+    "33cf029c-63b0-41a0-9855-be2a3665fb3b",    # data
+    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",    # dialogue
+    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",    # no artist
+    "9be7f096-97ec-4615-8957-8d40b5dcbc41",    # traditional
+    "125ec42a-7229-4250-afc5-e057484327fe",    # unknown
+)
 ARTIST_VARIOUS = f"""EXISTS (SELECT 1 FROM artist_mbids vam
                  WHERE vam.artist_id = a.id AND vam.mbid = '{VARIOUS_ARTISTS_MBID}'::uuid)"""
 

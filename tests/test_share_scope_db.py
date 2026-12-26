@@ -87,7 +87,7 @@ def test_an_owned_album_with_no_tracklist_row_is_exported_by_its_files(conn, tmp
 
 
 def test_the_discography_minted_off_the_ais_link_stays_until_a_verified_tier_raises_it(
-        conn, tmp_path, monkeypatch):
+        conn, tmp_path):
     """B-433 (Q6): an album no copy holds, minted off the artist's MBID the
     AI canon gave — MusicBrainz's group credited to the library's artist by
     that judgment alone — is in no scope, listened or not, nor a seed pick;
@@ -118,7 +118,6 @@ def test_the_discography_minted_off_the_ais_link_stays_until_a_verified_tier_rai
 
     manifest = {"picks": [{"rank": 1, "tier": 1, "artist": "Solar Fields", "title": "Leaving Home",
                            "owned_on_master": False}]}
-    monkeypatch.setattr(seed_export, "_manifest_cache", manifest)
 
     def scopes():
         fatal, _warns, _report = seed_export._coverage(conn, seed_export._resolve_picks(conn, manifest))

@@ -519,7 +519,7 @@ refused, the outer takes them in). Each folder answers or not by its own
 look (`scanner.folder_unreachable`); a scan walks the folders that answer
 and names the others, and its judges — the Rescan's plan, "Scan for new"'s
 set-aside, the yes's check — judge only what was walked: **away** is a file
-a Rescan did not find where its folder answers, and a folder that does not
+a scan did not find where its folder answers, and a folder that does not
 answer is **not connected** (its albums play as a phantom does, a warning
 toast at its onset, its dimmed row in Settings › Library). One the system
 refuses to let the node read (a permission, a share's password) is judged

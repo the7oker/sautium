@@ -352,6 +352,9 @@ def test_a_kill_ends_the_cli_a_shim_started_not_the_shim_alone(fake_cli, tmp_pat
     cli = int(pid_file.read_text())
     _stop(login, end)
     done = changes.wait_for(lambda s: not s["running"], timeout=10.0)
+    # The run ends at the end of the CLI's pipe, which the kernel closes a
+    # moment before the process itself is over
+    psutil.wait_procs(_still_there([cli]), timeout=10)
     assert _ended(cli)
     assert (done["cancelled"], done["timed_out"]) == (end == "cancel", end == "deadline")
     assert not done["completed"]

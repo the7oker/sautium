@@ -76,9 +76,9 @@ UNKNOWN_SECONDS = 300.0
 # OWNED set. tracks holds millions of trackless phantom rows; driving from
 # tracks would scan them all to find owned ones needing analysis. Material
 # under one grid window is never queued: no fingerprint, no address, no
-# analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file of a copy that is
-# away (album_variants.absent_since): nothing can read it until it is back,
-# nor a file whose decode was refused (provenance.analysable_file_sql).
+# analysis (provenance.MIN_MATERIAL_SECONDS), nor is a file that is away, alone
+# or with its copy (absent_since): nothing can read it until it is back, nor
+# one that cannot be read (not_analysed; provenance.analysable_file_sql).
 # Each row says which of the pass's two records it lacks, so one decode makes
 # exactly those — by provenance.pending_sql, the one rule the Library's
 # coverage rows read too. A file that returned after a prune is linked back
@@ -113,10 +113,9 @@ PENDING_SQL = (f"SELECT * FROM ({_SONIC_ROWS_SQL}) q"
 # The instrument pass's queue, from the analysis-source files whose
 # instruments are pending by provenance.pending_sql — the one rule the
 # Library's coverage rows read too. Material under one grid window is never
-# queued (provenance.MIN_MATERIAL_SECONDS), nor a file of a copy that is
-# away (album_variants.absent_since), nor one whose decode was refused
-# (provenance.analysable_file_sql). Kept here, not with the pass, so the
-# estimate reads it without the ML stack.
+# queued (provenance.MIN_MATERIAL_SECONDS), nor a file that is away or cannot
+# be read (provenance.analysable_file_sql). Kept here, not with the pass, so
+# the estimate reads it without the ML stack.
 INSTRUMENTS_ROWS_SQL = f"""
     SELECT mf.track_id, mf.id AS media_file_id, mf.file_path, mf.bit_depth,
            mf.sample_rate, mf.is_lossless, mf.duration_seconds,

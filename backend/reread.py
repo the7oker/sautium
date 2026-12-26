@@ -154,12 +154,13 @@ class Reread:
 
     def state(self) -> Dict[str, Any]:
         """For the Library's payload: `running`, `stopping`; of this pass, or
-        the last, `done` and `total`, `line` (why it waits) and `failed`, the
-        tracks it could not read, which stay in the queue."""
+        the last, `done` and `total`, `line` (why it waits) and `waiting`, the
+        tracks it left in the queue for now: their files were not there to
+        read, or longer than there was memory for."""
         with self._lock:
             running = self._thread is not None
             return {"running": running, "stopping": running and self._ends(),
-                    "done": 0, "total": 0, "failed": 0, "line": None, **self._state}
+                    "done": 0, "total": 0, "waiting": 0, "line": None, **self._state}
 
     def _launch(self) -> None:
         """Under the lock, his word standing."""
@@ -273,8 +274,8 @@ class Reread:
                     with self._lock:
                         self._asked = True
                 self._state.update(
-                    total=len(rows) - counts["skipped"] - counts["changed"], done=counts["read"],
-                    failed=counts["failed"] + counts["away"] + counts["too_long"])
+                    total=len(rows) - counts["skipped"] - counts["changed"] - counts["refused"],
+                    done=counts["read"], waiting=counts["away"] + counts["too_long"])
 
             def land(all_of_them: bool) -> None:
                 """The tracks read since are saved — with `all_of_them`, every
@@ -362,8 +363,10 @@ class Reread:
     def _read(row, longest: float) -> Optional[Tuple[Dict[str, Any], Optional[str]]]:
         """The file's features, and its print where it has no source row yet,
         both of the one version of the file; on a thread of the pool. None
-        for a file that is not there to read now."""
-        from audio_analysis import AudioAnalyzer, decode_as_read, load_full_track_48k
+        for a file that cannot be read now and is not shown to be at fault
+        itself (audio_analysis.Refused)."""
+        from audio_analysis import (AudioAnalyzer, Refused, TrackTooLong, decode_as_read,
+                                    load_full_track_48k, print_again)
         from config import settings
         path = settings.translate_to_local_path(row.file_path)
 
@@ -372,10 +375,18 @@ class Reread:
             if row.source_id is None:
                 fingerprint = provenance.chromaprint_file(path, row.cue_start_seconds, row.cue_end_seconds)
                 if fingerprint is None:
+                    fingerprint = print_again(row, path)
+                if fingerprint is None:
                     raise ValueError(f"no content address (fingerprint) of {path}")
             return load_full_track_48k(path, row.cue_start_seconds, row.cue_end_seconds,
                                        row.duration_seconds, longest), fingerprint
-        decoded = decode_as_read(row, path, decode)
+        try:
+            decoded = decode_as_read(row, path, decode)
+        except (Refused, TrackTooLong):
+            raise
+        except Exception as e:
+            logger.error(f"The re-read could not read {path}: {e}")
+            decoded = None
         if decoded is None:
             return None
         audio, fingerprint = decoded
@@ -384,11 +395,12 @@ class Reread:
     @staticmethod
     def _save(db, row, read) -> str:
         """The outcome of one track: "read" (its record made anew), "skipped"
-        or "changed" (_left), "refused", "too_long", "away" or "failed". The
+        or "changed" (_left), "refused" (its file marked, out of the queue),
+        "too_long", "away" or "failed" (the fault is this node's). The
         file's source row and the record are saved together or not at all. The
         database gone is no track's failure: it ends the run."""
         from sqlalchemy.exc import InterfaceError, OperationalError
-        from audio_analysis import ChangedUnderDecode, ShortDecode, TrackTooLong, refuse, save_features
+        from audio_analysis import Refused, TrackTooLong, refuse, save_features
         left = Reread._hold(db, row)
         if left:
             return left
@@ -411,7 +423,7 @@ class Reread:
         except TrackTooLong as e:
             logger.info(f"The re-read: {e} — its record stays as it is")
             return "too_long"
-        except (ShortDecode, ChangedUnderDecode) as e:
+        except Refused as e:
             refuse(db, row, e, row.source_id)
             return "refused"
         except (OperationalError, InterfaceError):

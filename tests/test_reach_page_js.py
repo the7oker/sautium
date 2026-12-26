@@ -456,6 +456,9 @@ FOLDERS = "\n".join([
     "const _count = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;",
     "const escapeProfileHtml = s => String(s).replace(/</g, '&lt;');",
     "const fmtPathForDisplay = s => s;",
+    _block("const _listed = ", ";\n"),
+    _block("const _awayOf = ", ";\n"),
+    _block("const _holdsAway = ", ";\n"),
     _block("const _awayLine = ", ";\n"),
     _block("const _removeAwayLabel = ", ";\n"),
     _block("function _folderRow(f, streams, { several = false, idle = true } = {}) {"),
@@ -500,10 +503,13 @@ def test_the_away_row_says_which_copies_wait_for_a_folder_sautium_cannot_read():
     out = _node(FOLDERS_DRIVER % {"cases": """[
         [[{ ...disk(1, false), refused: 'Permission denied' }], { copies: 1, waiting: 1 }, false],
         [[{ ...disk(1, false), refused: 'Permission denied', away_copies: 3 }, disk(2, false)],
-         { copies: 4, waiting: 4 }, false]]"""})
+         { copies: 4, waiting: 4 }, false],
+        [[{ ...disk(1, false), refused: 'Permission denied', away_copies: 0, away_files: 1 },
+          { ...disk(2, false), away_files: 5 }], { copies: 1, files: 6 }, false]]"""})
     assert [case["why"] for case in out] == [
         "1 copy waits for a folder Sautium cannot read.",
-        "1 copy waits for a disk that is not connected. 3 copies wait for a folder Sautium cannot read."]
+        "1 copy waits for a disk that is not connected. 3 copies wait for a folder Sautium cannot read.",
+        "1 copy and 5 files wait for a disk that is not connected. 1 file waits for a folder Sautium cannot read."]
 
 
 def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_none():

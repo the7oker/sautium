@@ -1081,16 +1081,16 @@ def test_a_row_read_by_the_older_reader_is_read_again_in_place(cur, library, tem
     _flac(templates, library / "G" / "G" / "01.flac", "Aria", "Glenn Gould", "G", [BACH], 1)
     _scan()
     cur.execute("DELETE FROM track_credits")
-    cur.execute("UPDATE media_files SET tags_read_rev = 1, raw_composers = NULL, decode_refused = true, "
+    cur.execute("UPDATE media_files SET tags_read_rev = 1, raw_composers = NULL, unread = 'short', unread_rev = 1, "
                 "content_at = '2020-01-01', cover_id = %s RETURNING id", (NO_COVER,))
     (mf,), = cur.fetchall()
     stats = _scan()
     assert (stats["added"], stats["reread"]) == (0, 1)
     cur.execute("SELECT id, tags_read_rev, raw_composers, content_at::date::text, "
-                "cover_id::text, decode_refused FROM media_files")
+                "cover_id::text, unread::text FROM media_files")
     # the same row, no canon wake, the cover and the decode's verdict kept
     # (the file did not change)
-    assert cur.fetchall() == [(mf, scanner.TAGS_READ_REV, [BACH], "2020-01-01", NO_COVER, True)]
+    assert cur.fetchall() == [(mf, scanner.TAGS_READ_REV, [BACH], "2020-01-01", NO_COVER, "short")]
     assert _credits(cur) == {"Aria": [BACH]}
     assert _scan()["reread"] == 0
 

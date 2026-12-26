@@ -52,6 +52,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import mb_answers
 import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_DUMP
+import seed_manifest
 from psycopg2.extras import execute_values
 
 from compare_key import compare_key, fold, own_text
@@ -625,7 +626,7 @@ def _pick_canonical_release(releases: List[dict],
     minted at all (see _fully_timed).
 
     `covering` (a seed pick with a copy here): the recordings of the copy's
-    files — the release holding most of them comes first (_pick_order).
+    files — the release most like it comes first (_pick_order).
     """
     order = _pick_order(releases, covering)
     return order[0] if order and _fully_timed(order[0]) else None
@@ -638,11 +639,13 @@ def _pick_order(releases: List[dict], covering: frozenset = frozenset()) -> List
     confirm them in (_confirmed_release).
 
     With `covering`, the recordings of a seed pick's copy here, a fully timed
-    release first, then the one holding most of them, before the shape: the
-    pick's tracklist is then the edition whose audio the node analysed, its
-    slots the copy's recordings, which slots_onto_copies puts on the files'
-    tracks (CARRY-BY-ID-1: the modal edition left a remaster's copy with no
-    slot of its own, its analysis off the seed)."""
+    release first, then the one with the most in common with them, before the
+    shape: the pick's tracklist is then the edition whose audio the node
+    analysed, its slots the copy's recordings, which slots_onto_copies puts on
+    the files' tracks (CARRY-BY-ID-1: the modal edition left a remaster's copy
+    with no slot of its own, its analysis off the seed). In common and not
+    held: a disc of a box beside the album on one card (CARD-NAME-1) would
+    else give every node the box's tracklist."""
     pool = [r for r in releases if r.get("tracks")]
     if not pool:
         return []
@@ -654,8 +657,8 @@ def _pick_order(releases: List[dict], covering: frozenset = frozenset()) -> List
     def held(r: dict) -> tuple:
         if not covering:
             return ()
-        return (not _fully_timed(r),
-                -len(covering.intersection(t["recording_mbid"] for t in r["tracks"])))
+        its = {t["recording_mbid"] for t in r["tracks"]}
+        return (not _fully_timed(r), -len(covering & its) / len(covering | its))
     return sorted(pool, key=lambda r: (*held(r), votes[len(r["tracks"])] != top,
                                        not _fully_timed(r),
                                        r.get("language") != _MB_LANGUAGE_ENGLISH,
@@ -681,32 +684,55 @@ def _answer_track(t: dict) -> dict:
                              for c in credit]}
 
 
+def _answered_release(rg_mbid: str, release_mbid: str, asks: mb_answers.Asks) -> object:
+    """The release with its tracklist as MusicBrainz answers it — its titles,
+    lengths, recordings and credits. False where MusicBrainz does not file it
+    under this group (or under the group a merge made of it) or leaves a slot
+    untimed; WAIT while an answer is missing (noted in `asks`)."""
+    from canon import confirm
+    ans = confirm.release(release_mbid, asks)
+    if ans is confirm.WAIT:
+        return confirm.WAIT
+    if not ans.known:
+        return False
+    same = confirm.same("release_group", rg_mbid,
+                        (ans.data.get("group") or {}).get("mbid"), asks)
+    if same is confirm.WAIT:
+        return confirm.WAIT
+    tracks = [_answer_track(t) for t in ans.data["tracks"]]
+    if same and tracks and all(t["length_ms"] for t in tracks):
+        return {"release_mbid": ans.mbid, "name": ans.data["title"], "tracks": tracks}
+    return False
+
+
 def _confirmed_release(rg_mbid: str, asks, covering: frozenset = frozenset()) -> object:
     """A phantom album's tracklist on a node without the dump: the slice's
     candidates in the pick's order (`covering` as _pick_order's), each asked
-    of MusicBrainz in turn, and the
-    first that MusicBrainz files under this group (or under the group a merge
-    made of it) with every slot timed is the one taken — its tracklist as
-    MusicBrainz answers it, never the slice's. A slice that steers the pick to
-    another real release of the group steers it to a real edition. None when no
+    of MusicBrainz in turn, and the first it answers for the group
+    (_answered_release) is the one taken: a slice that names another real
+    release of the group steers it to a real edition. None when no
     candidate holds; WAIT while an answer is missing (noted in `asks`)."""
     from canon import confirm
     for rel in _pick_order(mb.fetch_release_tracklists(rg_mbid), covering)[:_CONFIRM_CANDIDATES]:
-        ans = confirm.release(rel["release_mbid"], asks)
-        if ans is confirm.WAIT:
+        held = _answered_release(rg_mbid, rel["release_mbid"], asks)
+        if held is confirm.WAIT:
             return confirm.WAIT
-        if not ans.known:
-            continue
-        same = confirm.same("release_group", rg_mbid,
-                            (ans.data.get("group") or {}).get("mbid"), asks)
-        if same is confirm.WAIT:
-            return confirm.WAIT
-        if not same:
-            continue
-        tracks = [_answer_track(t) for t in ans.data["tracks"]]
-        if tracks and all(t["length_ms"] for t in tracks):
-            return {"release_mbid": ans.mbid, "name": ans.data["title"], "tracks": tracks}
+        if held:
+            return held
     return None
+
+
+def named_edition(rg_mbid: str, release_mbid: str, asks: mb_answers.Asks) -> object:
+    """The release a seed pick names (seed_manifest.releases) with its
+    tracklist, as MusicBrainz's data here has it: of the pick's group, every
+    slot timed. False where it is not here so; WAIT while a node without the
+    dump lacks MusicBrainz's answer (noted in `asks`). Never another release
+    in its place: what a caller does without it, it says."""
+    from canon import confirm
+    if confirm.required():
+        return _answered_release(rg_mbid, release_mbid, asks)
+    return next((r for r in mb.fetch_release_tracklists(rg_mbid)
+                 if r["release_mbid"] == release_mbid and r["tracks"] and _fully_timed(r)), False)
 
 
 def _fully_timed(release: dict) -> bool:
@@ -900,7 +926,8 @@ def slot_keys(album_id: str, artist_id: str, artist_name: str, tracks: list,
 
 def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, rg_mbid: str,
                                asks=None, keep_agreeing: bool = False,
-                               covering: frozenset = frozenset(), another_record: bool = False) -> Optional[int]:
+                               covering: frozenset = frozenset(), another_record: bool = False,
+                               edition: Optional[str] = None) -> Optional[int]:
     """Persist the canonical MB tracklist of one phantom album as
     tracks + track_artists + album_tracks rows — deliberately NO files
     (owned_files is the owned/phantom discriminator; a later rip, or a
@@ -926,7 +953,10 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
     `keep_agreeing` (a seed pick's rule, sync_artist_discography): nothing
     is written where the album's slots already are the release's places
     (_agrees) — 0; the write takes the derives' lock first. `covering`, the
-    recordings of its copy here, picks the release (_pick_order).
+    recordings of its copy here, picks the release (_pick_order); `edition`,
+    the release the manifest names for the pick, stands before any picking:
+    where it is not here (named_edition) the album keeps the slots it has,
+    and the log and the seed's report say so.
 
     `another_record` (canon.content._unmint): the album's places are another
     record's of its title, not this one's respelt. None of what they gathered
@@ -935,7 +965,15 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
     """
     from transliterate import latinize
     from canon import confirm
-    if confirm.required():
+    if edition:
+        best = named_edition(rg_mbid, edition, asks)
+        if best is confirm.WAIT:
+            return None
+        if not best:
+            logger.error("seed pick %s: the release its manifest names, %s, is not here as a fully timed "
+                         "release of its group %s — its tracklist stays as it is", album_id, edition, rg_mbid)
+            return 0
+    elif confirm.required():
         own = asks is None
         if own:
             asks = mb_answers.Asks("discography", artist_id, mb_answers.PRIORITY_DISCOVERY)
@@ -1790,15 +1828,17 @@ def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: 
                 candidates.setdefault(rg["rg_mbid"], (rg, mbid))
 
     owned = db_query("""
-        SELECT DISTINCT al.title, al.musicbrainz_id::text AS rg_mbid
+        SELECT DISTINCT al.title, al.musicbrainz_id::text AS rg_mbid, rg.name
         FROM albums al
         JOIN album_variants av ON av.album_id = al.id
         JOIN owned_files mf ON mf.album_variant_id = av.id
         JOIN track_artists ta ON ta.track_id = mf.track_id
+        LEFT JOIN mb_release_group rg ON rg.gid = al.musicbrainz_id
         WHERE ta.artist_id = %(id)s::uuid
     """, {"id": artist_id})
     owned_rg = {r["rg_mbid"] for r in owned if r["rg_mbid"]}
-    owned_keys = {release_match_key(r["title"]) for r in owned} - {""}
+    # by the group's name too: his editions may each be named after itself alone
+    owned_keys = {release_match_key(t or "") for r in owned for t in (r["title"], r["name"])} - {""}
 
     def _is_owned(rg: dict) -> bool:
         if rg["rg_mbid"] in owned_rg:
@@ -1893,7 +1933,9 @@ def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: 
     # bindings (the edition: `covering`) are followed at the artist's next
     # run — no event of theirs wakes it; nothing is written where the rows
     # agree, and a pick whose answer is still asked for keeps the rows it
-    # has until the answer wakes this run.
+    # has until the answer wakes this run. The release the manifest names for
+    # a pick (seed_manifest) stands before the likeness to its copy.
+    editions = seed_manifest.releases() if picks else {}
     copies: Dict[str, set] = defaultdict(set)
     for r in db_query("""
         SELECT av.album_id::text AS album_id, f.recording_mbid::text AS rec
@@ -1904,7 +1946,8 @@ def _derive_shelf(artist_id: str, artist_name: str, mbids: List[str], priority: 
     written = []
     for album_id, rg_mbid in sorted(picks.items()):
         n = _persist_phantom_tracklist(album_id, artist_id, artist_name, rg_mbid, asks,
-                                       keep_agreeing=True, covering=frozenset(copies[album_id]))
+                                       keep_agreeing=True, covering=frozenset(copies[album_id]),
+                                       edition=editions.get(album_id))
         if n:
             stats["tracks"] += n
             written.append(album_id)

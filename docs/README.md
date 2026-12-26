@@ -214,6 +214,33 @@ docker compose up -d --build backend
 docker compose down
 ```
 
+### Tests
+
+The suite is `tests/` and `backend/test_*.py`. What touches SQL runs on a
+real PostgreSQL that `tests/conftest.py` fills from the migrations, never on
+the node's.
+
+Since 2026-12-26 GitHub's free runners run all of it at every push to `main`
+or `suite/<name>` (`.github/workflows/suite.yml`), in the node's published
+image: five jobs, about 8 minutes by the first run's figures; no pull
+request, no secret. A fork whose Actions are on runs it on its own account.
+A private repository pays for it: about 77 of its minutes a run.
+
+```bash
+# Which job runs what
+python3 scripts/ci/suite.py plan --of 5
+
+# Start a run of HEAD, and read what it came to: no sign-in, no token
+python3 scripts/ci/remote.py push <remote> <name>
+python3 scripts/ci/remote.py verdict <remote>
+```
+
+`scripts/ci/seconds.json`, how long each file takes, is what cuts the suite
+in even parts: every run's `verdict` artifact holds a new one. Where a test
+passes at home and fails there, look first for the machine it took for
+granted: its kernel's name, a graphics card, a process or a folder's watch
+that is slower to come or to go.
+
 ## Code map
 
 The key modules, each with the document that holds its record (that doc's
@@ -229,6 +256,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
 | `backend/left_out.py` + `backend/wavpack.py` | the files a scan met and did not add, and why; the WavPack header mutagen refuses | DATABASE_ARCHITECTURE |
+| `backend/not_analysed.py` | the files that get no analysis, and why; the reader's own number | DATABASE_ARCHITECTURE |
 | `backend/library_counts.py` | the Library and Beyond your library screens' figures as state, counted at the library's word | INFORMATION-ARCHITECTURE |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |
 | `desktop/console_command.py` + `backend/static/auth.js` | every `./sautium …` a sentence says, by what the node is (routers/host.console_place) and with its folder or where to run it (auth.js: consoleCommand); what a node with no password is told beside its backups | NODE-RUNTIME |
@@ -275,4 +303,5 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/life_merge.py` | the merge of one's own life data | BACKUP |
 | `desktop/release_images.py` + `desktop/release_images.json` | the node image a release names | RELEASING |
 | `desktop/one_launcher.py` | one launcher a data folder: the lock, the window brought forward | PROGRESS § One launcher |
+| `scripts/ci/` + `.github/workflows/suite.yml` | the whole test suite on GitHub's runners: its cut, its verdict, the helper that starts and reads a run | this file, § Tests |
 | `desktop/release_verify.py` + `desktop/updater.py` + `scripts/release.py` | signed releases and the release chain | RELEASING |

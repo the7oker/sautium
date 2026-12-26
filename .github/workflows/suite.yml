@@ -1,0 +1,105 @@
+# The whole test suite on GitHub's runners: scripts/ci/suite.py says how it is
+# cut and what red means, scripts/ci/remote.py starts a run and reads its
+# verdict. Every push to the branches below runs it; never a pull request,
+# whose code is not ours.
+name: suite
+
+on:
+  push:
+    branches: [main, "suite/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shard:
+    name: shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Five jobs ran at once (2026-12-26): a sixth would wait for a whole one
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: images
+        run: python3 scripts/ci/suite.py images
+      - name: tests
+        run: python3 scripts/ci/suite.py run --shard "$SHARD" --of "$SHARDS" --out out
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+      - name: report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out
+          retention-days: 14
+          overwrite: true       # a re-run of the job uploads under the same name
+
+  verdict:
+    needs: shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: shard-*
+          path: reports
+      - name: join
+        run: python3 scripts/ci/suite.py join reports
+      - name: report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: verdict
+          path: |
+            reports/verdict.md
+            reports/reds.md
+            reports/seconds.json
+          retention-days: 14
+          overwrite: true       # a re-run of the job uploads under the same name
+
+  # A private repository's run is read by nobody without a sign-in: its verdict
+  # goes back as a note on the commit, with what the reds say of themselves,
+  # which git fetches by the credential it pushes with. In a public one this job, and its right to write, never is
+  note:
+    needs: verdict
+    if: ${{ !cancelled() && github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: verdict
+          path: verdict
+      - name: note
+        run: |
+          [ -f verdict/verdict.md ] || { mkdir -p verdict; echo "# red: no verdict was written" > verdict/verdict.md; }
+          if [ -f verdict/reds.md ]; then cat verdict/reds.md >> verdict/verdict.md; fi
+          # -C: as it stands, whatever a git's -F makes of lines that begin with #
+          said=$(git hash-object -w verdict/verdict.md)
+          git -c user.name=suite -c user.email=suite@suite.invalid notes --ref="suite/$GITHUB_SHA" add -f -C "$said"
+          git push origin "+refs/notes/suite/$GITHUB_SHA"

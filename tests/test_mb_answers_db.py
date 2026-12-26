@@ -647,7 +647,8 @@ def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monke
     with node.cursor() as cur:
         cur.execute("SELECT count(*) FROM external_api_cooldown WHERE source = 'musicbrainz'")
         assert cur.fetchone() == (0,)
-    listen.poll()
+    # a round trip: every notice committed before it is here, which a bare poll() may miss
+    listen.cursor().execute("SELECT 1")
     assert {n.channel for n in listen.notifies} == {"sautium_mbws"}
     with node.cursor() as cur:                                  # the genre vocabulary, queued (B-217)
         cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")

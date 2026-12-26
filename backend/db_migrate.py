@@ -400,6 +400,26 @@ another node, the AI canon, the positional pass or the seed gave stays. It
 touches no file, and names each album it changed in the log. Rows the owner
 sees change their name, so it is his yes for this named step (2026-12-25).
 
+The cards' names (`card_names_v1`, 2026-12-25, CARD-NAME-1 B-307, B-652,
+B-653, the owner's yes for this named step of that day, given on its list)
+deals every owned album's name anew by one rule (canon.card_names): which
+copies are one card, whose the plain title is, what the others are called, and
+which disc of its album a file is on. Until then a name was what stood when the
+album came, and discs of one set lay on several cards. After the step above,
+whose albums it names. An artist is one transaction and what stands as it
+should is not written, so a run cut short goes on at the next start. An artist
+an album of whose left its group has a canon pass before the step ends, for
+the album's own group. On a node
+fed by slices the release groups are MusicBrainz's to confirm, and the canon
+deals: the artists of the albums the slices' rows would change are due again.
+It touches no file; what the owner gave a card (a rating, sessions, a
+description) goes with the songs it was given for, and each card it changed is
+named in the log. Since 2026-12-26 (CANON-FLOOR-1), before a release had it, the
+rule takes the name of a record with less than four of five of an album's songs
+from it, where the files call it otherwise, and no release of it stands whole
+among them; and an artist who has an MBID nothing says is his is due again, for
+his pass to drop it. The canon's passes do both from then on.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -2004,6 +2024,11 @@ def apply_pending() -> dict:
                         out["misnamed_albums"])
             _mark(conn, "misnamed_albums_v1")
 
+        if not _marked(conn, "card_names_v1"):
+            out["card_names"] = _name_cards()
+            logger.info("which copies are one card, and what each is called, dealt anew once: %s", out["card_names"])
+            _mark(conn, "card_names_v1")
+
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):
             out["first_steps"] = _mark_first_steps(conn)
@@ -2453,6 +2478,36 @@ def _fold_group_rows() -> dict:
     return out
 
 
+def _name_cards() -> dict:
+    """card_names_v1 (CARD-NAME-1). An album that left its group has the canon's
+    word on its own before the step ends, or it would be called one thing now
+    and another at the next pass. The artists of the albums whose deal is the
+    canon's to do are due again: where it failed, and on a node fed by slices
+    where the slices' rows say a card would change. So is an artist with an
+    MBID nothing says is his (CANON-FLOOR-1): his pass has to ask the tiers
+    that find an album by it before it goes."""
+    from sqlalchemy import text
+    from canon import card_names, confirm, content
+    from database import get_db_context
+    out: dict = {}
+    if confirm.required():
+        due = card_names.to_be_asked()
+    else:
+        out = content.apply_editions(dry_run=False, attach=False)
+        due, regrouped = out.pop("failed"), sorted(out.pop("regrouped"))
+        if regrouped:
+            content.canonicalize_pending(artist_ids=regrouped)
+            out["bound"] = content.distill_album_residue(dry_run=False, artist_ids=regrouped)["bound"]
+    silent = sorted({r["artist"] for r in content.silent_mbids()})
+    with get_db_context() as db:
+        out["woken"] = db.execute(text(content.WAKE_OWNED_SQL + """ AND (ar.id = ANY(CAST(:silent AS uuid[])) OR ar.id IN (
+            SELECT ta.artist_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE v.album_id = ANY(CAST(:due AS uuid[]))))"""), {"due": due, "silent": silent}).rowcount
+        db.commit()
+    return out
+
+
 def _album_artists_back() -> dict:
     """album_artists_back_v1 (the module docstring's ledger): each album with
     a copy and no artist gets the one it was made under, whom the copy still
@@ -2677,7 +2732,9 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
     and every recovery starts that count anew. So every table with no
     analysis on record is analyzed — PostgreSQL's remedy for lost counters,
     which also re-estimates the dead rows and so puts the vacuum backlog in
-    front of autovacuum; a table nothing has analyzed yet is one too. Then,
+    front of autovacuum; a table nothing has analyzed yet is one too, but
+    for another session's temporary ones (the canon's, kept by a pooled
+    session): the launcher's role is no superuser and is refused them. Then,
     when the statistics were lost (stats_lost), each churned table with no
     vacuum on record since is vacuumed and analyzed, smallest first (the
     analysis leaves them to it): the visibility map the heavy reads lean on
@@ -2732,6 +2789,7 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                       ("analyzed", "ANALYZE (SKIP_LOCKED) {}", """
                           SELECT relid, schemaname, relname FROM pg_stat_user_tables
                           WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
+                            AND NOT starts_with(schemaname, 'pg_temp_')
                             AND NOT (schemaname = 'public' AND relname = ANY(%(churned)s)
                                      AND last_vacuum IS NULL AND last_autovacuum IS NULL)
                             AND relid <> ALL(%(tried)s::oid[])
