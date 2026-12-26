@@ -255,7 +255,7 @@ def test_the_lost_indexes_are_built_before_the_job_waits_or_is_refused_its_disk(
     node.cut_at("mb_artist", version=NEWER)
     monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": False, "required_gb": 20, "free_gb": 3})
     job.finish_cut()
-    assert _ended(job) and "insufficient disk" in job.state["error"]
+    assert _ended(job) and "Not enough room" in job.state["error"]
     assert node.indexes() == node.whole
     section = job.section()
     assert section["cut"] and section["loaded"]            # and the row says it is not finished
@@ -352,11 +352,11 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
     # Its bytes are the mirror's: it is given a second try, not this night's again
     assert _ended(job) and job.state["error"] and path.exists() and _failed(node, kept=True) == NEW
     assert len(fetched) == 2 and _refused(node) is None and job.section()["cut"]
-    assert _night(node, job, "musicbrainz", after=4) == "failed" and not job.state["running"]
+    assert _night(node, job, "musicbrainz", after=4) == "refused" and not job.state["running"]
     assert _night(node, job, "musicbrainz", after=24) is True
     assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
     assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
-    assert _night(node, job, "musicbrainz", after=48) == "failed"   # nor is it fetched anew each night
+    assert _night(node, job, "musicbrainz", after=48) == "refused"   # nor is it fetched anew each night
     assert len(fetched) == 2 and not job.state["running"]
 
     _mirror(monkeypatch, NEWER, node.publish(NEWER))
@@ -424,7 +424,7 @@ def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monk
         job.start()
         assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
         assert _refused(node) == refused
-    assert _night(node, job, "musicbrainz", after=24) == "failed" and len(fetched) == 2 and mb.loaded_version() == OLD
+    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 2 and mb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("ends", ["kill -9 $$", "exit 1", "head -c 40 \"$1\"; exit 1"],
@@ -699,7 +699,7 @@ def test_a_first_download_that_was_cut_is_said_and_deleted(node, job):
     partial = node.data / f"mbdump-{NEW}.tar.bz2"
     partial.write_bytes(b"BZh9" * 100)
     row = job.section()
-    assert row["cut"] and not row["loaded"]
+    assert row["cut"] and not row["loaded"] and row["cut_bytes"] == 400
     job.delete()
     assert not partial.exists() and not job.section()["cut"]
 

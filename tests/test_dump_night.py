@@ -500,7 +500,8 @@ def test_a_wish_the_next_start_has_no_room_for_is_refused_in_the_row_once(monkey
     with monkeypatch.context() as m:
         m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 42, "free_gb": 3})
         refused = _next_start(job, store)
-        assert refused.state["error"] == "insufficient disk: needs ~42 GB, 3 GB free" and not refused.state["running"]
+        assert refused.state["error"] == (
+            "Not enough room on the disk: this needs about 42 GB, and 3 GB are free.") and not refused.state["running"]
     assert not store["test.dump_wished"] and not _next_start(job, store).state["running"] and not loader.loads
 
 
@@ -549,6 +550,22 @@ def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     assert not job.state["running"] and loader.loads == []
 
 
+def test_the_night_says_the_newest_could_not_be_loaded_only_of_the_newest(monkeypatch):
+    """The check did not fail: the version it found is one whose archive could
+    not be loaded. One kept of an older version stops the same night, and says
+    nothing of the newest."""
+    loader = _Loader("_night_loader_refused", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    until = time.time() + 60
+    for bad, said in (({"version": "v2", "at": 0, "kept": False}, "refused"),
+                      ({"version": "v2", "at": until, "kept": True}, "refused"),
+                      ({"version": "v1b", "at": until, "kept": True}, "failed")):
+        store["test.dump_refused"] = bad
+        assert job.nightly_check(until=until) is False
+        assert store["test.last_check"]["outcome"] == said
+    assert loader.loads == [] and not job.state["running"]
+
+
 def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothing(monkeypatch):
     """An update asks for more free space since H6 of PRECHECK-1: a node an
     automatic update used to fit is refused — in the row, by its figure, and
@@ -567,7 +584,8 @@ def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothin
     assert len(asked) == 1 and loader.loads == [] and not job.state["running"]
     assert store["test.last_check"]["outcome"] == "no_room"
     row = job.section()
-    assert row["update"]["error"] == "insufficient disk: needs ~21 GB, 14.0 GB free"
+    assert row["update"]["error"] == (
+        "Not enough room on the disk: this needs about 21 GB, and 14.0 GB are free.")
     assert row["last_check"]["outcome"] == "no_room" and row["loaded"] and not row["cut"]
 
 
@@ -1094,7 +1112,7 @@ def test_the_room_is_asked_again_after_the_wait(tmp_path, monkeypatch, mirror):
     loader.room, mirror.fails = {"can_fit": False, "required_gb": 9, "free_gb": 2}, None
     dump_job.network_answers()
     assert _until(lambda: not job.state["running"])
-    assert "insufficient disk" in job.state["error"] and not (tmp_path / "dump.tar").exists()
+    assert "Not enough room" in job.state["error"] and not (tmp_path / "dump.tar").exists()
 
 
 @pytest.mark.parametrize("asked", [False, True], ids=["the night's", "a person asks for it too"])

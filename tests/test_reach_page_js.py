@@ -74,7 +74,8 @@ def test_an_album_all_out_on_a_node_that_streams_says_so_and_its_rows_stream():
         "text": "Playing it now streams it: each track once in full — until the disk is back.",
         "button": "Its disk is not connected"}
     assert _node(WORDS + "console.log(JSON.stringify([notHereWords('disk').mark, "
-                 "notHereWords('away').mark]));") == ["not connected", "away"]
+                 "notHereWords('away').mark, notHereWords('refused').mark]));") == [
+                     "not connected", "away", "cannot be read"]
 
 
 def test_an_album_all_out_where_nothing_streams_refuses_play_on_the_page_with_the_sentence():
@@ -101,19 +102,22 @@ def test_an_album_partly_out_reads_each_row_by_its_own_file_and_keeps_play():
     assert streams["rows"] == ["stream", "file"] and streams["out"]["noPlay"] is False
 
 
-@pytest.mark.parametrize("streams,albums", [
-    (True, "Its albums stream until it does: each track once in full."), (False, "Its albums cannot play until it does.")])
-def test_an_album_in_a_folder_the_system_refuses_says_so_and_never_a_disk_to_connect(streams, albums):
+@pytest.mark.parametrize("streams,albums,tracks", [
+    (True, "Its albums stream until it does: each track once in full.",
+     "Its tracks in that folder stream until it does: each track once in full."),
+    (False, "Its albums cannot play until it does.", "Its tracks in that folder cannot play until it does.")])
+def test_an_album_in_a_folder_the_system_refuses_says_so_and_never_a_disk_to_connect(streams, albums, tracks):
     """B-615 a: nothing there is reconnected; the words are the notice's and
     the Library row's, the folder named (test_library_screen_js holds theirs)."""
-    away = {"why": "disk", "refused": {"name": "/srv/music", "reason": "Permission denied"}, "streams": streams}
+    away = {"why": "refused", "refused": {"name": "/srv/music", "reason": "Permission denied"}, "streams": streams}
     said = {"title": "Sautium cannot read /srv/music", "button": "Sautium cannot read /srv/music",
             "text": f"The system does not let it (Permission denied). {albums}"}
     whole = _album({"is_owned": True, "away": away, "away_part": None, "tracks": [OUT]})
     assert whole == {"out": {"all": True, "streams": streams, "noPlay": not streams, **said},
                      "rows": ["stream" if streams else "waits"]}
     part = _album({"is_owned": True, "away": None, "away_part": away, "tracks": [HERE, OUT]})
-    assert part["out"] == {"all": False, "streams": streams, "noPlay": False, **said}
+    assert part["out"] == {"all": False, "streams": streams, "noPlay": False, **said,
+                           "text": f"The system does not let it (Permission denied). {tracks}"}
 
 
 LINE = "\n".join([
@@ -134,12 +138,14 @@ def test_a_queue_row_of_his_copy_that_is_not_here_says_the_album_pages_words():
 console.log(JSON.stringify([
   { state: 'failed', reason: 'not_here', why: 'away' },
   { state: 'failed', reason: 'not_here', why: 'disk' },
+  { state: 'failed', reason: 'not_here', why: 'refused' },
   { state: 'failed', reason: 'not_here' },
   { state: 'failed', reason: 'off' },
   { state: 'waiting' },
 ].map(streamLine)));
 """)
-    assert lines == ["Your copy is away", "On a disk that is not connected", "Its file is not here now",
+    assert lines == ["Your copy is away", "On a disk that is not connected",
+                     "In a folder Sautium cannot read", "Its file is not here now",
                      "Doesn't stream here — streaming is off on this node", "Waiting"]
 
 
@@ -398,14 +404,18 @@ def test_a_refused_tap_says_the_albums_words_as_a_toast():
         {"reason": "not_here", "why": "disk",
          "message": "Night <Walks> cannot play until its disk is connected."},
         {"reason": "not_here", "why": "away"},
+        {"reason": "not_here", "why": "refused",
+         "message": "Night Walks cannot play until Sautium can read its folder."},
     ]
     out = _node(TOAST % {"details": json.dumps(details)})
-    assert out["said"] == [False, False, False]
+    assert out["said"] == [False] * 4
     assert out["toasts"] == [
         {"kind": "warning", "key": "player.not_here", "title": "On a disk that is not connected",
          "text": "Night &lt;Walks> cannot play until its disk is connected."},
         {"kind": "warning", "key": "player.not_here", "title": "Your copy is away",
          "text": "It cannot play until its files are back."},
+        {"kind": "warning", "key": "player.not_here", "title": "In a folder Sautium cannot read",
+         "text": "Night Walks cannot play until Sautium can read its folder."},
         {"kind": "warning", "key": "player.not_here", "title": "On a disk that is not connected",
          "text": "Night &lt;Walks> cannot play until its disk is connected."},
     ]
@@ -482,6 +492,18 @@ def test_a_folder_the_system_refuses_is_not_called_not_connected():
     assert "Cannot be read · " in row and "Not connected" not in row
     assert ("The system does not let Sautium read this folder (Permission denied). "
             "Its albums cannot play until it does.") in row
+
+
+def test_the_away_row_says_which_copies_wait_for_a_folder_sautium_cannot_read():
+    """B-633: a folder the system refuses is no disk to connect; with both
+    out, each says how many."""
+    out = _node(FOLDERS_DRIVER % {"cases": """[
+        [[{ ...disk(1, false), refused: 'Permission denied' }], { copies: 1, waiting: 1 }, false],
+        [[{ ...disk(1, false), refused: 'Permission denied', away_copies: 3 }, disk(2, false)],
+         { copies: 4, waiting: 4 }, false]]"""})
+    assert [case["why"] for case in out] == [
+        "1 copy waits for a folder Sautium cannot read.",
+        "1 copy waits for a disk that is not connected. 3 copies wait for a folder Sautium cannot read."]
 
 
 def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_none():

@@ -119,8 +119,8 @@ def test_each_of_two_disks_is_asked_its_own_part(monkeypatch, disks, loader, fam
         with pytest.raises(dump_job.InsufficientDisk) as refused:
             job.start()
         budget = loader.disk_budget()
-        assert str(refused.value) == (f"insufficient disk: needs ~{budget['required_gb']} GB {said}, "
-                                      f"{budget['free_gb']} GB free")
+        assert str(refused.value) == (f"Not enough room {said}: this needs about {budget['required_gb']} GB, "
+                                      f"and {budget['free_gb']} GB are free.")
         assert budget["where"] == disk and needs <= budget["required_gb"] < needs + 1
         disks[disk] = budget["required_gb"] * GB
         job.start()                                 # less than the sum of the two
@@ -131,7 +131,7 @@ def test_one_disk_is_asked_for_both(monkeypatch, disks):
     """Read one after the other, a few MB written meanwhile."""
     job, queued = _job(monkeypatch, mb, "musicbrainz")
     disks.update(archive=41 * GB, database=41 * GB - 5_000_000)
-    with pytest.raises(dump_job.InsufficientDisk, match=r"needs ~42 GB, \d"):
+    with pytest.raises(dump_job.InsufficientDisk, match=r"^Not enough room on the disk: this needs about 42 GB, and \d"):
         job.start()
     assert mb.disk_budget()["where"] is None
     disks.update(archive=43 * GB, database=43 * GB - 5_000_000)
@@ -177,8 +177,8 @@ def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, t
     catalogue.start()
     with pytest.raises(dump_job.InsufficientDisk) as refused:
         statistics.start()
-    assert str(refused.value) == ("insufficient disk: needs ~37 GB, 32.1 GB free beside the 27.8 GB the music "
-                                  "catalogue being loaded still takes")
+    assert str(refused.value) == ("Not enough room on the disk: this needs about 37 GB, and 32.1 GB are free "
+                                  "once the music catalogue has its room.")
     assert catalogue.disk_budget()["kept_for"] == []        # which counts nobody behind it
     # Its archive goes as it ends, and what is in of its tables is in
     folder = Path(mb._DATA)
@@ -231,8 +231,8 @@ def test_the_firsts_tables_are_kept_on_the_disk_they_go_to(monkeypatch, disks, l
         "database", 2.1, ["musicbrainz"], False)
     monkeypatch.setattr("ml_stack.to_write", lambda: 1 * GB)
     disks.update(archive=60 * GB, database=60 * GB)
-    with pytest.raises(dump_job.InsufficientDisk, match="beside the 28.8 GB the AI models being installed and the "
-                                                        "music catalogue being loaded still take$"):
+    with pytest.raises(dump_job.InsufficientDisk, match="GB are free once the AI models and the music catalogue "
+                                                        "have their room\\.$"):
         statistics.start()
 
 
@@ -269,13 +269,14 @@ def test_a_job_leaves_the_line_with_its_end(monkeypatch, line):
 
 
 def test_a_refusal_never_names_as_free_what_it_asks_for(monkeypatch, disks):
-    """"needs ~42 GB, 42.0 GB free": there were 41.96."""
+    """It read "needs ~42 GB, 42.0 GB free": there were 41.96."""
     job, queued = _job(monkeypatch, mb, "musicbrainz")
     for free in (41_960_000_000, 41_999_999_999):
         disks.update(archive=free, database=free)
         with pytest.raises(dump_job.InsufficientDisk) as refused:
             job.start()
-        assert str(refused.value) == "insufficient disk: needs ~42 GB, 41.9 GB free"
+        assert str(refused.value) == ("Not enough room on the disk: this needs about 42 GB, and 41.9 GB "
+                                      "are free.")
     disks.update(archive=42 * GB, database=42 * GB)
     job.start()
     assert queued
@@ -289,7 +290,7 @@ def test_a_disk_that_does_not_say_is_not_a_full_one(monkeypatch, disks):
     budget = mb.disk_budget()
     assert budget["can_fit"] and budget["unknown"] == ["database"] and budget["where"] == "archive"
     disks["archive"] = 5 * GB                       # the other is asked its part all the same
-    with pytest.raises(dump_job.InsufficientDisk, match="where it is downloaded, 5.0 GB free"):
+    with pytest.raises(dump_job.InsufficientDisk, match="where it is downloaded: .* and 5.0 GB are free"):
         job.start()
     disks["archive"] = None
     budget = mb.disk_budget()
@@ -312,8 +313,9 @@ def test_a_measurement_that_fails_is_unknown_and_said(monkeypatch, tmp_path, cap
         def connect(self, dbname, admin):
             raise psycopg2.OperationalError("sorry, too many clients already")
     monkeypatch.setattr("backup.pg_target", Server)
-    with pytest.raises(dump_common.NoDatabase, match="the database gives no connection: sorry, too many clients"):
+    with pytest.raises(dump_common.NoDatabase, match="^Sautium could not reach its own database"):
         dump_common.free_in_database()
+    assert "sorry, too many clients" in caplog.text         # the driver's words are the log's
 
 
 def test_a_server_that_gives_no_connection_lets_no_load_onto_a_full_disk(monkeypatch, disks):
@@ -325,13 +327,14 @@ def test_a_server_that_gives_no_connection_lets_no_load_onto_a_full_disk(monkeyp
     disks["archive"] = 15 * GB
 
     def none():
-        raise dump_common.NoDatabase("the database gives no connection: sorry")
+        raise dump_common.NoDatabase("Sautium could not reach its own database. Try again in a minute.")
     monkeypatch.setattr(dump_common, "free_in_database", none)
     for asked in (lambda: settings._dump_update(job, False), lambda: settings._dump_status(job)):
         with pytest.raises(HTTPException) as said:
             asked()
-        assert said.value.status_code == 503 and "gives no connection" in said.value.detail
-    assert not queued and job.state["error"] == "the database gives no connection: sorry"
+        assert said.value.status_code == 503 and "could not reach its own database" in said.value.detail
+    assert not queued and job.state["error"] == (
+        "Sautium could not reach its own database. Try again in a minute.")
 
 
 def test_the_database_says_what_is_free_where_it_keeps_its_data(scratch_dsn, monkeypatch):

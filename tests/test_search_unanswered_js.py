@@ -119,3 +119,80 @@ def test_a_node_refusing_over_the_clocks_says_that(said):
 def test_a_miss_and_a_find_are_as_they_were(said):
     assert said["none"] == {"said": "No matches.", "offer": True, "searching": False, "tracks": False}
     assert said["found"] == {"said": None, "offer": False, "searching": False, "tracks": True}
+
+
+MB_CODE = "\n".join([
+    _between("  const DISCOVERY_BLOCKS = [", "  // Filter rows for the advanced panel."),
+    _between("  const DISCOVERY_SCOPE_UI = {", "  /* ---------- Discovery's search session"),
+    _function("applyMbChipState"), _function("clearDiscoveryBlock"), _function("runUnifiedSearch"),
+    _function("runMbSearch"),
+])
+
+MB_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const code = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+
+async function page(state) {
+  const win = new Window({ innerWidth: 360, innerHeight: 800 });
+  const ctx = {
+    window: win, document: win.document, Promise, String, URLSearchParams, Object, Set, console: { warn() {} },
+    sayDiscoveryModels() {}, setPending() {}, dumpsOffered: () => true, mbCooldownWords: () => 'cooldown',
+    renderMbArtistRow: () => '', renderMbAlbumRow: () => '',
+    renderMbBlock: (screen, id, title, html, count) => { screen.querySelector('#dBlock-' + id).hidden = !count; },
+    fetch: async () => ({ ok: true, json: async () => ({ available: true, remote: state === 'remote', artists: [], albums: [] }) }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code + '\nthis.__run = runUnifiedSearch; this.__chip = applyMbChipState; this.__scope = updateSearchScopeUi;', ctx);
+  const screen = win.document.createElement('div');
+  screen.className = 'discovery-screen';
+  screen.innerHTML = `<input id="discoverySearchInput"><div id="discoveryShuffle"></div>
+    <button id="discoveryMbChip"></button><p id="discoveryMbNote" hidden></p>
+    <section id="discoveryResults"><div id="dSearching"></div>
+      ${['artists', 'albums', 'tracks', 'genres'].map(b => `<div id="dBlock-${b}"><div class="discovery-section-head"><h3></h3></div><div id="dBody-${b}"></div></div>`).join('')}
+      <div id="dEmpty" hidden><p></p><button id="dEmptyMbBtn" hidden></button><button id="dMbNetBtn" hidden></button></div></section>`;
+  win.document.body.appendChild(screen);
+  screen._filters = { scope: 'mb' };
+  const q = s => screen.querySelector(s);
+  ctx.__scope(screen);
+  const words = () => ({ field: q('#discoverySearchInput').placeholder, note: q('#discoveryMbNote').textContent,
+                         offer: q('#dEmptyMbBtn').textContent, shown: !q('#discoveryMbNote').hidden });
+  const said = async explicit => {
+    ctx.__run(screen, 'moon', 1, () => 1, explicit);
+    await new Promise(r => setTimeout(r, 20));
+    return q('#dEmpty p').textContent;
+  };
+  ctx.__chip(q('#discoveryMbChip'), { state, available: true });
+  const out = { ...words(), typing: await said(false), none: await said(true) };
+  // the offline database lands, or goes, under the open page
+  ctx.__chip(q('#discoveryMbChip'), { state: state === 'local' ? 'remote' : 'local', available: true });
+  out.after = words().field;
+  screen._filters.scope = 'names';
+  ctx.__scope(screen);
+  out.names = [words().field, words().shown];
+  return out;
+}
+(async () => process.stdout.write(JSON.stringify({ local: await page('local'), network: await page('remote') })))();
+"""
+
+
+def test_a_search_other_nodes_answer_is_said_to_be_for_artists():
+    """B-637: with no offline database the network answers for an artist by
+    name, and the page promised the whole catalogue. The words follow the
+    chip's state, a change of it under the open page too."""
+    proc = subprocess.run([NODE, "-e", MB_DRIVER, str(PAGE)], input=json.dumps(MB_CODE),
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    names = ["Artist, album, track, or genre name…", False]
+    assert out["network"] == {
+        "field": "Artist…", "shown": True, "offer": "Search MusicBrainz for artists",
+        "note": "Filters apply to library scopes. Other nodes search MusicBrainz for artists, by name.",
+        "typing": "Artist search runs on shared volunteer nodes — press Enter or tap Search when the name is ready.",
+        "none": "No artist found by this name on the network.", "after": "Artist or album…", "names": names}
+    assert out["local"] == {
+        "field": "Artist or album…", "shown": True, "offer": "Search the MusicBrainz catalog",
+        "note": "Filters apply to library scopes — MusicBrainz searches the whole catalog by name.",
+        "typing": "No matches in MusicBrainz.", "none": "No matches in MusicBrainz.",
+        "after": "Artist…", "names": names}

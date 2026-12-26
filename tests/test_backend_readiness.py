@@ -52,6 +52,20 @@ class FakeListener:
         self.peer.close()
 
 
+@pytest.fixture(autouse=True)
+def steps(monkeypatch):
+    """What the database says of a one-time step at each asking, the last word stays: none at work."""
+    said = [False]
+
+    def asked(dsn):
+        word = said.pop(0) if len(said) > 1 else said[0]
+        if isinstance(word, Exception):
+            raise word
+        return word
+    monkeypatch.setattr(backend_serve, "steps_at_work", asked)
+    return said
+
+
 @pytest.fixture
 def wake():
     r, w = socket.socketpair()
@@ -133,6 +147,51 @@ def test_a_backend_that_answers_after_its_window_is_reported_up(tmp_path, monkey
     finally:
         proc.kill()
         proc.wait()
+
+
+@pytest.mark.parametrize("ends", ["it answers", "the step stops", "the database is silent"])
+def test_a_start_at_a_one_time_step_is_no_failed_one(tmp_path, monkeypatch, steps, ends):
+    """B-618: a release's step on a large library runs before the backend
+    answers anything, for as long as it takes. "Failed to start services" came
+    after two minutes of it."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(service_manager, "_READY_PATIENCE_SECONDS", 0.2)
+    monkeypatch.setattr(ServiceManager, "_backend_up", lambda self, proc: None)
+    steps[:] = [True, True] + {"it answers": [True], "the step stops": [False],
+                               "the database is silent": [psycopg2.OperationalError("no connection")]}[ends]
+    sm = ServiceManager({"ports": {"web": 18999}})
+    listener, said = FakeListener(), []
+
+    def progress(words):
+        said.append(words)
+        if ends == "it answers" and len(said) == 3:
+            listener.notify("tok")
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    sm.backend_proc = proc
+    try:
+        failure = sm._await_ready(proc, listener, "tok", progress)
+        if ends == "it answers":
+            assert failure is None and len(said) == 3
+        else:
+            assert "No answer" in failure and len(said) == 2
+        assert set(said) == {"Preparing the database for this version. This can take a while on a large library."}
+        if ends == "the step stops":                    # Try again, beside another step
+            steps[:] = [True, False]
+            assert "No answer" in sm._start_backend(said.append)
+            assert said[2:] == ["Waiting for backend to be ready...", said[0]]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_the_launcher_asks_of_a_step_what_the_host_agent_asks(monkeypatch):
+    """One question, two askers: the host agent's module is Linux's and the
+    Mac's. What it says off a real database: tests/test_host_agent.py."""
+    from scripts import host_agent
+    monkeypatch.setattr(host_agent, "STEPS_FRESH", 120)
+    assert backend_serve.STEPS_SQL.split() == host_agent._steps_sql().split()
+    assert service_manager._READY_PATIENCE_SECONDS == 120       # asked again before a word is old
 
 
 @pytest.mark.parametrize("comes_up", [True, False])

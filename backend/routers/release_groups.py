@@ -12,6 +12,7 @@ distinguishes it and its track count. Grouping + name simplification live in
 from fastapi import APIRouter, HTTPException
 
 from db_pool import db_query, db_query_one
+from playback.queue import reach_params
 from release_groups import release_group_cluster, simplify_edition_name
 from sql_queries import album_away, rip_quality
 
@@ -20,7 +21,6 @@ router = APIRouter(prefix="/api/release-groups", tags=["release-groups"])
 
 @router.get("/{group_id}")
 def get_release_group(group_id: str) -> dict:
-    from scanner import gone_prefixes
     ids = release_group_cluster(group_id)
     if not ids:
         raise HTTPException(status_code=404, detail="release group not found")
@@ -56,7 +56,7 @@ def get_release_group(group_id: str) -> dict:
                {album_away('al.id')} AS not_here
         FROM albums al
         WHERE al.id = ANY(%(ids)s::uuid[])
-    """, {"ids": ids, "gone": gone_prefixes()})
+    """, {"ids": ids, **reach_params()})
 
     by_id = {r["album_id"]: r for r in rows}
     primary = by_id.get(ids[0]) or rows[0]    # cluster is primary-first

@@ -48,8 +48,8 @@ from contextlib import contextmanager
 from typing import Callable, Optional
 
 from db_pool import db_query
-from playback.queue import file_source, gone_prefixes
-from sql_queries import HERE, best_rip_order, not_here_why, owned_rank
+from playback.queue import file_source, reach_params
+from sql_queries import HERE, NOT_HERE, best_rip_order, not_here_why, owned_rank
 
 logger = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ _COPIES_SQL = f"""
         SELECT o.track_id FROM media_files o WHERE o.id = ANY(%(mids)s::int[])
     )
     SELECT f.track_id::text AS track_id, f.id, f.location::text AS location, f.hqp_endpoint_id,
-           f.here, {not_here_why('f')} AS why,
+           f.here, {not_here_why('f', 'mf.file_path')} AS why,
            mf.file_path, mf.file_format::text AS file_format,
            mf.cue_start_seconds, mf.cue_end_seconds,
            hf.hqp_path, hf.file_format::text AS hqp_format
@@ -258,11 +258,10 @@ def _copies(items: list, endpoint_id: Optional[int]) -> tuple[dict, dict, dict]:
     """Every copy of the tracks of the slots read against them (by_copies),
     in one query: the copies here now by the track they belong to now, best
     first; the track each slot's own file belongs to now; and, per track,
-    why its copies do not open here now ('disk' | 'away', sql_queries.
-    not_here_why of each: one under a folder that does not answer says more
-    than one set away, as the album page's pick does). A file the latest
-    look did not find while its folder answers is not there: 'away', the
-    word a refused start says of it (PlaybackManager._refuse_if_none_opens)."""
+    why its copies do not open here now (sql_queries.NOT_HERE, not_here_why of
+    each). A file the latest look did not find while its folder answers is not
+    there: 'away', the word a refused start says of it (PlaybackManager.
+    _refuse_if_none_opens)."""
     owned = [it for it in items if by_copies(it)]
     by_track: dict = {}
     track_of: dict = {}             # a slot's own file -> the track it belongs to now
@@ -273,13 +272,13 @@ def _copies(items: list, endpoint_id: Optional[int]) -> tuple[dict, dict, dict]:
     mids = sorted({it.media_file_id for it in owned
                    if it.source.get("kind") == "file" and it.media_file_id is not None})
     for r in db_query(_COPIES_SQL, {"ids": sorted({it.track_id for it in owned}), "mids": mids,
-                                    "hqp_id": endpoint_id, "gone": gone_prefixes()}):
+                                    "hqp_id": endpoint_id, **reach_params()}):
         if r["location"] == "local":
             track_of[r["id"]] = r["track_id"]
         if r["here"] and r["file_path"] not in unseen:
             by_track.setdefault(r["track_id"], []).append(r)
-        elif r["location"] == "local" and why.get(r["track_id"]) != "disk":
-            why[r["track_id"]] = r["why"] or "away"
+        elif r["location"] == "local":
+            why[r["track_id"]] = min(why.get(r["track_id"], "away"), r["why"] or "away", key=NOT_HERE.index)
     return by_track, track_of, why
 
 
@@ -293,7 +292,7 @@ def _track_now(item, track_of: dict) -> str:
 
 def not_here_whys(items: list) -> list:
     """Per slot, in order: why the owner's own copy of its track does not
-    open here now ('disk' | 'away', _copies) — or None for a slot of a track
+    open here now (sql_queries.NOT_HERE, _copies) — or None for a slot of a track
     he holds no copy of here at all (not owned, or held only in another
     HQPlayer's library): that one is streaming's to say."""
     _here, track_of, why = _copies(items, None)
@@ -773,7 +772,7 @@ class Lane:
         why?} — `waiting` (its fetch not begun: beyond the
         window, behind another in the lane, unresolved, its bytes dropped by
         the budget), `buffering` (its fetch runs; progress where the provider
-        gives it), `ready`, `failed` (reason: the code; why: 'disk' | 'away'
+        gives it), `ready`, `failed` (reason: the code; why: sql_queries.NOT_HERE,
         for the owner's own copy that is not here where nothing streams).
         "Found in the catalog" is waiting, never buffering. A slot the lane
         reaches no more — behind the one the output plays or stands on — has

@@ -48,6 +48,12 @@ def refused_prefixes() -> dict:
     return scanner.refused_prefixes() if scanner is not None else {}
 
 
+def reach_params() -> dict:
+    """The params of a query that says why a file does not open here now
+    (sql_queries.NOT_HERE)."""
+    return {"gone": gone_prefixes(), "refused": list(refused_prefixes())}
+
+
 # Provider-resolved track durations for phantom tracks MusicBrainz has NO length
 # for — DISPLAY ONLY, deliberately never written to album_tracks.length_ms. That
 # column is MB-canonical IDENTITY: a provider duration written there would

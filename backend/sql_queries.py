@@ -50,36 +50,55 @@ def here(mf: str = "mf", av: str = "av") -> str:
 HERE = here()
 
 
-def not_here_why(f: str) -> str:
-    """SQL expression: why the copy `f` (a row carrying `here` and
-    `absent_since`) does not open here now — NULL where it does, 'away'
-    where a Rescan set it aside, else 'disk' (its folder does not answer).
-    Ranked with the copies that are here first and the away ones last, the
-    first row's is the track's: what an album page's row and a play's
-    refusal say."""
+# Why a file does not open here now, of several copies the first of these that
+# holds of one: 'disk' — its folder does not answer —, 'refused' — its folder is
+# there and the system does not let this node read it (param `refused`, beside
+# `gone`: playback.queue.reach_params) —, 'away' — a Rescan set its copy aside
+NOT_HERE = ("disk", "refused", "away")
+
+
+def _refused(path: str) -> str:
+    return f"EXISTS (SELECT 1 FROM unnest(%(refused)s::text[]) r WHERE starts_with({path}, r))"
+
+
+def not_here_why(f: str, path: Optional[str] = None) -> str:
+    """SQL expression: why the copy `f` (a row carrying `here`,
+    `absent_since` and `path`, or `path` given) does not open here now
+    (NOT_HERE) — NULL where it does. Ranked with the copies that are here
+    first and the away ones last, the first row's is the track's: what an
+    album page's row and a play's refusal say."""
     return (f"CASE WHEN {f}.here THEN NULL WHEN {f}.absent_since IS NOT NULL THEN 'away' "
-            f"ELSE 'disk' END")
+            f"WHEN {_refused(path or f'{f}.path')} THEN 'refused' ELSE 'disk' END")
+
+
+def track_out(track: str) -> str:
+    """SQL expression, asked where no copy of the track `track` opens here
+    now: why (NOT_HERE), over all its local copies together."""
+    return f"""(SELECT CASE WHEN bool_or(NOT {_refused('m3.file_path')}) THEN 'disk'
+                        WHEN count(*) > 0 THEN 'refused' ELSE 'away' END
+                 FROM media_files m3 JOIN album_variants v3 ON v3.id = m3.album_variant_id
+                WHERE m3.track_id = {track} AND v3.absent_since IS NULL)"""
 
 
 def album_away(album: str, variant: str = "NULL") -> str:
     """SQL expression: why no file of the album `album` (an albums.id
-    expression) opens here now — 'disk' where a copy of it lies under a
-    folder that does not answer, 'away' where every copy is one a Rescan set
-    aside — and NULL while a file of it opens (a file in an HQPlayer's
-    library is one), or it has no file at all (not owned). `variant`: that
-    copy's files alone (the album page's pinned variant). Param `gone`, as
-    HERE. THE definition of an album being away: the album payload's `away`
+    expression) opens here now (NOT_HERE) — and NULL while a file of it
+    opens (a file in an HQPlayer's library is one), or it has no file at all
+    (not owned). `variant`: that copy's files alone (the album page's pinned
+    variant). Params `gone` and `refused`. THE definition of an album being away: the album payload's `away`
     and every tile's mark are this one expression — none of an album's
     files opens exactly when no track's best copy does (albums._PICKED_FILES
     picks a copy that is here wherever one is)."""
     copy = f"({variant} IS NULL OR xv.id = {variant})"
     return f"""(SELECT CASE WHEN count(*) = 0 OR bool_or(x.here) THEN NULL
-                        WHEN bool_or(NOT x.absent) THEN 'disk' ELSE 'away' END
-                 FROM (SELECT {here('xm', 'xv')} AS here, xv.absent_since IS NOT NULL AS absent
+                        WHEN bool_or(NOT x.absent AND NOT x.refused) THEN 'disk'
+                        WHEN bool_or(NOT x.absent) THEN 'refused' ELSE 'away' END
+                 FROM (SELECT {here('xm', 'xv')} AS here, xv.absent_since IS NOT NULL AS absent,
+                              {_refused('xm.file_path')} AS refused
                          FROM media_files xm JOIN album_variants xv ON xv.id = xm.album_variant_id
                         WHERE xv.album_id = {album} AND {copy}
                        UNION ALL
-                       SELECT true, false
+                       SELECT true, false, false
                          FROM hqp_library_files xh JOIN album_variants xv ON xv.id = xh.album_variant_id
                         WHERE xv.album_id = {album} AND {copy}) x)"""
 
@@ -211,13 +230,13 @@ QUALITY_GATE = (
 def track_files(track: str) -> str:
     return f"""
     SELECT mf.id, av.location, av.hqp_endpoint_id, av.absent_since, {HERE} AS here,
-           mf.is_lossless, mf.sample_rate, mf.bit_depth
+           mf.is_lossless, mf.sample_rate, mf.bit_depth, mf.file_path AS path
     FROM media_files mf
     JOIN album_variants av ON av.id = mf.album_variant_id
     WHERE mf.track_id = {track}
     UNION ALL
     SELECT hf.id, av.location, av.hqp_endpoint_id, av.absent_since, true,
-           hf.is_lossless, hf.sample_rate, hf.bit_depth
+           hf.is_lossless, hf.sample_rate, hf.bit_depth, hf.hqp_path
     FROM hqp_library_files hf
     JOIN album_variants av ON av.id = hf.album_variant_id
     WHERE hf.track_id = {track}

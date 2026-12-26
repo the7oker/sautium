@@ -18,6 +18,7 @@ silently dropped (logged at debug level by the caller if needed).
 
 from db_pool import db_query
 from playback.manager import active_hqp_endpoint
+from playback.queue import reach_params
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_away, best_rip_order, loose_artist,
                          owned_rank)
 
@@ -65,7 +66,6 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
     """
     if not album_ids:
         return []
-    from scanner import gone_prefixes
     rows = db_query(f"""
         SELECT al.id::text AS album_id,
                al.title AS album,
@@ -111,7 +111,7 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
                {loose_artist('al')} AS loose_artist_id
         FROM albums al
         WHERE al.id::text = ANY(%(ids)s)
-    """, {"ids": list(album_ids), "gone": gone_prefixes()})
+    """, {"ids": list(album_ids), **reach_params()})
     by_id = {r["album_id"]: r for r in rows}
     return [by_id[aid] for aid in album_ids if aid in by_id]
 

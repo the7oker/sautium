@@ -118,6 +118,8 @@ def test_a_cut_first_load_is_said_and_finished_at_the_next_start_with_no_network
     statistics.cut_at(place)
     row = job.section()
     assert row["cut"] and not row["loaded"]
+    archive = Path(lb._archive_path(NEW)).stat().st_size
+    assert row["cut_bytes"] >= archive + lb.working_bytes() > 0
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and job.state["finishes_cut"]
     row = job.section()
@@ -128,13 +130,13 @@ def test_a_cut_first_load_is_said_and_finished_at_the_next_start_with_no_network
 
 
 def test_a_cut_update_leaves_the_older_version_whole(statistics, job):
-    """The page's words for a cut update are of a catalogue of two versions:
-    these tables change place both at once, so the row says nothing of it."""
+    """These tables change place both at once: the row says that the older
+    ones are still in use."""
     statistics.publish(OLD)
     lb.download_and_load()
     statistics.cut_at("change_place")
     row = job.section()
-    assert row["loaded"] and row["version"] == OLD and not row["cut"]
+    assert row["loaded"] and row["version"] == OLD and row["cut"] and row["cut_bytes"] is None
     assert statistics.one("SELECT array_agg(DISTINCT dump_version) FROM lb_recording") == [OLD]
     job.finish_cut()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
@@ -175,8 +177,8 @@ def test_a_cut_update_whose_archive_is_gone_is_finished_when_asked_for(statistic
     assert not job.state["running"]
     statistics.publish(newest)
     assert _asked(job, by) and lb.loaded_version() == newest and lb.stats()["loaded"]
-    # The older one held is the mirror's newest: these tables were never touched, and Update says so
-    assert (by, newest) == ("the night", OLD) or lb.load_cut() is None
+    # The older one held is the mirror's newest: these tables were never touched, and nothing is left to finish
+    assert lb.load_cut() is None and not job.section()["cut"]
 
 
 def test_a_cut_load_whose_archive_is_spoiled_takes_the_newest_version_when_asked(statistics, job):
@@ -207,12 +209,12 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(statistic
     monkeypatch.setattr(lb, "expected_sha256", lambda url, digest=hashlib.sha256(path.read_bytes()).hexdigest(): digest)
     job.start()
     assert _ended(job) and job.state["error"] and path.exists() and _failed(statistics, kept=True) == NEW
-    assert _night(statistics, job, "listenbrainz", after=4) == "failed" and not job.state["running"]
+    assert _night(statistics, job, "listenbrainz", after=4) == "refused" and not job.state["running"]
     assert _refused(statistics) is None and lb.loaded_version() == OLD and lb.stats()["loaded"]
     assert _night(statistics, job, "listenbrainz", after=24) is True
     assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
     assert lb.loaded_version() == OLD and lb.load_cut() is None and lb.stats()["loaded"]
-    assert _night(statistics, job, "listenbrainz", after=48) == "failed" and not job.state["running"]
+    assert _night(statistics, job, "listenbrainz", after=48) == "refused" and not job.state["running"]
     statistics.publish(NEWER)
     job.start()
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEWER

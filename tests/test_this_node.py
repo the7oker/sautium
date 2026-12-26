@@ -1099,30 +1099,55 @@ def test_a_databases_row_says_a_load_that_was_cut():
     """H5 of PRECHECK-1: an update the computer's end cut left the row at
     "loaded", its old version and no word."""
     fns = (_block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpFailed(d) {")
-           + _block("function _dumpBlockHTML(family, d, w) {"))
+           + _block("function fmtBytes(n) {") + _block("function _dumpBlockHTML(family, d, w) {"))
     run = {"running": True, "progress": "Loading database… 12%", "pct": 12}
     cases = [{"loaded": True, "cut": False, "update": {}},
              {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},
-             {"loaded": True, "cut": True, "update": {"error": "insufficient disk"}},
-             {"loaded": False, "cut": True, "update": {"error": "insufficient disk"}},
+             {"loaded": True, "cut": True, "update": {"error": "Not enough room on the disk"}},
+             {"loaded": False, "cut": True, "cut_bytes": 31 * 1024 ** 3,
+              "update": {"error": "Not enough room on the disk"}},
              {"loaded": True, "cut": True, "needs_newer": True, "update": {"error": "The newest one needs a newer Sautium"}}]
     cases = [{"size": DUMP_SIZE, "catalogue": {}, **d} for d in cases]
-    stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, fmtCompact = String,"
+    stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtCompact = String,"
              "fmtRelative = String, _dumpCheckHTML = () => '';\n")
-    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(d => _dumpBlockHTML('mb', d))));"
-                          % json.dumps(cases)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-e", stubs + fns + "const cases = %s; console.log(JSON.stringify([...cases.map("
+                          "d => _dumpBlockHTML('mb', d)), _dumpBlockHTML('lb', cases[2])]));" % json.dumps(cases)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    whole, going, stopped, first, newer = json.loads(out.stdout)
+    whole, going, stopped, first, newer, statistics = json.loads(out.stdout)
     assert "cut short" not in whole
     assert "The last load was cut short; this finishes it." in going and "data-action=\"mb-update\"" not in going
     assert ("The last update was cut short: part of the catalogue is still the older version. Update finishes it."
             in stopped)
+    # the statistics change place whole: the older ones answer until then
+    assert ("The last update did not finish. The older statistics are still in use. Update finishes it." in statistics
+            and "part of the catalogue" not in statistics)
     assert "The last load was cut short. Download finishes it." in first
+    assert '<span class="form-value">Cut short · 31.0 GB on the disk</span>' in first and "Not downloaded" not in first
+    assert "on the disk</span>" not in stopped
     # its rows take the disk it lacks: they can be deleted
     assert 'data-action="mb-delete"' in first
     # MusicBrainz changed its schema: nothing failed, and no Update would finish it
     assert newer.count("The newest one needs a newer Sautium.") == 1
     assert "Failed" not in newer and "cut short" not in newer
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_nightly_check_says_each_outcome_the_node_writes():
+    fns = _block("const DUMP_CHECK_OUTCOMES = {", "\n  };\n") + _block("function _dumpCheckHTML(d, w) {")
+    stubs = "const escapeProfileHtml = s => s, fmtRelative = () => '3 h ago', fmtUntil = String;\n"
+    cases = [{"auto_update": True, "loaded": loaded, "last_check": {"at": "2026-12-26T03:00:00Z", "outcome": outcome}}
+             for loaded, outcome in ((True, "refused"), (False, "refused"), (True, "current"))]
+    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([%s.map(d => _dumpCheckHTML(d, null)), "
+                          "Object.keys(DUMP_CHECK_OUTCOMES), DUMP_CHECK_OUTCOMES.current]));" % json.dumps(cases)],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    (held, none, current), words, newest = json.loads(out.stdout)
+    assert "last 3 h ago: the newest one could not be loaded; Update tries it again" in held
+    assert "last 3 h ago: the newest one could not be loaded; Download tries it again" in none    # its button's word
+    assert f"last 3 h ago: {newest}<" in current
+    job = (BACKEND / "dump_job.py").read_text(encoding="utf-8")
+    written = set(re.findall(r'_(?:record|note)_check\("(\w+)"', job)) | {"refused", "failed"}
+    assert written == set(words)
 
 
 # -- the trail's three new marks (§4.1) ---------------------------------------------------------

@@ -37,7 +37,7 @@ def sm(tmp_path, monkeypatch):
     monkeypatch.setattr(backend_serve, "listen_for_ready",
                         lambda dsn: types.SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(ServiceManager, "_await_ready",
-                        lambda self, proc, listener, token: None)
+                        lambda self, proc, listener, token, progress_cb=None: None)
     monkeypatch.setattr(ServiceManager, "stop_postgres", lambda self: True)
     manager = ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
     manager._backend_dir = tmp_path

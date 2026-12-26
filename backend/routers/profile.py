@@ -533,7 +533,7 @@ def promote_registry_entry(entry_id: str) -> Dict[str, Any]:
         {"id": entry_id},
     )
     if not entry:
-        raise HTTPException(status_code=404, detail="registry entry not found")
+        raise HTTPException(status_code=404, detail="This device is not in the registry any more.")
 
     name = entry["model_name"]
     brands = db_query("SELECT name FROM gear_brands ORDER BY LENGTH(name) DESC")

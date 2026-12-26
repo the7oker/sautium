@@ -751,7 +751,7 @@ def test_what_the_stage_still_writes_shrinks_to_nothing_as_it_goes(stand, monkey
 def test_a_dump_beside_the_stage_finds_only_the_disk_the_stage_leaves(stand, monkeypatch, tmp_path):
     """The owner's case at today's size: 47 GB free, 42 asked, 13.2 still to be
     written by a CUDA node's stage. Each priced the disk alone, so both
-    began. The refusal says what is kept; once the stage ended the same disk
+    began. The refusal says for whom room is kept; once the stage ended the same disk
     is the dump's own."""
     import dump_job
     mb = pytest.importorskip("mb_dump_load")
@@ -769,15 +769,15 @@ def test_a_dump_beside_the_stage_finds_only_the_disk_the_stage_leaves(stand, mon
                            notify=lambda: None)
     with pytest.raises(dump_job.InsufficientDisk) as refused:
         job.start()
-    assert str(refused.value) == ("insufficient disk: needs ~42 GB, 33.8 GB free beside the 13.2 GB the AI models "
-                                  "being installed still take")
+    assert str(refused.value) == ("Not enough room on the disk: this needs about 42 GB, and 33.8 GB are free "
+                                  "once the AI models have their room.")
     monkeypatch.setattr(ml_stack, "to_write", lambda: 0)
     budget = mb.disk_budget()
     assert (budget["free_gb"], budget["kept_gb"], budget["can_fit"]) == (47.0, 0.0, True)
     stand.free = 5_000_000_000
     with pytest.raises(dump_job.InsufficientDisk) as refused:
         job.start()
-    assert str(refused.value) == "insufficient disk: needs ~42 GB, 5.0 GB free"
+    assert str(refused.value) == "Not enough room on the disk: this needs about 42 GB, and 5.0 GB are free."
 
 
 def test_the_other_answers_are_asked_again_where_the_stage_begins_ends_or_fails(monkeypatch):

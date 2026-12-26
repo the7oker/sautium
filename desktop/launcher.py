@@ -762,7 +762,7 @@ class LauncherApp(ctk.CTk):
                 why = answer.get("detail") or "Sautium's node did not answer"
                 logger.warning("The %s did not start downloading: %s", name, why)
                 self._progress_text.configure(
-                    text=f"The {name} did not start downloading: {why}. Sautium asks again at its next start.")
+                    text=f"The {name} did not start downloading: {why.rstrip('.')}. Sautium asks again at its next start.")
 
     def _start_event_streams(self):
         """Subscribe to the backend's wake channels — once per process, not

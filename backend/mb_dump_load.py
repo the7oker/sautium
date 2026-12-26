@@ -1089,6 +1089,17 @@ def to_write() -> Tuple[int, int]:
     return dump_common.to_write(SIZES, _DATA, (_ARCHIVES, *_spool_names()), stats()["size_bytes"] + working_bytes())
 
 
+def _brought(held: Dict) -> int:
+    """What a load that has not ended put into the database so far, of `held` (stats)."""
+    return max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes()
+
+
+def cut_bytes(held: Dict) -> int:
+    """What a load that was cut has on the disk: its archives, what it parked
+    beside them and what it brought."""
+    return sum(dump_common.bytes_of(_DATA, p) for p in (_ARCHIVES, *_spool_names())) + _brought(held)
+
+
 def disk_budget(*ahead) -> Dict:
     """Is there room for the dump (dump_common.disk_budget)? The archive and
     the Postgres datadir are the two big consumers.
@@ -1105,7 +1116,7 @@ def disk_budget(*ahead) -> Dict:
     to_come, twice = max(0.0, SIZES.tables - begun_gb), min(SIZES.twice, begun_gb)
     return dump_common.disk_budget(SIZES, _DATA, (_ARCHIVES, *_spool_names()),
                                    to_come + twice if held["loaded"] else max(to_come, twice),
-                                   max(0, held["size_bytes"] - held["begun_bytes"]) + working_bytes(), ahead)
+                                   _brought(held), ahead)
 
 
 def delete_dump() -> Dict:

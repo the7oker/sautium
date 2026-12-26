@@ -130,8 +130,8 @@
       return st.progress != null ? `Buffering ${Math.round(st.progress * 100)} %` : 'Buffering…';
     }
     // the owner's own copy, not here now: no stream was asked for it — where
-    // nothing streams, said as the album page says it (`why`: the disk out,
-    // the copy away); a station's own file, passed until it is back, has none
+    // nothing streams, said as the album page says it (`why`: NOT_HERE); a
+    // station's own file, passed until it is back, has none
     // (playback.substitute._stream_play)
     if (st.state === 'failed' && st.reason === 'not_here') {
       return st.why ? notHereWords(st.why).title : 'Its file is not here now';
@@ -140,10 +140,12 @@
     return '';
   }
   // The owner's own music with no file that opens here now — its disk out
-  // (`why` 'disk': its folder does not answer) or its copy away (a Rescan
-  // found none of its files): what the album says of it, and what a refused
-  // tap says as a toast (a route's 409 `not_here`); `mark` is a tile's
-  // one-word mark for such an album (PI-NODE-2D-DESIGN §9.1).
+  // (`why` 'disk': its folder does not answer), its folder one the system
+  // does not let Sautium read ('refused': an album's page then names it,
+  // REFUSED_FOLDER) or its copy away (a Rescan found none of its files): what
+  // the album says of it, and what a refused tap says as a toast (a route's
+  // 409 `not_here`); `mark` is a tile's mark for such an album
+  // (PI-NODE-2D-DESIGN §9.1).
   const NOT_HERE = {
     disk: {
       title: 'On a disk that is not connected',
@@ -154,6 +156,11 @@
       partWaits: 'They cannot play until the disk is connected.',
       button: 'Its disk is not connected',
       mark: 'not connected',
+    },
+    refused: {
+      title: 'In a folder Sautium cannot read',
+      waits: 'It cannot play until Sautium can read its folder.',
+      mark: 'cannot be read',
     },
     away: {
       title: 'Your copy is away',
@@ -171,13 +178,13 @@
   }
   // A folder of the library that is there and that the system does not let
   // Sautium read, which is not one that is not connected: the notice's words,
-  // its row's in Settings › Library, an album's page. `reason`: the system's own.
+  // its row's in Settings › Library, an album's page (`part`: only some of the
+  // album's tracks lie in it). `reason`: the system's own.
   const REFUSED_FOLDER = {
     title: name => `Sautium cannot read ${name}`,
     reason: reason => `The system does not let it (${reason}). `,
-    albums: streams => (streams ? 'Its albums stream until it does: each track once in full.'
-                                : 'Its albums cannot play until it does.'),
-    mark: 'cannot be read',
+    albums: (streams, part) => (part ? 'Its tracks in that folder ' : 'Its albums ')
+      + (streams ? 'stream until it does: each track once in full.' : 'cannot play until it does.'),
   };
   // What an owned album's page shows of files that do not open here now
   // (albums.py: `away` when none of its picked files does, `away_part` when
@@ -196,7 +203,7 @@
     if (out.refused) {
       const title = REFUSED_FOLDER.title(out.refused.name);
       return { all, streams, title,
-               text: REFUSED_FOLDER.reason(out.refused.reason) + REFUSED_FOLDER.albums(streams),
+               text: REFUSED_FOLDER.reason(out.refused.reason) + REFUSED_FOLDER.albums(streams, !all),
                noPlay: all && !streams, button: title };
     }
     return {
@@ -4861,14 +4868,34 @@
     bio:    { badge: 'Bios · AI',   ph: 'Describe an artist: female jazz vocalist from Nigeria…' },
     sound:  { badge: 'Sound · AI',  ph: 'Describe the sound: dark ambient with rain…' },
     lyrics: { badge: 'Lyrics · AI', ph: 'Themes or quotes: songs about the sea…' },
-    mb:     { badge: 'MusicBrainz', ph: 'Artist or album…' },
+    mb:     { badge: 'MusicBrainz' },
+  };
+  // What a search of MusicBrainz finds: the catalogue's artists and albums
+  // where this node holds the offline database, else artists alone — other
+  // nodes answer for those
+  const MB_SEARCH_WORDS = {
+    local: {
+      ph: 'Artist or album…',
+      note: 'Filters apply to library scopes — MusicBrainz searches the whole catalog by name.',
+      jump: 'Search the MusicBrainz catalog',
+      none: 'No matches in MusicBrainz.',
+    },
+    network: {
+      ph: 'Artist…',
+      note: 'Filters apply to library scopes. Other nodes search MusicBrainz for artists, by name.',
+      jump: 'Search MusicBrainz for artists',
+      none: 'No artist found by this name on the network.',
+    },
   };
 
   function updateSearchScopeUi(screen) {
     const scope = (screen._filters || {}).scope;
     const cfg = DISCOVERY_SCOPE_UI[scope] || DISCOVERY_SCOPE_UI.names;
+    const chip = screen.querySelector('#discoveryMbChip');
+    const held = chip && chip.dataset.mbState;
+    const mb = MB_SEARCH_WORDS[held && held !== 'local' ? 'network' : 'local'];
     const input = screen.querySelector('#discoverySearchInput');
-    if (input) input.placeholder = cfg.ph;
+    if (input) input.placeholder = cfg.ph || mb.ph;
     const badge = screen.querySelector('#discoveryScopeBadge');
     if (badge) {
       badge.textContent = cfg.badge;
@@ -4879,7 +4906,9 @@
     const panel = screen.querySelector('#discoveryFiltersPanel');
     if (panel) panel.classList.toggle('is-mb-scope', scope === 'mb');
     const note = screen.querySelector('#discoveryMbNote');
-    if (note) note.hidden = scope !== 'mb';
+    if (note) { note.hidden = scope !== 'mb'; note.textContent = mb.note; }
+    const jump = screen.querySelector('#dEmptyMbBtn');
+    if (jump) jump.textContent = mb.jump;
     sayDiscoveryModels();
   }
 
@@ -5022,10 +5051,7 @@
             <span class="f-chip" role="button" data-value="mb" id="discoveryMbChip">MusicBrainz</span>
           </div>
         </div>
-        <p class="mb-scope-note" id="discoveryMbNote" hidden>
-          Filters apply to library scopes — MusicBrainz searches the whole
-          catalog by name.
-        </p>
+        <p class="mb-scope-note" id="discoveryMbNote" hidden></p>
 
         <div class="filter-row">
           <span class="filter-label">Context</span>
@@ -5161,8 +5187,7 @@
                filters, so a library miss offers the jump right where the
                user is looking. Hidden unless the MB chip is usable. -->
           <button class="btn btn-secondary" id="dEmptyMbBtn" type="button" hidden
-                  style="margin: 0 var(--space-4) var(--space-4);">
-            Search the MusicBrainz catalog</button>
+                  style="margin: 0 var(--space-4) var(--space-4);"></button>
           <button class="btn btn-secondary" id="dMbNetBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);">
             Search the network</button>
@@ -5254,6 +5279,7 @@
     const searching = s.state === 'searching' && !s.available;
     chip.classList.toggle('is-disabled', !s.available && !searching);
     setPending(chip, searching);
+    updateSearchScopeUi(chip.closest('.discovery-screen'));   // its words follow the state
   }
 
   // Discovery's switch for music beyond the library (mb-status's `offered`):
@@ -5767,7 +5793,7 @@
         renderMbBlock(screen, 'albums', 'Albums · MusicBrainz', '', 0);
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent =
-          'Network search runs on shared volunteer nodes — press Enter or tap Search when your query is ready.';
+          'Artist search runs on shared volunteer nodes — press Enter or tap Search when the name is ready.';
         const mbBtn = empty.querySelector('#dEmptyMbBtn');
         if (mbBtn) mbBtn.hidden = true;
         const netBtn = empty.querySelector('#dMbNetBtn');
@@ -5895,7 +5921,7 @@
             ? mbCooldownWords(data.cooldown, dumpsOffered())
             : data.available === false
               ? 'MusicBrainz dump is not loaded on this device, and no catalog nodes are reachable.'
-              : 'No matches in MusicBrainz.';
+              : MB_SEARCH_WORDS[data.remote ? 'network' : 'local'].none;
           empty.hidden = false;
         }
       })
@@ -7298,7 +7324,8 @@
 
   function discographyNoteHtml(waits) {
     if (waits === 'network') return `<p class="card-note" data-discography-pending>${discographyPendingText()}</p>`;
-    return waits ? '<p class="card-note">Discography is on its way.</p>' : '';
+    return waits
+      ? '<p class="card-note">Discography is on its way: MusicBrainz is being asked about each album.</p>' : '';
   }
 
   /* An artist's missing albums while his page is open: asked of the node now,
@@ -7407,7 +7434,7 @@
     // (albums.py: `away`, `here`, `refused`) — two copies a move left alike
     // read apart.
     const mark = v.away ? NOT_HERE.away.mark
-      : v.here === false ? (v.refused ? REFUSED_FOLDER : NOT_HERE.disk).mark : null;
+      : v.here === false ? (v.refused ? NOT_HERE.refused : NOT_HERE.disk).mark : null;
     return mark ? `${at} · ${mark}` : at;
   }
 
@@ -23067,6 +23094,7 @@
       // room the one its own gate asks for: less said here invites a download
       // onto a volume that cannot finish.
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
+      cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23083,6 +23111,8 @@
           : `Listening counts from ListenBrainz for tens of millions of recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
       },
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
+      // Its tables change place both at once: the older ones stand whole
+      cutUpdate: 'The last update did not finish. The older statistics are still in use. Update finishes it.',
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23105,6 +23135,7 @@
     newer: 'a newer version found',
     unreachable: 'the server did not answer',
     failed: 'the check failed',
+    refused: button => `the newest one could not be loaded; ${button} tries it again`,
     needs_newer: 'the newest one needs a newer Sautium',
     no_room: 'not enough free space',
     busy: 'an update was already running',
@@ -23157,10 +23188,12 @@
   function _dumpCheckHTML(d, w) {
     if (!d.auto_update) return '';
     const next = w && w.next_check_at ? `next ${fmtUntil(w.next_check_at)}` : '';
+    const found = d.last_check && DUMP_CHECK_OUTCOMES[d.last_check.outcome];
     const last = d.last_check && d.last_check.at
-      ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(DUMP_CHECK_OUTCOMES[d.last_check.outcome] || d.last_check.outcome)}`
+      ? `last ${escapeProfileHtml(fmtRelative(d.last_check.at))}: ${escapeProfileHtml(
+        (typeof found === 'function' ? found(d.loaded ? 'Update' : 'Download') : found) || d.last_check.outcome)}`
       : 'not checked yet';
-    return `<div class="form-row"><span class="form-label">Nightly check</span><span class="form-value">${[next, last].filter(Boolean).join(' · ')}</span></div>`;
+    return `<div class="form-row stacked"><span class="form-label">Nightly check</span><div class="row-stack-value">${[next, last].filter(Boolean).join(' · ')}</div></div>`;
   }
 
   // Why the last download of a family failed, while none runs
@@ -23179,7 +23212,7 @@
     // fetches just those, and the button asks for it like a first download.
     const incomplete = d.loaded && (d.missing_tables || []).length > 0;
     // A load the machine's end cut: the node finishes it at its start; one it
-    // could not finish keeps its rows, part of two versions, until it is
+    // could not finish is said until it is
     const cut = !!d.cut;
     const actions = running ? `
       ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
@@ -23188,8 +23221,7 @@
     ` : `
       ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
       ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>' : cut ? `<div class="action-progress">${d.loaded
-        ? 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.'
-        : 'The last load was cut short. Download finishes it.'}</div>` : ''}
+        ? copy.cutUpdate : 'The last load was cut short. Download finishes it.'}</div>` : ''}
       ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
       <div class="btn-row${d.loaded || cut ? '' : ' single'}">
         <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
@@ -23200,7 +23232,8 @@
       <div class="form-group">
         <div class="mb-pitch">${copy.pitch(d)}</div>
         <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
-        <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}` : 'Not downloaded'}</span></div>
+        <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}`
+          : cut ? `Cut short · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
@@ -25332,8 +25365,9 @@
   // Scan for new and Rescan wait while no folder of the library answers —
   // the node refuses a scan then; a folder's Rescan and its removal of what
   // is away while that folder is out. The Away row's Remove says what can go
-  // now, with the line saying how many wait for a disk that is out
-  // (`away.waiting`); the screen is drawn again when its places change, and
+  // now, with the line saying how many wait (`away.waiting`) for a disk that
+  // is out, how many for a folder the system refuses; the screen is drawn
+  // again when its places change, and
   // until then (a wake while a worker runs) a Remove left with nothing to
   // take waits.
   function paintLibraryFolders(lib) {
@@ -25355,9 +25389,11 @@
     }
     const awayWhy = document.querySelector('[data-away-why]');
     if (awayWhy) {
-      const line = away.waiting
-        ? `${_count(away.waiting, 'copy waits', 'copies wait')} for a disk that is not connected.`
-        : '';
+      const unread = folders.reduce((n, f) => n + (!f.connected && f.refused ? f.away_copies : 0), 0);
+      const line = [[(away.waiting || 0) - unread, 'a disk that is not connected'],
+                    [unread, 'a folder Sautium cannot read']]
+        .filter(([n]) => n > 0)
+        .map(([n, what]) => `${_count(n, 'copy waits', 'copies wait')} for ${what}.`).join(' ');
       if (awayWhy.textContent !== line) awayWhy.textContent = line;
       awayWhy.hidden = !line;
     }

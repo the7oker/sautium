@@ -93,7 +93,8 @@ def _album(cur, title):
 def _away_of(cur, album):
     from sql_queries import album_away
     from db_pool import db_query_one
-    return db_query_one(f"SELECT {album_away('%(a)s::uuid')} AS why", {"a": album, "gone": scanner.gone_prefixes()})["why"]
+    from playback.queue import reach_params
+    return db_query_one(f"SELECT {album_away('%(a)s::uuid')} AS why", {"a": album, **reach_params()})["why"]
 
 
 def _variants(cur, title):

@@ -77,7 +77,7 @@ import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 BODY_VERSION = 1
 # The interface a starter speaks: `<body> run` with this in the environment.
@@ -1045,7 +1045,7 @@ def _steps_sql() -> str:
             " AND backend_type = 'client backend' AND pid <> pg_backend_pid()")
 
 
-def _through_steps(root: Path) -> bool:
+def _through_steps(root: Path, at_work: Callable[[], None] = lambda: None) -> bool:
     """A start that compose gave up — its wait is over, or the container
     read unhealthy — followed on for as long as the node says a one-time step
     is at work: whether it came up healthy. Such a step runs before the node
@@ -1053,9 +1053,10 @@ def _through_steps(root: Path) -> bool:
     under it undid an update that was going well (B-618). Followed by
     Docker's events; the word is asked again once per STEPS_FRESH. A node
     that has died since it was started is not waited for: its step begins
-    anew at every restart and would say it works each time."""
+    anew at every restart and would say it works each time. `at_work` hears
+    the first time the node says so."""
     until = time.monotonic() + STEPS_WAIT
-    env = read_env(root / ".env")
+    env, told = read_env(root / ".env"), False
     try:
         while True:
             left = until - time.monotonic()
@@ -1067,6 +1068,9 @@ def _through_steps(root: Path) -> bool:
                 return False
             if _psql(root, env, _steps_sql(), timeout=60, database=_database(env)) != "t":
                 return False
+            if not told:
+                told = True
+                at_work()
             health = _health(root, "backend", "the node's container", min(STEPS_FRESH, left))
             if health in ("healthy", "stopped"):
                 return health == "healthy"
