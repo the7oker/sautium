@@ -793,9 +793,9 @@ def station(node, monkeypatch):
     fills: list = []
     real = player._radio_fill
 
-    def fill(seed, gen, built=None):
+    def fill(seed, gen, built=None, named=None):
         fills.append(seed)
-        real(seed, gen, built)
+        real(seed, gen, built, named)
     monkeypatch.setattr(player, "_radio_fill", fill)
     pool[:] = rows
     asked.clear()

@@ -5859,7 +5859,7 @@ def test_a_next_a_stopped_hqplayer_answers_by_staying_put_ends_with_its_window(t
     held to the start limit."""
     with fake._lock:
         fake.track = 1
-    assert _wait(lambda: traced._before is not None and traced._last_entry is not None, 5.0)
+    assert _wait(lambda: traced._before is not None and traced._last_read is not None, 5.0)
     assert traced._spot is None
     assert traced.next()
     att = traced._attempt
@@ -6612,12 +6612,12 @@ def test_a_next_while_a_start_no_tick_named_yet_is_under_way_starts_the_entry_be
     mgr, b = output
     _moving_transport(fake, monkeypatch)
     assert b.select(2, "track-2")
-    assert _wait(lambda: b._last_entry == hb.Entry(2), 5.0)
+    assert _wait(lambda: b._last_read is mgr.queue.item_at(2), 5.0)
     fake.start_polls = 100
     go = _holding_ticks(monkeypatch)
     try:
         assert b.select(1, "track-1")
-        assert b._last_entry == hb.Entry(2)
+        assert b._last_read is mgr.queue.item_at(2)
         assert b.next()
     finally:
         go.set()
@@ -6641,7 +6641,7 @@ def test_a_previous_while_a_tap_no_tick_named_yet_is_under_way_moves_from_the_ta
     go = _holding_ticks(monkeypatch)
     try:
         assert b.select(3, "track-3")
-        assert b._last_entry == hb.Entry(1)
+        assert b._last_read is mgr.queue.item_at(1)
         assert b.previous()
     finally:
         go.set()
@@ -6856,7 +6856,7 @@ def test_a_previous_during_hqplayers_own_advance_ends_that_start(traced, fake, m
     and the advance's start is under way no more."""
     monkeypatch.setattr(diag, "START_LIMIT_S", 30.0)
     att = _advancing(traced, fake, monkeypatch, tmp_path, build=2.0, polls=100, refused=None, log=False)
-    assert traced._last_entry == hb.Entry(1)
+    assert traced._last_read is traced._queue.item_at(1)
     metered.quiet = True
     dispatch = fake._dispatch
 
@@ -8508,7 +8508,7 @@ def test_next_right_after_hqplayers_own_advance_onto_the_last_track_sends_nothin
         with fake._lock:
             fake.track, fake.position = 3, 0.0
             fake._took()
-        assert b._last_entry == hb.Entry(2)
+        assert b._last_read is mgr.queue.item_at(2)
         n = len(fake.commands)
         assert player_router.next_track() == {"ok": True, "end": True}
         assert _sent(fake, n) == []
