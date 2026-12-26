@@ -1273,7 +1273,9 @@ def verdict(f: dict, log: Optional[dict] = None) -> dict:
     # next track there is HQPlayer's, said below
     if pl.get("foreign") and not pl.get("at_slot_ours"):
         return _v("external", f)
-    if owner:
+    # Paused at the end — in HQPlayer's own window, or a Next it took while
+    # paused and stayed so: nothing it could not play
+    if owner or (ticks and ticks[-1]["state"] == "paused"):
         return _v("interrupted", f)
     # Stopped at the end — or an advance closed on the refusal its log named,
     # which a filter HQPlayer builds first follows with a playing status at

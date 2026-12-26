@@ -19342,6 +19342,36 @@ def test_a_word_right_after_a_step_on_a_paused_hqplayer_plays_that_track(
     assert (sent == []) == (lands == "playing"), sent
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+def test_a_next_a_paused_hqplayer_takes_and_stays_paused_at_is_no_failure(fake, output, protocol):
+    """Next on a paused HQPlayer that moves on and stays paused: ten seconds
+    later Now Playing shows that track, paused, and says nothing. Till
+    2026-12-26 it said "HQPlayer could not play it", a decoding problem."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    assert b.pause()
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    real = fake._dispatch
+
+    def moves(cmd, attrs):
+        if cmd != "Next":
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+            fake.track, fake.position = 2, 0.0
+            fake._took()
+        return '<Next result="OK"/>'
+    fake._dispatch = moves
+    assert b.next()
+    step = b._attempt
+    assert _read_on(fake, lambda: b._last_closed is step, limit=20)
+    _polls(fake, 1)
+    status = mgr._latest_status
+    assert (status["state"], status["track_index"]) == ("paused", 2)
+    assert step.verdict["code"] == "interrupted" and not status.get("diagnosis"), step.verdict
+
+
 def test_a_file_once_handed_and_played_by_another_controller_is_not_stopped_at_a_switch(
         fake, output, monkeypatch):
     """The queue was album A, then album B; another controller plays A/02 —
