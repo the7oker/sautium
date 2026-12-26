@@ -297,11 +297,14 @@ def test_a_half_laid_tree_starts_as_the_version_it_was(half_laid, also):
         assert "+from desktop import proxies" in patch.read_text()
 
 
-def test_a_half_laid_tree_that_cannot_be_put_back_is_tried_again(half_laid):
+def test_a_half_laid_tree_that_cannot_be_put_back_is_tried_again(half_laid, monkeypatch):
     objects = half_laid.app / ".git" / "objects"
     objects.rename(objects.with_name("away"))
     objects.mkdir()
     assert half_laid.start() == "" and half_laid.lock.exists()
+    monkeypatch.setattr(entry, "__file__", str(half_laid.app / "desktop" / "__main__.py"))
+    with pytest.raises(RuntimeError, match="its files could not be put back: fatal"):
+        entry.back_to_one_version()
     objects.rmdir()
     objects.with_name("away").rename(objects)
     assert half_laid.start() == "the old launcher starts"
