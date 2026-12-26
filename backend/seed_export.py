@@ -81,6 +81,7 @@ import sys
 from pathlib import Path
 
 import psycopg2
+import psycopg2.extras
 
 import seed_manifest
 from config import settings
@@ -132,10 +133,12 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
 
 
 def derive(conn, picks: list[dict]) -> int:
-    """--derive: the discography run of each pick's artist, which writes the
-    pick's tracklist — the release the manifest names, else the edition of
-    its copy (discography._derive_shelf). Nothing is written where the
-    tracklists stand. 1 while an artist waits for MusicBrainz's answers (his
+    """--derive: the manifest's picks are this master's, and each one's artist
+    has his discography run, which writes the pick's tracklist — the release
+    the manifest names, else the edition of its copy
+    (discography._derive_shelf). The run reads seed_picks, which a seed's
+    import alone wrote: a pick new to the manifest is in no seed yet. Nothing
+    is written where the tracklists stand. 1 while an artist waits for MusicBrainz's answers (his
     run comes by itself when they are here) or cannot be run."""
     from discography import sync_artist_discography
     from p2p_identity import _recorded_signing_key
@@ -143,6 +146,11 @@ def derive(conn, picks: list[dict]) -> int:
     if not master_node.decide(_recorded_signing_key()):
         print("only the master derives the picks' tracklists: any other node takes them from the seed")
         return 1
+    with conn.cursor() as cur:
+        psycopg2.extras.execute_values(
+            cur, "INSERT INTO seed_picks (album_id, tier, rank) VALUES %s ON CONFLICT DO NOTHING",
+            [(p["album_id"], p["tier"], p["rank"]) for p in picks if p["_found"]], template="(%s::uuid, %s, %s)")
+    conn.commit()
     written, left = 0, []
     for artist_id, name in sorted({(p["artist_id"], p["artist"]) for p in picks}, key=lambda a: a[1]):
         run = sync_artist_discography(artist_id, name)
@@ -166,7 +174,7 @@ def _edition_gap(p: dict, slots: list[tuple]) -> str | None:
     if rel is confirm.WAIT:
         return (f"MusicBrainz's answer for the release the manifest names, {p['release']}, "
                 "is not here yet — run --derive")
-    if rel is None:
+    if not rel:
         return (f"the manifest names the release {p['release']}, which MusicBrainz's data here does not "
                 "hold as a fully timed release of the album's group")
     places = [(t["disc"], t["position"], t["recording_mbid"], t["length_ms"]) for t in rel["tracks"]]

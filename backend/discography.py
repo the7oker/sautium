@@ -684,50 +684,55 @@ def _answer_track(t: dict) -> dict:
                              for c in credit]}
 
 
-def _confirmed_release(rg_mbid: str, asks, covering: frozenset = frozenset(),
-                       edition: Optional[str] = None) -> object:
+def _answered_release(rg_mbid: str, release_mbid: str, asks: mb_answers.Asks) -> object:
+    """The release with its tracklist as MusicBrainz answers it — its titles,
+    lengths, recordings and credits. False where MusicBrainz does not file it
+    under this group (or under the group a merge made of it) or leaves a slot
+    untimed; WAIT while an answer is missing (noted in `asks`)."""
+    from canon import confirm
+    ans = confirm.release(release_mbid, asks)
+    if ans is confirm.WAIT:
+        return confirm.WAIT
+    if not ans.known:
+        return False
+    same = confirm.same("release_group", rg_mbid,
+                        (ans.data.get("group") or {}).get("mbid"), asks)
+    if same is confirm.WAIT:
+        return confirm.WAIT
+    tracks = [_answer_track(t) for t in ans.data["tracks"]]
+    if same and tracks and all(t["length_ms"] for t in tracks):
+        return {"release_mbid": ans.mbid, "name": ans.data["title"], "tracks": tracks}
+    return False
+
+
+def _confirmed_release(rg_mbid: str, asks, covering: frozenset = frozenset()) -> object:
     """A phantom album's tracklist on a node without the dump: the slice's
-    candidates in the pick's order (`covering` as _pick_order's) — `edition`
-    alone where a release is named (named_edition) —, each asked
-    of MusicBrainz in turn, and the
-    first that MusicBrainz files under this group (or under the group a merge
-    made of it) with every slot timed is the one taken — its tracklist as
-    MusicBrainz answers it, never the slice's. A slice that steers the pick to
-    another real release of the group steers it to a real edition. None when no
+    candidates in the pick's order (`covering` as _pick_order's), each asked
+    of MusicBrainz in turn, and the first it answers for the group
+    (_answered_release) is the one taken: a slice that names another real
+    release of the group steers it to a real edition. None when no
     candidate holds; WAIT while an answer is missing (noted in `asks`)."""
     from canon import confirm
-    candidates = [edition] if edition else [
-        rel["release_mbid"] for rel in
-        _pick_order(mb.fetch_release_tracklists(rg_mbid), covering)[:_CONFIRM_CANDIDATES]]
-    for candidate in candidates:
-        ans = confirm.release(candidate, asks)
-        if ans is confirm.WAIT:
+    for rel in _pick_order(mb.fetch_release_tracklists(rg_mbid), covering)[:_CONFIRM_CANDIDATES]:
+        held = _answered_release(rg_mbid, rel["release_mbid"], asks)
+        if held is confirm.WAIT:
             return confirm.WAIT
-        if not ans.known:
-            continue
-        same = confirm.same("release_group", rg_mbid,
-                            (ans.data.get("group") or {}).get("mbid"), asks)
-        if same is confirm.WAIT:
-            return confirm.WAIT
-        if not same:
-            continue
-        tracks = [_answer_track(t) for t in ans.data["tracks"]]
-        if tracks and all(t["length_ms"] for t in tracks):
-            return {"release_mbid": ans.mbid, "name": ans.data["title"], "tracks": tracks}
+        if held:
+            return held
     return None
 
 
 def named_edition(rg_mbid: str, release_mbid: str, asks: mb_answers.Asks) -> object:
     """The release a seed pick names (seed_manifest.releases) with its
     tracklist, as MusicBrainz's data here has it: of the pick's group, every
-    slot timed. None where it is not here so, WAIT while a node without the
+    slot timed. False where it is not here so; WAIT while a node without the
     dump lacks MusicBrainz's answer (noted in `asks`). Never another release
     in its place: what a caller does without it, it says."""
     from canon import confirm
     if confirm.required():
-        return _confirmed_release(rg_mbid, asks, edition=release_mbid)
+        return _answered_release(rg_mbid, release_mbid, asks)
     return next((r for r in mb.fetch_release_tracklists(rg_mbid)
-                 if r["release_mbid"] == release_mbid and r["tracks"] and _fully_timed(r)), None)
+                 if r["release_mbid"] == release_mbid and r["tracks"] and _fully_timed(r)), False)
 
 
 def _fully_timed(release: dict) -> bool:
@@ -964,7 +969,7 @@ def _persist_phantom_tracklist(album_id: str, artist_id: str, artist_name: str, 
         best = named_edition(rg_mbid, edition, asks)
         if best is confirm.WAIT:
             return None
-        if best is None:
+        if not best:
             logger.error("seed pick %s: the release its manifest names, %s, is not here as a fully timed "
                          "release of its group %s — its tracklist stays as it is", album_id, edition, rg_mbid)
             return 0

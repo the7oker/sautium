@@ -351,7 +351,7 @@ def test_a_master_without_the_dump_asks_musicbrainz_for_the_named_release_alone(
     fake = FakeMusicBrainz()
     fake.install(monkeypatch)
     fake.artist(A, ARTIST)
-    by = credit((A, ARTIST))
+    by = credit((ARTIST, A))
     fake.release_group(RG, "Out of My Province", by)
     for gid, title, length in ((REC1, "Get the Devil Out", 200000), (REC2, "Other Side", 180000)):
         fake.recording(gid, title, length, by)
@@ -377,9 +377,9 @@ def test_a_master_without_the_dump_asks_musicbrainz_for_the_named_release_alone(
 
 
 def test_derive_writes_the_picks_on_the_master_alone(node, monkeypatch, capsys):
-    """--derive is the discography run of each pick's artist, now: written
-    once, nothing at the second; any other node is told where its picks come
-    from, and keeps them."""
+    """--derive is the discography run of each pick's artist, now, a pick no
+    seed brought here yet among them: written once, nothing at the second;
+    any other node is told where its picks come from, and keeps them."""
     import json
     import seed_export
     from desktop.p2p import master_node
@@ -387,12 +387,15 @@ def test_derive_writes_the_picks_on_the_master_alone(node, monkeypatch, capsys):
     with node.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key = 'identity.signing_key'")
         _aid, album = _pick_with_rows(cur, imported=False)
+        cur.execute("DELETE FROM seed_picks")
         held = _slots(cur, album)
     picks = seed_export._resolve_picks(node, _names(monkeypatch, R))
     assert seed_export.derive(node, picks) == 1
     assert "only the master" in capsys.readouterr().out
     with node.cursor() as cur:
         assert _slots(cur, album) == held
+        cur.execute("SELECT count(*) FROM seed_picks")
+        assert cur.fetchone() == (0,)
         cur.execute("INSERT INTO user_settings (key, value) VALUES ('identity.signing_key', %s)",
                     (json.dumps(master_node.MASTER_PUBKEY_HEX),))
     for written in (1, 0):
@@ -400,6 +403,8 @@ def test_derive_writes_the_picks_on_the_master_alone(node, monkeypatch, capsys):
         assert capsys.readouterr().out == f"{written} tracklist(s) written\n"
     with node.cursor() as cur:
         assert _slots(cur, album) == MUSICBRAINZ
+        cur.execute("SELECT album_id::text, tier, rank FROM seed_picks")
+        assert cur.fetchall() == [(album, 1, 1)]
         cur.execute("DELETE FROM user_settings WHERE key = 'identity.signing_key'")
 
 
