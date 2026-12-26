@@ -1216,8 +1216,10 @@ whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
 is the ListenBrainz account's) until a load ends well, Delete or a restore, and
 the night's check does not fetch a removed one again; a person's Update does. A
 full disk, the database's
-too, a database that went away, or an unpacker the system ended is no fault of
-the archive, and it stays. A file whose download had begun before may have been
+too, or a database that went away is no fault of the archive, and it stays. An
+unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many
+cores) is none either: the archive is read once more in the same load, by
+Python's own bz2 (`mb_dump_load._load_archive`). A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
 version, one of a file fetched whole does. A table
 whose rows have another number of columns than ours is no bad archive either:

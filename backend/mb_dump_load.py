@@ -521,6 +521,24 @@ def mend(progress_cb: ProgressCb = _noop) -> None:
         Path(_saved_ddl_path(archive)).unlink(missing_ok=True)
 
 
+class _UnpackerEnded(RuntimeError):
+    """The process that unpacks an archive ended before its end: the system
+    stopped it, or gave it no memory or thread."""
+
+
+def _load_archive(archive: str, version: str, progress_cb: ProgressCb, *, first: bool = False, **kw) -> None:
+    """stream_load of an archive whose bytes are the mirror's; where its
+    unpacker, on every core and in gigabytes of memory, ended, once more by
+    Python's own. ``first``: the node holds no dump, so what the pass that
+    ended brought gives its room to the next (stream_load's `anew`)."""
+    with refusing(REFUSED_KEY, version, _dump_path(archive, version), checked=True):
+        try:
+            stream_load(archive, version, progress_cb, **kw)
+        except _UnpackerEnded as e:
+            logger.warning("%s: unpacked anew by Python's own bz2", e)
+            stream_load(archive, version, progress_cb, **{**kw, "anew": first}, in_process=True)
+
+
 def _beside(table: str, name: str, statement: str) -> str:
     """A key's DDL for `{table}_loading`, under a name that is free while the
     table it replaces holds the key's own."""
@@ -530,7 +548,7 @@ def _beside(table: str, name: str, statement: str) -> str:
 def stream_load(archive: str, version: str,
                 progress_cb: ProgressCb = _noop,
                 tables: Optional[list] = None, locked: bool = False,
-                hold: Hold = NO_HOLD, anew: bool = False) -> Dict[str, int]:
+                hold: Hold = NO_HOLD, anew: bool = False, in_process: bool = False) -> Dict[str, int]:
     """Decompress ``{archive}.tar.bz2`` of ``version`` once and pipe each
     member belonging to that archive straight into ``COPY`` — no extracted
     files, indexes dropped for the COPY and rebuilt per table. ``tables``
@@ -568,7 +586,7 @@ def stream_load(archive: str, version: str,
     total_w = sum(_LOAD_WEIGHT.get(t, 0.01) for t, _ in tables) or 1.0
 
     park = _spool_names()[0]
-    decomp = _decompressor()
+    decomp = None if in_process else _decompressor()
     proc = tar = None
     counts: Dict[str, int] = {}
     spooled: list = []   # (table, path, size) parked until their dependency lands
@@ -699,12 +717,11 @@ def stream_load(archive: str, version: str,
         if len(counts) != expected:
             raise BadArchive(f"loaded only {len(counts)}/{expected} tables from {archive}")
     except BadArchive as e:
-        # A stream that ends early because the system ended who unpacked it (it
-        # takes gigabytes of memory to do it on many cores) says nothing of
-        # the archive
-        if proc and not proc.stdout.read(1) and proc.wait() < 0:
-            raise RuntimeError(f"{os.path.basename(decomp[0])} was stopped by the system "
-                               f"as it unpacked {os.path.basename(path)}") from e
+        # A stream that ends early because who unpacked it ended says nothing
+        # of the archive
+        if proc and not proc.stdout.read(1) and proc.wait():
+            raise _UnpackerEnded(f"{os.path.basename(decomp[0])} ended ({proc.returncode}) "
+                                 f"as it unpacked {os.path.basename(path)}") from e
         raise
     finally:
         try:
@@ -793,8 +810,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             if not subset:
                 continue
             path = download(version, archive, progress_cb, hold)
-            with refusing(REFUSED_KEY, version, path, checked=True):
-                stream_load(archive, version, progress_cb, tables=subset, hold=hold)
+            _load_archive(archive, version, progress_cb, tables=subset, hold=hold)
             try:
                 os.remove(path)
             except OSError:
@@ -914,11 +930,10 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     from db_pool import db_execute
     held, again = stats(), load_cut() is not None
     record_load(LOADING_KEY, version, sums, held["begun_bytes"], paths)
-    for archive, path in zip(_archives(), paths):
-        # The record stays, for the tables may hold two versions by now
-        with refusing(REFUSED_KEY, version, path, checked=True):
-            stream_load(archive, version, progress_cb, locked=True, hold=hold,
-                        anew=again and not held["loaded"])
+    for archive in _archives():
+        # The record stays where it fails, for the tables may hold two versions by now
+        _load_archive(archive, version, progress_cb, first=not held["loaded"], locked=True, hold=hold,
+                      anew=again and not held["loaded"])
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync, under the vocabulary held (asked
     # again below). Non-fatal.

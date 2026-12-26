@@ -425,16 +425,38 @@ def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monk
     assert _night(node, job, "musicbrainz", after=24) == "failed" and len(fetched) == 2 and mb.loaded_version() == OLD
 
 
-@pytest.mark.parametrize("fault", ["the disk is full", "the unpacker is stopped", "a statement of our own"])
+@pytest.mark.parametrize("ends", ["kill -9 $$", "exit 1", "head -c 40 \"$1\"; exit 1"],
+                         ids=["killed", "no memory", "part-way"])
+def test_an_unpacker_that_ends_leaves_the_archive_to_pythons_own(node, job, monkeypatch, ends):
+    """lbzip2 with no memory for its threads exits with 1: 8 GB went for it. Killed, it was tried anew at each start,
+    killed at each."""
+    _mirror(monkeypatch, NEW, node.publish(NEW))
+    monkeypatch.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", ends, "lbzip2"])
+    job.start()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert _failed(node, kept=True) is None and node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
+
+
+def test_the_second_pass_of_a_first_load_empties_what_the_first_brought(node, monkeypatch):
+    """Beside it, the largest table would not fit on the disk that was asked for."""
+    passes = []
+
+    def load(archive, version, progress_cb, **kw):
+        passes.append(kw)
+        if len(passes) == 1:
+            raise mb._UnpackerEnded("lbzip2 ended")
+    monkeypatch.setattr(mb, "stream_load", load)
+    mb._load_archive("mbdump", NEW, lambda update: None, first=True, anew=False, locked=True)
+    assert passes == [{"anew": False, "locked": True}, {"anew": True, "locked": True, "in_process": True}]
+
+
+@pytest.mark.parametrize("fault", ["the disk is full", "a statement of our own"])
 def test_an_archive_that_did_nothing_wrong_is_kept(node, job, monkeypatch, fault):
     import psycopg2
     _mirror(monkeypatch, NEW, node.publish(NEW))
     with monkeypatch.context() as m:
-        if fault == "the unpacker is stopped":
-            m.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", "kill -9 $$"])
-        else:
-            m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
-                psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
+        m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
+            psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
         job.start()
         assert _ended(job) and job.state["error"] is not None
     assert len(list(node.data.glob("*.tar.bz2"))) == 2 and _refused(node) is None
