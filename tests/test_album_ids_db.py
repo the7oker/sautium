@@ -338,6 +338,23 @@ def test_the_card_stays_while_musicbrainz_has_not_answered(node):  # noqa: F811
     assert _cards(node) == [(album, 1, 4, 4, True)]
 
 
+def test_a_copy_on_its_groups_own_id_is_its_files_artists(node):  # noqa: F811
+    """A copy tagged with the one name comes to the phantom's id by itself, and
+    finds MusicBrainz's three there: they are no artists of an owned album,
+    whose deal the first of them by id would hold — the next copy, tagged with
+    all three, is one card with it."""
+    _catalogue(node)
+    album = _row(node, imported=False, pick=False)
+    node.bring(LEAD, ALBUM, SONGS)
+    _rest(node)
+    assert _cards(node) == [(album, 1, 4, 4, False)]
+    node.cur.execute("SELECT array_agg(ar.name) AS names FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id")
+    assert node.cur.fetchone()["names"] == [LEAD]
+    node.bring(TAG, ALBUM, SONGS)
+    _rest(node)
+    assert _cards(node) == [(album, 2, 4, 4, False)]
+
+
 def test_two_records_of_one_title_stay_two(node):  # noqa: F811
     """A copy of each, one tagged with the collaboration's credit: their one
     id is the first's, and neither takes the other in, pass after pass."""

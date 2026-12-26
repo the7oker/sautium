@@ -1629,6 +1629,29 @@ def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tu
     return got
 
 
+def _artists_of_files(db: Session, albums: Sequence[str]) -> List[str]:
+    """An owned album's artists are its files' (discography.fold_group_rows):
+    of these albums, those left without a primary artist no file of theirs
+    credits, where another is one a file does. A copy that comes to the id of
+    its group's phantom, or goes into it, finds MusicBrainz's others there:
+    they are its album_credits, and the album would be the first of them by
+    id to every pick (card_names._BY_ARTIST dealt it a name's id of his).
+    Never a given album's."""
+    return sorted(set(db.execute(text(f"""
+        WITH credited AS (
+            SELECT DISTINCT v.album_id, ta.artist_id FROM album_variants v
+              JOIN owned_files f ON f.album_variant_id = v.id
+              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+             WHERE v.album_id = ANY(CAST(:albums AS uuid[])))
+        DELETE FROM album_artists aa USING albums a
+         WHERE a.id = aa.album_id AND a.id = ANY(CAST(:albums AS uuid[])) AND aa.role = 'primary'
+           AND NOT a.loose AND NOT {_given("a")}
+           AND NOT EXISTS (SELECT 1 FROM credited c WHERE c.album_id = a.id AND c.artist_id = aa.artist_id)
+           AND EXISTS (SELECT 1 FROM album_artists o JOIN credited c USING (album_id, artist_id)
+                        WHERE o.album_id = a.id AND o.role = 'primary')
+        RETURNING aa.album_id::text"""), {"albums": list(albums)}).scalars()))
+
+
 def ids_follow_artists(db: Session, copies: Sequence[int]) -> Tuple[int, Set[str]]:
     """The albums of `copies` whose id is a tag's (ids_of_a_tag) take the id
     their artist makes, as an artist's rename re-keys his albums
@@ -1636,35 +1659,33 @@ def ids_follow_artists(db: Session, copies: Sequence[int]) -> Tuple[int, Set[str
     stands: the group's phantom, a seed pick, another copy's card. Left apart
     the two were one record twice on the artist's page, owned and missing, and
     nothing folds a pick into the copy's (discography.fold_group_rows). The
-    merged album's slots go onto its copies' tracks. Returns how many took
-    one, and the artists of their files: due again, for a card that took
-    another's copies in is to be dealt with them. The caller commits."""
+    merged album's slots go onto its copies' tracks. Before and after, the
+    albums' artists are their files' (_artists_of_files). Returns how many
+    took an id, and the artists of the files of every album changed: due
+    again, for a card that took another's copies in, or is another artist's
+    now, is to be dealt with its fellows. The caller commits."""
     from canon.identity import _update_album_uuid
     from credits import lock_credits
     lock_credits(db)
+    changed = set(_artists_of_files(db, db.execute(text(
+        "SELECT DISTINCT album_id::text FROM album_variants WHERE id = ANY(CAST(:c AS int[]))"),
+        {"c": list(copies)}).scalars().all()))
     due = ids_of_a_tag(db, copies)
-    if not due:
-        return 0, set()
     for album, new in due:
-        # An owned album's artists are its files': MusicBrainz's others on the
-        # group's phantom are its album_credits (discography.fold_group_rows)
-        files = db.execute(text(f"""
-            SELECT aa.artist_id FROM album_artists aa JOIN albums n ON n.id = CAST(:new AS uuid)
-             WHERE aa.album_id = CAST(:album AS uuid) AND aa.role = 'primary' AND NOT {_given("n")}
-               AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = n.id)"""),
-            {"album": album, "new": new}).scalar()
         _update_album_uuid(db, album, new)
-        if files:
-            db.execute(text("DELETE FROM album_artists WHERE album_id = :a AND role = 'primary' AND artist_id <> :r"),
-                       {"a": new, "r": files})
-    albums = sorted({new for _album, new in due})
-    slots_onto_copies(db, albums)
-    logger.info("albums under the id their artist makes, no longer the tag's: %d", len(due))
+    if due:
+        taken = sorted({new for _album, new in due})
+        _artists_of_files(db, taken)
+        slots_onto_copies(db, taken)
+        logger.info("albums under the id their artist makes, no longer the tag's: %d", len(due))
+        changed = changed - {album for album, _new in due} | set(taken)
+    if not changed:
+        return 0, set()
     return len(due), set(db.execute(text("""
         SELECT DISTINCT ta.artist_id::text FROM album_variants v
           JOIN owned_files f ON f.album_variant_id = v.id
           JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-         WHERE v.album_id = ANY(CAST(:a AS uuid[]))"""), {"a": albums}).scalars())
+         WHERE v.album_id = ANY(CAST(:a AS uuid[]))"""), {"a": sorted(changed)}).scalars())
 
 
 # A track's featured credits of no file's (the mint's, a share's, an earlier

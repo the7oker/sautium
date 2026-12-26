@@ -801,15 +801,18 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   copy's tag; into the row of that id where it is of the same group
   (`_update_album_uuid`: copies, evenings, genres, descriptions, a rating
   where the row has none, else the row's own stays and the log says both),
-  else as that id. Its artists stay its files', but on a pick or another
-  node's row, whose artists are the author's. A row of another group, or of
-  none, keeps the id and the card its own. A card with no group stays, for its
-  next copy is found by the tag's id, unless the copies of that tag have gone
-  to the other row already: it follows. Untouched: loose tracks, an album of
-  several first artists, a row another node gave, a pick. The artists of the
-  files are due once more, so that the deal of names sees the joined card.
-  What names an album by an id it no longer has reads it from the file: the
-  queue's archive (`playback.sessions`) and an old backup's evenings
+  else as that id. An owned album's artists are its files'
+  (`_artists_of_files`): MusicBrainz's others, met on the phantom it goes into
+  or came to by its own id, go to `album_credits` — the deal took the first of
+  them by id for the album's artist —, but on a pick or another node's row,
+  whose artists are the author's. A row of another group, or of none, keeps
+  the id and the card its own. A card with no group stays, for its next copy
+  is found by the tag's id, unless the copies of that tag have gone to the
+  other row already: it follows. Untouched: loose tracks, an album of several
+  first artists, a row another node gave, a pick. The artists of the files are
+  due once more, so that the deal of names sees the joined card. What names an
+  album by an id it no longer has reads it from the file: the queue's archive
+  (`playback.sessions`) and an old backup's evenings
   (`life_merge._ALBUM_FOR`). `db_migrate`'s `album_ids_v1` wakes the artists
   of the cards that stood so. A card under another member of the collaboration
   than the pick's artist, and one of another title, stay beside it.
