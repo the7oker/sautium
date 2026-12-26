@@ -14278,7 +14278,8 @@
      its view, read whole (GET /api/hqplayer/ab) when the player status's
      hold says its seq moved and once more when the hold ends — no polling.
      A fragment's bar is drawn by a frame loop from `sounding` (when the sound
-     leaves the output, for how long): it draws, it waits for nothing. What a
+     leaves the output on the sitting's clock, for how long), which the hold's
+     progress and the view both carry: it draws, it waits for nothing. What a
      tap asked for shows at once (`local`) until the view says it landed.
      Blind in both forms since AB-5 (2026-12-10): a step's two are A and B,
      and nothing on the sheet says which is his until the result. The sheet
@@ -14313,16 +14314,18 @@
     .replace(/\b(\d+(?:\.\d+)? [kM]?Hz|DSD\d+)\b/g, '<span class="ab-num">$1</span>');
 
   async function abFetch(path, body) {
-    let r, out;
+    let r, out, came;
+    const asked = performance.now();
     try {
       r = await fetch('/api/hqplayer/ab' + path, body === undefined ? { cache: 'no-store' } : {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
       });
+      came = performance.now();
       out = await r.json().catch(() => ({}));
     } catch (err) {
       return { ok: false, message: unansweredWords('The node is not answering right now.') };
     }
-    if (r.ok) return { ok: true, view: out };
+    if (r.ok) return { ok: true, view: out, asked, came };
     const d = out.detail;
     return { ok: false, code: (d && d.code) || null, way: (d && d.way) || null, rates: (d && d.rates) || null,
              message: (d && d.message) || (typeof d === 'string' ? d : `HTTP ${r.status}`) };
@@ -14358,7 +14361,8 @@
     const ab = abSheet = {
       el, card: el.firstElementChild, wish, view: null, refusal: null,
       line: '', overlay: null, local: {}, editLen: false, screen: null,
-      stepKey: '', heard: [], sound: null, raf: 0, held: false, heldSeq: null,
+      stepKey: '', heard: [], sounding: null, soundSeq: -1, sound: null, apart: null,
+      raf: 0, held: false, heldSeq: null,
       toldLeft: false, closing: false, dragging: false, deferred: false,
     };
     ab.onStatus = (e) => abOnStatus(ab, e.detail);
@@ -14388,7 +14392,7 @@
 
   // An open's answer: the sitting's view, or why it did not start
   function abTake(ab, res) {
-    if (res.ok) { ab.refusal = null; abApply(ab, res.view); return; }
+    if (res.ok) { ab.refusal = null; abApply(ab, res); return; }
     ab.refusal = { message: res.message, code: res.code, rates: res.rates };
     abPaint(ab);
   }
@@ -14404,8 +14408,14 @@
     const hold = st && st.hold;
     if (hold && hold.by === 'ab') {
       ab.held = true;
-      const seq = hold.progress ? hold.progress.seq : null;
-      if (seq !== ab.heldSeq) { ab.heldSeq = seq; abRefresh(ab); }
+      const said = hold.progress;
+      const seq = said ? said.seq : null;
+      if (seq !== ab.heldSeq) {
+        ab.heldSeq = seq;
+        // The bar needs no more than this: it waits for no read of the view
+        if (said && ab.view) { abSound(ab, said, performance.now()); abLoop(ab); }
+        abRefresh(ab);
+      }
     } else if (ab.held || (ab.view && ab.heldSeq === null && ab.view.phase === 'ready')) {
       // The hold is over — or never began (the backend announces a sitting
       // that could not take the output with a status of no hold): the
@@ -14419,7 +14429,7 @@
     const fresh = claimFresh('hqp.ab');
     const res = await abFetch('');
     if (!fresh() || abSheet !== ab) return;
-    if (res.ok) abApply(ab, res.view);
+    if (res.ok) abApply(ab, res);
     else console.warn('The comparison could not be read:', res.message);
   }
 
@@ -14441,7 +14451,7 @@
     }
   }
 
-  function abApply(ab, v) {
+  function abApply(ab, { view: v, asked, came }) {
     if (v.phase === 'idle') { abRemove(ab); return; }       // closed from another tab
     // Another sitting than this sheet's (begun since, on another device):
     // this one is over — the sheet goes and stops nothing of the new one
@@ -14456,43 +14466,57 @@
       notices.toast({ kind: 'info', key: 'hqp.ab', title: 'Comparing filters',
                       text: 'The comparison ended: HQPlayer was changed or taken elsewhere.' });
     }
-    abSound(ab, v);
+    const key = `${v.phase}|${v.step ? v.step.n : ''}|${v.learned}`;
+    if (key !== ab.stepKey) { ab.stepKey = key; ab.heard = []; }
+    abSound(ab, v, came, asked);
     abPaint(ab);
   }
 
-  // The fragment sounding: when its sound leaves the output (`in_s` from
-  // now) and for how long; what this step (or this play of the passage) has
-  // sounded so far fills its bar
-  function abSound(ab, v) {
-    const key = `${v.phase}|${v.step ? v.step.n : ''}|${v.learned}`;
-    if (key !== ab.stepKey) { ab.stepKey = key; ab.heard = []; ab.sound = null; }
-    const snd = v.sounding;
-    if (snd && snd.which) {
-      const id = `${snd.which}|${snd.in_s}|${snd.length_s}`;
-      if (!ab.sound || ab.sound.id !== id) {
-        const start = performance.now() + snd.in_s * 1000;
-        ab.sound = { id, which: snd.which, start, end: start + snd.length_s * 1000 };
-      }
-      if (!ab.heard.includes(snd.which)) ab.heard.push(snd.which);
-      return;
-    }
-    ab.sound = null;
+  // How far this page's clock is ahead of the sitting's: every status and
+  // view carries the sitting's time as it was made (`clock_s`) — before it
+  // came, and a view after it was asked for — so each reading bounds it from
+  // above, a view from below too, and the narrowest pair stands. Bounds that
+  // cross say the clocks have parted since (their rates differ, a machine
+  // slept): the reading at hand stands alone.
+  function abClocks(ab, clock_s, came, asked) {
+    const now = { least: asked - clock_s * 1000, most: came - clock_s * 1000 };
+    const both = ab.apart ? { least: Math.max(ab.apart.least, now.least), most: Math.min(ab.apart.most, now.most) } : now;
+    ab.apart = both.least <= both.most ? both : now;
+  }
+
+  // The fragment sounding, as a status or a view says it: which play it is
+  // and when its sound leaves the output, on the sitting's clock. What this
+  // step (or this play of the passage) has sounded so far fills its bar.
+  function abSound(ab, said, came, asked = -Infinity) {
+    abClocks(ab, said.clock_s, came, asked);
+    if (said.seq < ab.soundSeq) return;
+    ab.soundSeq = said.seq;
+    const snd = ab.sounding = said.sounding;
+    if (!snd || !snd.which) { ab.sound = null; return; }
+    if (!ab.sound || ab.sound.play !== snd.play) ab.sound = { ...snd, share: 0 };
+    if (!ab.heard.includes(snd.which)) ab.heard.push(snd.which);
+  }
+
+  // How much of it has left the output by now — never less than was drawn: a
+  // later reading may say it began a moment later
+  function abShare(ab, s) {
+    const { least, most } = ab.apart;
+    const start = s.at_s * 1000 + (least === -Infinity ? most : (least + most) / 2);
+    s.share = Math.max(s.share, Math.min(1, (performance.now() - start) / (s.length_s * 1000)));
+    return s.share;
   }
 
   function abDraw(ab) {
-    const v = ab.view;
-    if (!v) return;
-    const now = performance.now();
+    if (!ab.view) return;
     const s = ab.sound;
-    const started = !!s && now >= s.start;
-    const of = (which) => (s && s.which === which
-      ? (started ? Math.min(1, (now - s.start) / (s.end - s.start)) : 0)
-      : ab.heard.includes(which) ? 1 : 0);
+    const share = s ? abShare(ab, s) : 0;
+    const started = share > 0;
+    const of = (which) => (s && s.which === which ? share : ab.heard.includes(which) ? 1 : 0);
     ab.card.querySelectorAll('[data-ab-frag]').forEach(bar => {
       const label = bar.dataset.abFrag;      // 'A' | 'B', or '' for the one bar
-      const p = label ? of(label) : s ? of(s.which) : v.sounding ? 0 : ab.heard.length ? 1 : 0;
+      const p = label ? of(label) : s ? share : ab.sounding ? 0 : ab.heard.length ? 1 : 0;
       bar.firstElementChild.style.width = `${(p * 100).toFixed(2)}%`;
-      bar.classList.toggle('is-play', started && now < s.end && (!label || s.which === label));
+      bar.classList.toggle('is-play', started && share < 1 && (!label || s.which === label));
     });
     const line = ab.card.querySelector('[data-ab-state]');
     if (line) line.innerHTML = abStateLine(ab, started);
@@ -14552,7 +14576,7 @@
     cancelAnimationFrame(ab.raf);
     const tick = () => {
       abDraw(ab);
-      ab.raf = abSheet === ab && ab.sound && performance.now() < ab.sound.end ? requestAnimationFrame(tick) : 0;
+      ab.raf = abSheet === ab && ab.sound && ab.sound.share < 1 ? requestAnimationFrame(tick) : 0;
     };
     tick();
   }
@@ -15035,7 +15059,7 @@
     if (local) { Object.assign(ab.local, local); abPaint(ab); }
     const res = await abFetch('/ask', { ...body, sitting: ab.view && ab.view.key });
     if (abSheet !== ab) return;
-    if (res.ok) { abApply(ab, res.view); return; }
+    if (res.ok) { abApply(ab, res); return; }
     if (local) Object.keys(local).forEach(k => delete ab.local[k]);
     ab.line = res.message;
     abPaint(ab);
