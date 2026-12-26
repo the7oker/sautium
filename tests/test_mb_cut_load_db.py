@@ -7,14 +7,19 @@ The real loader over a database of the test's own and archives of a few rows;
 no mirror is asked: what asks one fails the test."""
 
 import hashlib
+import importlib
 import io
 import json
-import re
+import math
+import os
+import subprocess
 import sys
 import tarfile
+import threading
 import time
 import types
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -26,6 +31,7 @@ if str(BACKEND) not in sys.path:
 
 import dump_common  # noqa: E402
 import dump_job  # noqa: E402
+from desktop import dump_sizes  # noqa: E402
 
 mb = pytest.importorskip("mb_dump_load")
 
@@ -35,6 +41,32 @@ ROWS = 40
 
 class Cut(BaseException):
     """The process's end, as the load sees it: nothing after it runs."""
+
+
+class ByHand:
+    """A load by hand beside the node: a thread for its process, standing at `place`, a function it comes to."""
+
+    def __init__(self, monkeypatch, loader, place):
+        module, name = place.rsplit(".", 1)
+        real, here, self.go = getattr(importlib.import_module(module), name), threading.Event(), threading.Event()
+
+        def stands(*a, **k):
+            here.set()
+            assert self.go.wait(30)
+            return real(*a, **k)
+        monkeypatch.setattr(place, stands)
+        self.load = ThreadPoolExecutor(1).submit(loader.download_and_load)
+        assert here.wait(30), self.load
+
+    def ends_beside(self, job, node):
+        """The node's job comes to the load's lock, and then the load ends."""
+        waits = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        deadline = time.monotonic() + 30
+        while not node.one(waits) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert node.one(waits), job.state
+        self.go.set()
+        assert self.load.result(30)["loaded"] and _ended(job)
 
 
 def _artist(n, version):
@@ -61,8 +93,7 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     """A node holding version OLD, whose update to NEW is on the disk."""
     import db_pool
     import psycopg2
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 6, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
@@ -134,13 +165,11 @@ def node(scratch_dsn, tmp_path, monkeypatch):
 
 @pytest.fixture
 def job(node, monkeypatch):
-    settings_router = pytest.importorskip("routers.settings")
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     monkeypatch.setattr(mb, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
     store = {}
     j = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=store.get,
-                         write=store.__setitem__, notify=lambda: None,
-                         pre_load=settings_router._mb_pre_load)
+                         write=store.__setitem__, notify=lambda: None)
     return j
 
 
@@ -151,7 +180,29 @@ def _ended(job, seconds=30.0):
     return not job.state["running"]
 
 
+def _mirror(monkeypatch, version, sums):
+    """The mirror's newest, its archives on the disk already."""
+    monkeypatch.setattr(mb, "latest_version", lambda: version)
+    monkeypatch.setattr(mb, "expected_sha256", lambda _version, archive: sums[archive])
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+
+
+def _refused(node):
+    return node.one("SELECT max(value #>> '{}') FROM user_settings WHERE key LIKE '%%.refused'")
+
+
+def _frozen(node) -> bool:
+    """Every page of every table the loader made is frozen (COPY … WITH (FREEZE)): what the index build
+    after it marks on a page goes into the log, the page whole."""
+    node.cur.execute("SELECT relname, relpages, relallfrozen FROM pg_class WHERE oid = ANY(%s::regclass[])",
+                     ([t for t, _ in mb.TABLES],))
+    rows = node.cur.fetchall()
+    assert len(rows) == 3 and all(pages > 0 for _, pages, _ in rows)
+    return all(pages == frozen for _, pages, frozen in rows)
+
+
 def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
+    assert _frozen(node)                                        # the first load's, over empty tables
     node.cut_at("mb_artist")
     assert len(node.indexes()["mb_artist"]) < len(node.whole["mb_artist"])
     assert mb.stats()["cut"] and mb.stats()["loaded"]
@@ -161,7 +212,7 @@ def test_a_cut_load_is_finished_at_the_next_start_with_no_network(node, job):
     assert _ended(job) and job.state["error"] is None and job.state["finishes_cut"]
     assert node.indexes() == node.whole
     assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
-    assert mb.loaded_version() == NEW and not mb.stats()["cut"]
+    assert mb.loaded_version() == NEW and not mb.stats()["cut"] and _frozen(node)
     assert not list(node.data.glob("*.tar.bz2")) and not list(node.data.glob("indexes_*"))
     # and the next start finds nothing to do
     job.finish_cut()
@@ -209,17 +260,128 @@ def test_a_catalogue_of_two_versions_is_signed_for_nobody(node, job, monkeypatch
     assert mb_slice_queries.local_dump_available(node.conn) == NEW
 
 
-def test_a_cut_load_whose_archive_is_gone_takes_the_newest_version(node, job, monkeypatch):
-    node.cut_at("mb_tag", built=0)
+def _asked(job, by):
+    """A person's Update, or the night's check: what finishes a load the start does not."""
+    job.start() if by == "Update" else job.nightly_check(time.time() + 60)
+    return _ended(job) and job.state["error"] is None
+
+
+BY = pytest.mark.parametrize("by", ["Update", "the night"])
+
+
+@BY
+@pytest.mark.parametrize("newest", [NEWER, OLD], ids=["a newer one", "the one held"])
+def test_a_cut_load_whose_archive_is_gone_is_finished_when_asked_for(node, job, monkeypatch, by, newest):
+    """A start downloads nothing: 8 GB nobody had asked for that day, at each start until one ended well."""
+    node.cut_at("mb_artist")
     (node.data / f"mbdump-{NEW}.tar.bz2").unlink()
-    sums = node.publish(NEWER)
-    monkeypatch.setattr(mb, "latest_version", lambda: NEWER)
+    with monkeypatch.context() as m:
+        m.setattr(mb, "latest_version", mb.expected_sha256)     # asked, it fails the test
+        job.finish_cut()
+        assert _ended(job) and job.state["error"] is None and node.indexes() == node.whole
+        assert job.section()["cut"] and job.state["phase"] == "" and not job.state["finishes_cut"]
+        job.finish_cut()
+        assert not job.state["running"]                         # nor has the next start anything to do
+    _mirror(monkeypatch, newest, node.publish(newest))
+    assert _asked(job, by) and mb.loaded_version() == newest and not job.section()["cut"]
+    assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {newest}") == ROWS
+    assert not list(node.data.glob("*.tar.bz2"))                # the other version's is gone too
+
+
+def test_a_start_downloads_nothing_for_a_table_an_older_load_left(node, job, monkeypatch):
+    """The catalogue is whole, the automatic update off, the mirror has a newer one."""
+    monkeypatch.setattr(mb, "latest_version", mb.expected_sha256)
+    node.cur.execute("CREATE TABLE mb_artist_loading (n int)")
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and not mb.cut_short() and mb.loaded_version() == OLD
+
+
+@pytest.mark.parametrize("asked", ["finish_cut", "start"], ids=["the node's start", "Update"])
+@pytest.mark.parametrize("place", ["mb_dump_load.rebuild_indexes", "canon.genres.refresh_album_mb_genres"],
+                         ids=["at a table", "past the last"])
+def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(node, job, monkeypatch, asked, place):
+    """The node waited for its lock, then wrote its own record of a load, found the archives gone and failed: a
+    whole catalogue was said to be cut, served to nobody, and fetched again at the next start."""
+    sums, loads = node.publish(NEW), []
+    monkeypatch.setattr(mb, "latest_version", lambda: NEW)
     monkeypatch.setattr(mb, "expected_sha256", lambda version, archive: sums[archive])
     monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: None)
+    monkeypatch.setattr(mb, "stream_load", lambda archive, *a, load=mb.stream_load, **k: (
+        loads.append(archive), load(archive, *a, **k)))
+    by_hand = ByHand(monkeypatch, mb, place)
+    getattr(job, asked)()
+    by_hand.ends_beside(job, node)
+    assert job.state["error"] is None and loads == mb._archives()
+    assert mb.loaded_version() == NEW and mb.load_cut() is None and not job.section()["cut"] and not mb.cut_short()
+    assert node.indexes() == node.whole and not list(node.data.glob("*.tar.bz2"))
+
+
+@pytest.mark.parametrize("bad", ["a member missing", "a row short", "a broken stream", "no archive"])
+def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job, monkeypatch, bad):
+    """Its checksum is the mirror's. Kept, it was the one each later Update and each start tried, a newer one or
+    none, and nothing but Delete ended that."""
+    path = Path(mb._dump_path("mbdump-derived", NEW))
+    sums = node.publish(NEW)
+    if bad == "a broken stream":
+        path.write_bytes(path.read_bytes()[:-30])
+    elif bad == "no archive":
+        path.write_text("<html>Not found</html>")
+    else:
+        with tarfile.open(path, "w:bz2") as tar:
+            info = tarfile.TarInfo("mbdump/" + ("tag" if bad == "a row short" else "tag_raw"))
+            info.size = 7
+            tar.addfile(info, io.BytesIO(b"1\trock\n"))
+    sums["mbdump-derived"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _mirror(monkeypatch, NEW, sums)
+    job.start()
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
+    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
+
+    fetched = []
+    monkeypatch.setattr(mb, "download_resumable", lambda *a, **k: fetched.append(a))
+    job._write("musicbrainz.refused", _refused(node))
+    assert not job.nightly_check(time.time() + 60)                  # nor is it fetched anew each night
+    assert job._read("musicbrainz.last_check")["outcome"] == "failed" and not fetched
+
+    _mirror(monkeypatch, NEWER, node.publish(NEWER))
+    job.start()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEWER
+    assert not mb.stats()["cut"] and _refused(node) is None and not list(node.data.glob("*.tar.bz2"))
+
+
+def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
+    """A file begun before may have been spoiled on this disk, so it is fetched whole once more."""
+    sums, fetched = node.publish(NEW), []
+    core = Path(mb._dump_path("mbdump", NEW))
+    whole = core.read_bytes()
+    core.write_bytes(whole[:100])
+    _mirror(monkeypatch, NEW, {**sums, "mbdump": "0" * 64})
+    monkeypatch.setattr(mb, "download_resumable",
+                        lambda url, path, *a, **k: (fetched.append(url), Path(path).write_bytes(whole)))
+    for refused in (None, NEW):
+        assert _refused(node) is None
+        job.start()
+        assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
+        assert _refused(node) == refused
+    job._write("musicbrainz.refused", _refused(node))
+    assert not job.nightly_check(time.time() + 60) and len(fetched) == 2 and mb.loaded_version() == OLD
+
+
+@pytest.mark.parametrize("fault", ["the disk is full", "the unpacker is stopped", "a statement of our own"])
+def test_an_archive_that_did_nothing_wrong_is_kept(node, job, monkeypatch, fault):
+    import psycopg2
+    _mirror(monkeypatch, NEW, node.publish(NEW))
+    with monkeypatch.context() as m:
+        if fault == "the unpacker is stopped":
+            m.setattr(mb, "_decompressor", lambda: ["/bin/sh", "-c", "kill -9 $$"])
+        else:
+            m.setattr(mb, "change_place", lambda *a: (_ for _ in ()).throw(
+                psycopg2.errors.DiskFull() if fault == "the disk is full" else psycopg2.DataError()))
+        job.start()
+        assert _ended(job) and job.state["error"] is not None
+    assert len(list(node.data.glob("*.tar.bz2"))) == 2 and _refused(node) is None
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None
-    assert mb.loaded_version() == NEWER and node.indexes() == node.whole
-    assert not list(node.data.glob("*.tar.bz2"))               # the other version's is gone too
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
 
 
 def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):
@@ -228,7 +390,9 @@ def test_an_archive_the_power_cut_spoiled_is_not_loaded(node, job):
     spoiled.write_bytes(spoiled.read_bytes()[:-20])
     job.finish_cut()
     assert _ended(job) and "checksum mismatch" in job.state["error"]
-    assert not spoiled.exists() and mb.stats()["cut"]          # the next one fetches it
+    assert not spoiled.exists() and mb.stats()["cut"] and _refused(node) is None
+    job.finish_cut()
+    assert not job.state["running"]                            # Update fetches it, no start
 
 
 def test_a_first_load_that_was_cut_is_finished_too(node, job):
@@ -237,16 +401,54 @@ def test_a_first_load_that_was_cut_is_finished_too(node, job):
     node.cut_at("mb_artist")
     assert not mb.stats()["loaded"]
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"]
+    assert _ended(job) and job.state["error"] is None and mb.stats()["loaded"] and _frozen(node)
 
 
-def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch):
+def test_a_table_emptied_for_its_load_is_asked_of_the_peers_again(node, monkeypatch):
+    """A first load on a node of peers' slices, cut, and cut again in a table it had emptied: the ledger went on
+    saying that the peers had answered for rows that were gone."""
+    node.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+    node.cur.execute("TRUNCATE mb_area, mb_artist, mb_tag, mb_slice_fetches")
+    node.cur.execute("INSERT INTO mb_artist (id, name) VALUES (7, 'A peer told of them')")
+    node.cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES ('a peer told of them', 1)")
+
+    def held():
+        return node.one("SELECT count(*) FROM mb_artist") > 0, node.one("SELECT count(*) FROM mb_slice_fetches")
+    node.cut_at("mb_artist", built=0)
+    assert held() == (True, 1)                                  # the first empties nothing
+
+    def copy(cur, statement, *a, real=mb.copy_rows):
+        if "mb_artist_loading" in statement:
+            raise Cut()
+        real(cur, statement, *a)
+    monkeypatch.setattr(mb, "copy_rows", copy)
+    with pytest.raises(Cut):
+        mb.download_and_load()
+    assert held() == (False, 0)
+    mb.mend()
+    assert node.indexes() == node.whole                         # the module's database, as the next test takes it
+
+
+@BY
+def test_a_cut_load_of_before_the_record_is_told_by_its_lost_indexes(node, job, monkeypatch, by):
+    """Mended, nothing of it would say that the catalogue holds two versions, and its marker says one: the start
+    writes the record that release did not, of no version."""
+    from desktop.p2p import mb_slice_queries
+    monkeypatch.setattr(mb_slice_queries, "_WIRE_TABLES_POPULATED_SQL", "SELECT true")
     node.cut_at("mb_artist")
     node.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.load_under_way'")
     job.finish_cut()
-    assert _ended(job)
-    assert node.indexes() == node.whole
-    assert "could not reach" in job.state["error"]             # it asked for the newest version
+    assert _ended(job) and job.state["error"] is None and node.indexes() == node.whole
+    assert mb.load_cut()["version"] is None and mb.cut_short() and mb.cut_on_disk() is None
+    row = job.section()
+    assert row["cut"] and row["loaded"] and mb.stats()["begun_bytes"] == mb.stats()["size_bytes"]
+    assert mb_slice_queries.local_dump_available(node.conn) is None
+    assert mb_slice_queries.dump_held(node.conn) == OLD
+    job.finish_cut()
+    assert not job.state["running"]
+    _mirror(monkeypatch, OLD, node.publish(OLD))                # the version its marker names
+    assert _asked(job, by) and mb.load_cut() is None and not job.section()["cut"]
+    assert mb_slice_queries.local_dump_available(node.conn) == OLD
 
 
 def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
@@ -256,6 +458,24 @@ def test_the_definitions_are_kept_whole_or_not_at_all(node, tmp_path):
     assert not mb.cut_short()
     ddl = dump_common.collect_index_ddl(node.conn, ["mb_artist"], str(saved))
     assert json.loads(saved.read_text()) == ddl and len(ddl["mb_artist"]) == len(node.whole["mb_artist"])
+
+
+def test_the_versions_file_is_kept_whole_or_not_at_all(node, job, monkeypatch):
+    """The power went as it was written: an empty file beside a catalogue
+    loaded whole had the next check fetch the 8 GB again."""
+    from desktop import config_manager
+    real = config_manager.sync_file
+
+    def sync(fd):
+        if ".VERSION." in os.readlink(f"/proc/self/fd/{fd}"):
+            raise Cut()
+        real(fd)
+    with monkeypatch.context() as m:
+        m.setattr(config_manager, "sync_file", sync)
+        node.cut_at("nothing")
+    assert mb.loaded_version() == OLD and [p.name for p in node.data.glob("*VERSION*")] == ["VERSION"]
+    job.finish_cut()
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
 
 
 def _keys(node):
@@ -279,9 +499,83 @@ def test_a_load_cut_before_the_change_of_place_leaves_the_old_table_whole(node, 
     assert node.one("SELECT count(*) FROM pg_class WHERE relname IN ('mb_area_loading', 'mb_area_pkey_loading')") == 2
     assert node.indexes() == node.whole and _keys(node) == keys and not mb.indexes_lost()
     job.finish_cut()
-    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW
+    assert _ended(job) and job.state["error"] is None and mb.loaded_version() == NEW and _frozen(node)
     assert node.indexes() == node.whole and _keys(node) == keys
     assert node.one(r"SELECT count(*) FROM pg_class WHERE relname LIKE '%%\_loading%%'") == 0
+
+
+def test_the_log_takes_no_loaded_table_whole(node, monkeypatch):
+    """What disk_budget leaves out: the log's own growth. A page written since
+    the last checkpoint is not logged again, so one falls between the COPY and
+    the index build here, as several do in a load of gigabytes."""
+    assert node.one("SHOW data_checksums") == "on"
+    row = "\t".join(["{n}", "\\N", "Area {n}", "1", "0", *["\\N"] * 7, "f", "x" * 900]) + "\n"
+    text = "".join(row.format(n=n) for n in range(20_000)).encode()
+    with tarfile.open(node.data / f"mbdump-{NEW}.tar.bz2", "w:bz2") as tar:
+        info = tarfile.TarInfo("mbdump/area")
+        info.size = len(text)
+        tar.addfile(info, io.BytesIO(text))
+    before = []
+
+    def build(*asked):
+        if not before:
+            node.cur.execute("CHECKPOINT")
+            before.append(node.one("SELECT pg_current_wal_insert_lsn()"))
+        return dump_common.rebuild_indexes(*asked)
+    monkeypatch.setattr(mb, "rebuild_indexes", build)
+    mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
+    logged = node.one("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), %s)::bigint", before[0])
+    table = node.one("SELECT pg_relation_size('mb_area')")
+    assert table > 18_000_000 and logged < table / 4
+
+
+def test_a_reader_from_before_the_load_sees_the_new_table_whole_or_none_of_it(node, scratch_dsn):
+    """Its snapshot is older than the rows, which are frozen: it never saw
+    the old table, and the new one's name is given only to all of it. Not
+    frozen, they were none to it: an empty table. A pg_dump on that snapshot
+    looks for the old table by its number and stops with an error, frozen or
+    not; one that holds the tables already keeps the change of place waiting
+    (test_backup_beside_a_load_db)."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    try:
+        with reader.cursor() as cur:
+            cur.execute("SELECT pg_export_snapshot()")
+            snapshot = cur.fetchone()[0]
+            node.publish(NEW)
+            mb.stream_load("mbdump", NEW)
+            cur.execute("SELECT name FROM mb_artist")
+            assert sorted(name for name, in cur.fetchall()) == sorted(f"Artist {n} of {NEW}" for n in range(1, ROWS + 1))
+            dump = subprocess.run(["pg_dump", "--data-only", "-t", "mb_artist", f"--snapshot={snapshot}", scratch_dsn],
+                                  capture_output=True, text=True)
+            assert dump.returncode != 0 and "Artist " not in dump.stdout
+    finally:
+        reader.close()
+
+
+def test_a_reader_of_the_old_table_keeps_it_to_its_end(node, scratch_dsn):
+    """It holds the table; the change of place waits for it."""
+    import psycopg2
+    reader = psycopg2.connect(scratch_dsn)
+    reader.set_session(isolation_level="REPEATABLE READ")
+    old = "SELECT count(*), count(*) FILTER (WHERE name LIKE %s) FROM mb_artist"
+    node.publish(NEW)
+    with ThreadPoolExecutor(1) as other, reader.cursor() as cur:
+        try:
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS)
+            load = other.submit(mb.stream_load, "mbdump", NEW)
+            deadline = time.monotonic() + 30
+            while (not node.one("SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+                                reader.info.backend_pid) and time.monotonic() < deadline):
+                time.sleep(0.02)
+            cur.execute(old, (f"%of {OLD}",))
+            assert cur.fetchone() == (ROWS, ROWS) and not load.done()
+        finally:
+            reader.close()
+        load.result(30)
+    assert node.one("SELECT count(*) FROM mb_artist WHERE name LIKE %s", f"%of {NEW}") == ROWS
 
 
 @pytest.mark.parametrize("saved", ["ALTER TABLE mb_artist ADD CONSTRAINT mb_artist_pkey PRIMARY KEY (id)",
@@ -297,7 +591,7 @@ def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, 
     Path(mb._saved_ddl_path("mbdump")).write_text(json.dumps(ddl))
     node.cur.execute("ALTER TABLE mb_artist DROP CONSTRAINT mb_artist_pkey")
     if then == "mended":
-        mb.mend_indexes()
+        mb.mend()
     else:
         node.publish(NEW)
         mb.stream_load("mbdump", NEW)
@@ -307,12 +601,25 @@ def test_a_key_an_older_release_left_out_comes_back_under_its_name(node, saved, 
 
 def test_deleting_a_half_loaded_catalogue_gives_its_tables_their_indexes_back(node, job):
     node.cut_at("mb_artist")
-    spool = node.data / "spool_mb_l_artist_recording.tsv"        # 1.3 GB of text, parked at the cut
-    spool.write_text("1\t2\n")
+    spools = [node.data / name.replace("*", "l_artist_recording") for name in mb._spool_names()]
+    for spool in spools:                                         # 1.3 GB of text, parked at the cut
+        spool.write_text("1\t2\n")
     mb.delete_dump()
-    assert not spool.exists()
+    assert not any(spool.exists() for spool in spools)
     assert node.indexes() == node.whole
     assert not mb.stats()["cut"] and not mb.stats()["loaded"] and not mb.cut_short()
+
+
+def test_a_first_download_that_was_cut_is_said_and_deleted(node, job):
+    """Gigabytes of an archive under a row that read "Not downloaded"."""
+    mb.delete_dump()
+    assert not job.section()["cut"]
+    partial = node.data / f"mbdump-{NEW}.tar.bz2"
+    partial.write_bytes(b"BZh9" * 100)
+    row = job.section()
+    assert row["cut"] and not row["loaded"]
+    job.delete()
+    assert not partial.exists() and not job.section()["cut"]
 
 
 def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_load(node, job, monkeypatch):
@@ -332,30 +639,48 @@ def test_update_mends_a_failed_loads_indexes_where_the_disk_has_no_room_for_a_lo
 # ── the disk ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("whole,held,needs", [
-    (True, 21.5, 7.0), (True, 24.0, 7.0),
-    (True, 19.0, 9.5),              # an older dump: what the new one is larger by, and the table twice
-    # a first load, and one that was cut: its tables are replaced before the others come
-    (False, 0.0, 21.5), (False, 3.0, 18.5), (False, 12.0, 9.5), (False, 18.0, 7.0)])
+    (True, 26.0, 6.9), (True, 28.0, 6.9),
+    (True, 23.5, 9.4),              # an older dump: what the new one is larger by, and the table twice
+    # a first load, and one over a part of a catalogue that no record says is a cut load's
+    (False, 0.0, 26.0), (False, 3.0, 23.0), (False, 16.0, 10.0), (False, 22.0, 6.9)])
 def test_an_update_asks_for_the_room_its_largest_table_takes_twice(monkeypatch, tmp_path, whole, held,
                                                                    needs):
     """H6: TRUNCATE and COPY share a transaction, and PostgreSQL keeps the
-    old rows until it commits; a disk with 11 GB free was let in. A first
-    load that was cut takes no more in the end than it would have uncut: with
-    12 GB of it in, the disk it began on was refused its rest."""
+    old rows until it commits; a disk with 11 GB free was let in. What a cut
+    load asks: test_dump_cut_room_db."""
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
-    monkeypatch.setattr(mb, "disk_room", lambda folder: (100.0, 0.0))
-    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9)})
-    fixed = mb.ARCHIVE_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert mb.disk_budget()["required_gb"] == pytest.approx(fixed + needs, abs=0.11)
+    monkeypatch.setattr(dump_common, "free_beside", lambda folder: 10 ** 11)
+    monkeypatch.setattr(dump_common, "free_in_database", lambda: 10 ** 11)
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": whole, "size_bytes": int(held * 1e9),
+                                              "begun_bytes": int(held * 1e9)})
+    monkeypatch.setattr(mb, "working_bytes", lambda: 0)
+    monkeypatch.setattr(mb, "_spool_names", lambda: ())
+    sizes = dump_sizes.MUSICBRAINZ
+    grows, stays = (sizes.archive + needs) * dump_sizes.GROWTH, sizes.parked + sizes.working
+    assert mb.disk_budget()["required_gb"] == math.ceil(round(grows + stays, 6))
 
 
-def test_the_cost_line_names_what_the_loader_asks_for():
-    """Offline databases' line under MusicBrainz: the archive, the loaded
-    tables, and the free space an update asks for (disk_budget, the tables
-    held)."""
-    js = (BACKEND / "static" / "app-shell.js").read_text(encoding="utf-8")
-    cost = re.search(r"const DUMP_FAMILIES = \{\n    mb: \{.*?\n      cost: '([^']*)'", js, re.S).group(1)
-    tables, archive, update = (float(x) for x in re.findall(r"~([\d.]+) GB", cost))
-    assert tables == int(mb.TABLES_GB) and archive == mb.ARCHIVE_GB
-    assert update == mb.ARCHIVE_GB + mb.SWAP_GB + mb.SPOOL_GB + mb.MARGIN_GB
-    assert cost.endswith("A later update needs ~18 GB free while it runs.")
+def test_what_another_databases_load_parks_in_the_folder_is_not_touched(node, job, monkeypatch, scratch_dsn):
+    """A launcher beside the Docker node of one checkout: the start of the one removed the text the other's load
+    was to read, and that load failed. The launcher's role is no superuser."""
+    import db_pool
+    import psycopg2
+    from psycopg2.extensions import make_dsn
+    node.cur.execute("CREATE ROLE sautium_spool_probe LOGIN PASSWORD 'probe'")
+    node.cur.execute("CREATE DATABASE sautium_test_a_second_node OWNER sautium_spool_probe")
+    try:
+        with monkeypatch.context() as other:
+            other.setattr(db_pool, "_pool", db_pool.WaitedPool(1, 2, dsn=make_dsn(
+                scratch_dsn, dbname="sautium_test_a_second_node", user="sautium_spool_probe", password="probe")))
+            theirs = node.data / mb._spool_names()[0].replace("*", "mb_url")
+            db_pool._pool.closeall()
+        theirs.write_text("1\t2\n")
+        assert not mb.cut_short() and not mb.stats()["cut"]
+        ours = node.data / mb._spool_names()[0].replace("*", "mb_url")
+        ours.write_text("1\t2\n")
+        assert mb.cut_short()
+        mb.mend()
+        assert theirs.exists() and not ours.exists()
+    finally:
+        node.cur.execute("DROP DATABASE sautium_test_a_second_node")
+        node.cur.execute("DROP ROLE sautium_spool_probe")

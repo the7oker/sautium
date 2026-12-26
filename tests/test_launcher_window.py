@@ -139,13 +139,48 @@ def test_a_moved_network_draws_again_and_an_unmoved_one_asks_for_nothing(app):
 
 
 @pytest.fixture
+def copy(monkeypatch):
+    """This tree as an installer's bundled copy, which the window reads as it is built."""
+    from desktop import updater
+    monkeypatch.setattr(updater, "installed_build", lambda: "0.3.22+0123456789ab")
+    return updater
+
+
+def test_a_copys_button_looks_for_updates_and_says_why_it_found_none(copy, app, monkeypatch):
+    """It read "Refresh Registries", and nothing said that the copy takes no
+    updates (until 2026-12-26)."""
+    assert app.title() == "Sautium 0.3.22+0123456789ab" and app._btn_update.cget("text") == "Check for Updates"
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, daemon=True: types.SimpleNamespace(start=target))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    monkeypatch.setattr(app.api_client, "refresh_gear_registries", lambda: None)
+
+    def not_a_release():
+        raise copy.NotARelease(copy.NOT_A_RELEASE)
+
+    def no_room():
+        raise copy.DiskFull(copy.DISK_FULL)
+    for check, said in ((lambda: None, copy.CHECK_FAILED), (not_a_release, copy.NOT_A_RELEASE),
+                        (no_room, copy.DISK_FULL)):
+        monkeypatch.setattr(copy, "check_for_updates", check)
+        app._check_updates()
+        _settle(app)
+        assert app._progress_text.cget("text") == said
+        assert (app._btn_update.cget("text"), app._btn_update.cget("state")) == ("Check for Updates", "normal")
+    offered = copy.Survey(offered=copy.Release("v0.3.23", (0, 3, 23), "0" * 40))
+    monkeypatch.setattr(copy, "check_for_updates", lambda: offered)
+    app._check_updates_background()
+    _settle(app)
+    assert app._btn_update.cget("text") == "Update to v0.3.23"
+
+
+@pytest.fixture
 def saved(app, monkeypatch):
     """The window of a node that runs, and Settings & Tools › Save on another
     port: `save(postgres=…)`; `did`, what it did and on which database port."""
     monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(start=target))
     monkeypatch.setattr(app, "ui_call", lambda fn: fn())
     monkeypatch.setattr(app, "_mend_tree", lambda: False)
-    app.config = {**app.config, "ports": {"web": 18000, "postgres": 15432, "tracker": 8765}}
+    app.config = {**app.config, "ports": {"web": 18000, "postgres": 15432}}
     did = []
     app.p2p_manager = types.SimpleNamespace(stop=lambda: did.append(("p2p stops", app.config["ports"]["postgres"])))
     monkeypatch.setattr(app.service_manager, "restart", lambda progress_cb: did.append(
@@ -156,7 +191,6 @@ def saved(app, monkeypatch):
         dialog = app._settings_dialog
         dialog._pg_port_var.set(str(ports.get("postgres", 15432)))
         dialog._web_port_var.set(str(ports.get("web", 18000)))
-        dialog._tracker_port_var.set(str(ports.get("tracker", 8765)))
         dialog._rows["backup"].running = running
         dialog._save()
         app.update_idletasks()
@@ -185,8 +219,8 @@ def test_a_save_that_did_not_start_the_node_leaves_the_settings_open_to_another(
     assert app._progress_text.cget("text") == "Port 15999 is used" and app._btn_settings.cget("state") == "normal"
 
 
-@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("tracker", "99999"),
-                                          ("postgres", ""), ("web", "18000a")])
+@pytest.mark.parametrize("field, typed", [("postgres", "99999"), ("web", "99999"), ("postgres", ""),
+                                          ("web", "18000a")])
 def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field, typed):
     """A number no server can listen on stopped the database and then failed
     to start it; a word was passed over, and the window closed as if saved."""
@@ -197,6 +231,20 @@ def test_what_is_no_port_is_refused_before_anything_is_stopped(app, saved, field
     assert saved.did == [] and not get_config_path().exists()
     assert app.config["ports"] == dialog.config["ports"] == before
     dialog.destroy()
+
+
+def test_the_ports_asked_for_are_those_a_server_listens_on(app, saved):
+    """"Tracker" stood beside them until 2026-12-25: its port was nobody's.
+    A settings file from then names it, is read as before and saved on."""
+    app.config["ports"]["tracker"] = "8765a"
+    app._open_settings()
+    _settle(app)
+    shown = [text for text in _texts(app._settings_dialog) if text.endswith(":")]
+    app._settings_dialog.destroy()
+    assert shown[:2] == ["PostgreSQL:", "Web Server:"] and not any("rack" in text for text in shown)
+    saved.save(web=18001)
+    assert saved.did == [("services", 15432)]
+    assert app.config["ports"] == {"web": 18001, "postgres": 15432, "tracker": "8765a"}
 
 
 def test_the_database_does_not_move_under_a_backup(app, saved):

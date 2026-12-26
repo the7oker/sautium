@@ -1671,24 +1671,39 @@ class PlaybackManager:
         the output owes started and the person's words made meanwhile
         carried out, the queue committed or not (queue_start). What of them
         could not go on a mutation that did not commit is said with its
-        refusal (said_with, which the routes answer). Yields the output, None
-        when there is none."""
-        backend = None
+        refusal (said_with, which the routes answer). A start that waited for
+        the stream of a slot the mutation made open by itself — a file again,
+        after a scan or with its folder back — is told as a landing tells it
+        (slot_ready). Yields the output, None when there is none."""
+        backend = waits = None
         try:
             with self._mutation():
                 backend = pick()
+                waits = self._waits_for_stream()
                 with backend.mutation() if backend is not None else nullcontext():
                     yield backend
         except BaseException as e:
-            said = backend.queue_start() if backend is not None else None
+            try:
+                said = backend.queue_start() if backend is not None else None
+            finally:
+                self._lane_follows()
             if said:
                 e._said = said
             raise
-        finally:
+        try:
             self._lane_follows()
-        if backend is not None:
-            backend.queue_start()
+        finally:
+            if backend is not None:
+                backend.queue_start()       # always: it ends what the mutation left to carry out
+        if waits is not None and waits.opener().get("kind") != "pending":
+            self._slot_ready(waits)
         self._end_follows()
+
+    def _waits_for_stream(self) -> Optional[QueueItem]:
+        """The slot whose stream a start waits for, as the output said last."""
+        status = self._latest_status
+        item = self.queue.item_at(status.get("track_index")) if status.get("state") == "loading" else None
+        return item if item is not None and item.opener().get("kind") == "pending" else None
 
     def _end_follows(self) -> None:
         """After a mutation that committed: where the queue ends moves with it
@@ -2299,9 +2314,9 @@ class PlaybackManager:
         untouched: a file that does not open here now is a stream to come,
         and the same slot is its file again — no question — when the folder
         is back. The output follows by queue_changed("rebind"), the status
-        carries the new playlist version, the lane looks at its window; a
+        carries the new playlist version, the lane looks at its window, and a
         start that waited for the stream of a slot whose file is back is
-        told as a landing tells it (slot_ready). With no output attached
+        told (_output_mutation). With no output attached
         nothing is read: the attach reads every slot's.
 
         The ways in are read before the mutation and outside every lock
@@ -2313,7 +2328,6 @@ class PlaybackManager:
         the output hears the whole change once. `read`: one its caller made
         already; `ahead`: the output is owed the word whatever this read
         finds."""
-        waited, first = None, True
         while True:
             if read is None:
                 read = self._read_reach()
@@ -2324,7 +2338,6 @@ class PlaybackManager:
                 # back meanwhile — every read made after would race it
                 read = None
                 continue
-            settled = None
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:
                     return
@@ -2334,14 +2347,6 @@ class PlaybackManager:
                     # one (B-285 O4)
                     read = None
                     continue
-                if first:
-                    # the start waiting for a stream, as the change found it
-                    status = self._latest_status
-                    waited = (self.queue.item_at(status.get("track_index"))
-                              if status.get("state") == "loading" else None)
-                    if waited is not None and waited.opener().get("kind") != "pending":
-                        waited = None
-                    first = False
                 changed, raced = self._reread_ways_in(backend, read)
                 if raced:
                     read = None
@@ -2350,12 +2355,6 @@ class PlaybackManager:
                     logger.info("%d queued slot(s) open another way: what is reachable here changed",
                                 len(changed) + ahead)
                     self._rebound(backend)
-                    if waited is not None and waited.opener().get("kind") != "pending":
-                        settled = waited
-            if settled is not None:
-                # the start that waited for this slot's stream goes on what the
-                # slot opens now — told as a landing is, once the mutation is over
-                self._slot_ready(settled)
             return
 
     def _sounding(self) -> Optional[QueueItem]:

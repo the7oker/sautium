@@ -31,6 +31,7 @@ Run from the repo root: `python -m pytest tests/`.
 
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -602,6 +603,19 @@ def cheap_key_cost(request, monkeypatch):
     monkeypatch.setattr(node_identity, "ARGON2_MEMORY_COST", 8 * 1024)
     monkeypatch.setattr(node_identity, "SIGNIN_TIME_COST", 1)
     monkeypatch.setattr(node_identity, "SIGNIN_MEMORY_COST", 8 * 1024)
+
+
+def held_port() -> socket.socket:
+    """A loopback port for a server that takes its port by number: bound and
+    never listening, the caller's until it closes this. A port picked and let
+    go is the kernel's to give to any connection made before the server binds
+    it — "address already in use" (B-526). A server that binds with
+    SO_REUSEADDR, as asyncio's and http.server's do on Linux and macOS, takes
+    it beside this one."""
+    held = socket.socket()
+    held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    held.bind(("127.0.0.1", 0))
+    return held
 
 
 @pytest.fixture

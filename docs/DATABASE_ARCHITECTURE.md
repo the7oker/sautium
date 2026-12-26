@@ -156,7 +156,9 @@ listener counts aggregated from the ListenBrainz statistics dump (CC0).
 They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
 not every listen — so consumers rank by them and never quote them as
 totals. A dump node (`backend/lb_dump_load.py`, opt-in like the MB
-dump, its own `listenbrainz.db_version` marker) serves per-artist-MBID
+dump, its own `listenbrainz.db_version` marker, a load that was cut
+finished at the next start where its archive is on the disk: HARDWARE-TIERS
+§ A dump's automatic update runs at night) serves per-artist-MBID
 signed slices (`desktop/p2p/lb_slice_queries.py`, context
 `sautium-lb-slice-v1:`); every other node runs the shared cycle
 (`desktop/p2p/lb_slice_cycle.py` — launcher AND Docker) for its owned
@@ -270,7 +272,45 @@ primary artists) and the missing albums (`last_album_sync`, every credited
 one) of the owners of an album whose tag's or card's title has another key
 than before (`album_titles._read_otherwise`: any title of another script, an
 accented one; not one whose only sign outside ASCII is an apostrophe or a
-dash). **A file's title and
+dash). **An album of several discs is called what its discs' album tags
+share** (since 2026-12-25, DISC-NAME-1 B-648; `album_identity.shared_title`):
+"Harbour (CD1)" and "Harbour (CD2)" are "Harbour", less the mark, the
+separator before it and a subtitle the tags do not share; an album of which
+one disc is here keeps that disc's tag. Until then it was called after the
+disc a scan read first, and as the title is an input of the id, the id was
+that disc's too. The title is worked out again from the tags of every file the
+album holds by whatever changes those files or tags, in the same transaction
+(`scanner.name_by_discs`: the import, the re-read, the mover, the CUE
+supersede, a removal, an HQPlayer library's forgetting), so the order the
+discs come in says nothing, and an album one of whose discs is removed for
+good is called by the disc left; a disc that is only away keeps its rows, and
+the name. Tags that name no album ("Disc 1", "Disc 2") leave it to the folder
+the discs lie in (`album_identity.folder_title`: not a disc's or a bracket's
+mark, not the artist's own folder, not the library's); tags that share no
+name, differing by more than the mark, to the first of the discs' titles. A
+part or a volume that ends the titles ("Vol. 2", "Часть 2") is a mark of the
+part as "CD 2" is among files the folder rule has made one album; it joins
+nothing, and two volumes that are two albums stay two. A name the tags spell
+two ways is one id, spelled as the first by the alphabet. The album is re-keyed and what
+names it follows, all that one walk names at once
+(`canon.identity.rename_albums`, since 2026-12-25, CANON-ROADS-1): two albums
+that trade their marks, or a row that moves on by one, stay as many albums,
+each with its rating and sessions. So a walk commits between two names, never
+within one: the files whose album tag changed are read name by name, wherever
+they lie, and the others after them (`scanner.reread_metadata`, since
+2026-12-25, CANON-ROADS-2). Where another card has the name already the two are one
+album in two copies, and copies whose tags name two albums part, the card
+staying with the larger part. An album of a release group is called what
+MusicBrainz calls it and is not asked, nor is one the canon called something
+no disc says. `disc_names_v1` names once the albums a node had before
+(`db_migrate._name_disc_sets`), for a scan opens only a file that changed:
+those with no release group that no person (a refused group, a seed pick) and
+no other node said anything of. It changes a name and nothing more: an album
+whose tags share no name, or only spell it otherwise, stays as it is called,
+and so does one whose new name a card has already, anyone's, owned or only
+listed, with a group or without; of two that would take one name the first by
+id takes it. A scan has no such rule: a set new to it meets the card of its
+name as a plain album of that tag does. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,
@@ -616,7 +656,17 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   `mb_match_confidence` `overlap_verified`, or none at all, and only where
   the plan verifies another — never NULL over a group (round 3: a plan that
   finds none is a copy that matched nothing, no evidence against the group).
-  The mint's (no confidence: the album holds its tracklist), the positional
+  The mint's (no confidence: the album holds its tracklist) stays too, but
+  for the wrong one of two records of one title (since 2026-12-25,
+  CANON-MEND-3): the shelf gives an artist's two self-titled albums one row,
+  and where he rips the other, the copy's recordings (it needs one at least)
+  stand neither on that row's places nor on any release of its group: the
+  plan's group replaces it
+  and the places are that group's (`_ANOTHER_RECORDS_GROUP_SQL`, `_unmint`:
+  the group and its places in one transaction, and nothing carried from the
+  old places' tracks, or their listens would be the new
+  tracks'). A best-of that shares some of them stays, and so does a seed
+  pick. The positional
   tier's, the person's and one another node gave
   (`identity.AUTHORED_ELSEWHERE`: `imported` with a group, B-267 (b) —
   until 2026-12-08 the author's seal on the row, which only a grouped album
@@ -1280,7 +1330,8 @@ woke the owned canon; 4 since 2026-12-24, CANON-MEND-1: an album's group is
 asked for by its files' own tag, a lone inexact hit is no proof of the artist
 nor one remix of another, a special-purpose artist is nobody's candidate; it
 woke nobody: an artist's bindings are restated, and sealed anew, at his next
-pass).
+pass; 5 since 2026-12-25, CANON-MEND-3: "Which take of a song" and "An
+artist only near in name" below; it woke nobody either).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
 never this node's own — when a share or the seed brings it: the walk
@@ -1333,7 +1384,9 @@ no group to it: a sure fit replaces it, an abstention leaves it (since
 edition's group, owes the pass its settle until it is made
 (`positional_asked = 'owed'`, written with the group), and an album artist
 it leaves with no album for the cascade is due again, the track layer's for
-his other files (since 2026-12-24, CANON-MEND-1).
+his other files (since 2026-12-24, CANON-MEND-1). It reads lengths, and an
+album's instrumentals last as long as its songs: a copy that names itself
+one takes no release that nowhere says so (since 2026-12-25, CANON-MEND-3).
 
 **A canon pass goes in batches** (`content.canonicalize_pending`, since
 2026-12-24, CANON-MEND-1). Its due artists are read once, those with an
@@ -1386,6 +1439,110 @@ a single MusicBrainz has no lengths of: one tagged by its A side has its
 songs on the album of that name too. An album kept from the other names is
 the positional pass's and the residue's to weigh.
 
+**A group whose name is not the album's stands on the lengths too** (since
+2026-12-25, CANON-MEND-3; `_RG_BY_LENGTHS`, the same in `confirm._covers`). A
+concert plays the studio album's songs under their plain titles, and until
+then it took that album's group, its title and its recordings. A song more
+than 10 s off its recording speaks against the group: under a name somewhat
+alike (trigram 0.30: a transliteration, a pressing's own title) fewer than
+half of the songs the group covers may be so far, unless two fifths of them,
+three at the least, are within 2 s of a release's tracks and have the same
+numbers there (`placed`): MusicBrainz has the lengths of a bonus disc wrong,
+and the rest of the record says what it is. Lengths alone do not say it, for
+two best-ofs share takes, nor the order alone, for two evenings of a tour
+share that: of 3,043 pairs of an artist's records with names alike and half
+their songs far apart, a third of the songs near lets 66 in, half of them in
+order 831, both together at two fifths one. Under a name unlike the album's
+fewer than a third may be far, and no more than half of them may be songs
+MusicBrainz has no length of. A name that is the album's (`_bare`: edition, disc, year, a
+series' prefix and the artist's name before either aside) needs no lengths: a
+vinyl rip runs at its own speed. A regional retitle has the lengths and keeps
+its group.
+
+A pass that finds no group for an album takes none away (above), so what the
+canon gave by titles alone before that day would have stayed:
+`misnamed_albums_v1` (`canon/misnamed.py`, the owner's yes of 2026-12-25)
+takes it back once at a start. A copy leaves its album where a release of the
+group holds its songs by their titles, none does by the gate above (a bootleg
+MusicBrainz files under the group is asked too) and the cascade has no other
+group for it, all over this node's own MusicBrainz rows; it goes to the album its tag
+names, with its listens and sessions, its artists are due again, and the log
+has a line for each. Where it would come to a card that stands already, his or the
+discography's, it stays as it is, and the log says so: a record of the same
+name is another record. Which card that is the move itself says, made and taken
+back: the one of its own title, and the one of the title the discs it is with
+share (since 2026-12-25, CANON-ROADS-1; before, the name was worked out apart,
+and a set in one folder, one with a copy of another title beside it, or one in
+two albums of the group went to another record's card). A card the step itself gives up is free: the albums of
+one wrong group go in one transaction, the group off first, so one best-of on
+two cards by two spellings of its artist finds both its titles; of two under
+different groups that would have one title the first has it
+(`album_titles.leaving_in_turn`, for `trigram_letters_v1` and
+`album_titles_v1` too). Asked is only a group of the cascade's own
+(`overlap_verified`): none a person, the AI canon, another node, the
+positional tier or a seed pick stands behind. An edition by its name stays,
+and so does a copy whose tag has a disc's number, which would name the whole
+album by one of its discs.
+
+**Which take of a song** (`canon.versions`, since 2026-12-25, CANON-MEND-3).
+A version one side names and the other nowhere says — live, a demo, an
+acoustic reading, one without the voice, the voice alone — is another
+recording, in every tier. Our side says it in the track's title or, surely of
+every song under it, in the copy's album tag ("Live at …", "… Demos",
+"(Unplugged)", which an acoustic or a live one is; never "Live Through This",
+"Live and Let Die", "Demolition", "Demos & Rarities", a concerto spelt "Piano
+Concert in A minor", nor the name of the band Live before its album's);
+MusicBrainz in the recording's name and comment, the track's, and the names,
+comments and types of the discs, releases and groups it stands on. Of a whole
+catalogue (`_recs`) that word is read for the versions the files asked claim
+alone: the artist's own files, in the residue and the AI canon's album tier
+every file of the albums asked (`_load_recs`, since 2026-12-25,
+RESIDUE-TIME-1). Where MusicBrainz calls three in four of a release's songs
+one ("Harbour (live)" all down a concert) and the copy's tag is that release's
+name or its group's,
+the copy says it too (`_called`): the tag need not. A file within 2 s of the
+recording is that take though MusicBrainz says nothing, except for an
+instrumental, a karaoke or an a cappella, which last as long as the song. The
+title pass, which proves who the artist is at any length, gives a file no
+recording beyond the timed passes' 25 s: which take the file holds a title
+does not say. So two concerts no word tells apart ("Paradiso, Amsterdam")
+keep their names and get no group, but a song of theirs within 25 s of the
+studio's still takes that recording. An album with no group takes its
+neighbour edition's only where its title names no version that group has none
+of. A title of marks alone is itself ("?" is never "*"; before, each of them
+was the empty string, and one another's exact match).
+
+**An artist only near in name** (`canon.match.bearers`, `content._whom`,
+`_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other
+marks, spaces, case or accents is the name ("Dr Elm", "O.A.K. Unit"). The
+dump's search also gives a misspelt one its artist ("Bonnie Tylor") and a
+tribute act the band whose name it carries. What such a candidate's songs
+prove by title is what a cover proves, so he needs the lengths: six in ten of
+what was asked must match, and six in ten of the matched songs MusicBrainz
+has a length of must be within 2 s of it. An act whose name says tribute,
+karaoke or cover band has no near candidate at all, neither in the cascade
+nor where its files' tag is read (`occurrence._choose`: an album under the
+band's own title made it the band). An act that does not say so ("The Real
+…") is still read as the band where its album has the title of one of the
+band's and a song of it. Even borne out he is written at `name_fuzzy`, a tier
+the cascade never renames an artist by, and his album takes a group, or his
+loose files leave as one, only by songs that prove it so; the artist who
+bears the name takes the MBID and the recordings back when his own files
+come, from a row an earlier release wrote `overlap_verified` too. `phantom`,
+`name_exact` and the rest are as they were.
+
+**Of two tracks that carry one recording, one has its binding**
+(`content._CLAIM_ORDER`, since 2026-12-25, CANON-MEND-3), and it is the same
+one on two nodes with the same files, whatever came first: the track of an
+artist the recording is credited to (by more than a near name), then the
+one titled as the recording, then as a release prints it, the nearest in
+length, the least id. The other's files keep the recording on their rows.
+
+**A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
+cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
+file sits on another's album, a compilation's or a guest's song, stays until
+the track layer, which weighs every file of his, says otherwise.
+
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's
 post-load) takes an owned album still without a group (or with the AI
@@ -1402,7 +1559,8 @@ to that position's artist, on a release where one of the artist's own
 recordings fits — never a release reached through the others' songs alone
 (since 2026-12-13, CANON-COVER-1: a soundtrack filed under one of its
 artists binds as the soundtrack; on a node fed by slices one credited to
-Various Artists waits for the dump). A group named like the album binds first
+Various Artists waits for the dump). A track of another version than the
+file names covers nothing (since 2026-12-25, `canon.versions`). A group named like the album binds first
 (a compilation only when one release carries the album whole); without
 one, a studio group one release of which covers 80 % of
 the album and half its own tracks (under six positions, only with some of
@@ -1671,6 +1829,40 @@ open item of B-348.
 once the set holds a NULL. `album_credits.artist_id` is nullable and is
 filtered in the set, and the anti-join stays exact without that filter.
 
+### An artist's name in Latin letters is MusicBrainz's, read and never stored
+
+**An artist whose name is in another script has its Latin form beside it**
+(since 2026-12-25, LATIN-NAME-1, B-656), for who cannot read the script:
+巫娜 (Wu Na). It is display alone: the name, the id, the tags and every order
+are as they were. `sql_queries.ARTIST_LATIN` says it for a row of `artists`,
+`sql_queries.mb_latin_name` for one of `mb_artist`; a page reads it with the
+rows it reads anyway, and a name in Latin letters costs no read. It is a
+fragment and not an SQL function, so the rule changes with the code and no
+migration. The queue, Now Playing, the track rows, the album tiles and the
+assistant's tools name the artist without it.
+
+**Which form**, the first there is, and only in Latin letters:
+
+1. MusicBrainz's primary English alias, but for a legal name (alias type 2),
+   which is often not the one he plays under;
+2. MusicBrainz's own name, where the card wears an alias of it
+   (ガブリエル・フォーレ: Gabriel Fauré);
+3. the sort name. A person's is turned round (Vysotsky, Vladimir: Vladimir
+   Vysotsky), a group's stands where it has no comma. For a name in Han, kana
+   or Hangul it is not turned and only loses its comma, except that a legal
+   name of the very same words gives their order in English (Yumi Matsutoya).
+   The apostrophe a soft or a hard sign leaves goes, one of the name's own
+   stays.
+
+**Where there is none.** The name on the card must be MusicBrainz's name for
+that artist or an alias of it, so a joint credit bound to one of its people
+and a garbled tag show nothing. An artist bound to several MBIDs has a form
+where each of them gives the same one; an MBID this node has no row for gives
+none. A node with no dump that searches another node's catalogue is given
+none. It is never our own transliteration (`artists.name_latin` and
+`artist_name_aliases` are the search's), and MusicBrainz's mistakes show as
+they are.
+
 ### Autovacuum per table, and what a crash recovery takes from it
 
 **The churned product tables vacuum at a share of their rows** (since
@@ -1711,8 +1903,10 @@ only the counters), each statement its own transaction, `SKIP_LOCKED`, one
 process at autovacuum's cost pace, a 30 s `lock_timeout`. One item's
 failure is said and the pass goes on, naming what it left; the database
 going away ends it, and the reconnect runs it again. The backend's stop
-cancels the statement under way, and one a killed backend left running in
-the server is ended at the next start, before the deltas. It removes dead row versions only, no row anyone sees. The master's
+ends the pass's session in the server (since 2026-12-25, B-651: a cancel that
+came between two statements was dropped, and the next one ran on after the
+node), and one a killed backend left running there is ended at the next
+start, before the deltas. It removes dead row versions only, no row anyone sees. The master's
 whole-database VACUUM took 140 s on an x86 lab copy, 93 of them
 `embedding_segments`' HNSW index: about 7–15 min on the Pi.
 

@@ -22,7 +22,7 @@ import tkinter
 
 import customtkinter as ctk
 
-from desktop import password_strength, setup_words
+from desktop import dump_sizes, password_strength, setup_words
 from desktop.agent_login import (
     AgentLogin,
     agent_env,
@@ -1709,18 +1709,8 @@ class SetupWizard(ctk.CTkToplevel):
         from desktop.p2p import diag_events
         diag_events.spool(get_data_dir(), kind, {**detail, "source": "wizard"})
 
-    # MIRRORS backend/mb_dump_load (ARCHIVE_GB 7.5 + TABLES_GB 21.5 +
-    # SPOOL_GB 1.5 + MARGIN_GB 2): what disk_budget() gates a fresh load on,
-    # measured 2026-08, the voice tables and their spool 2026-12. The launcher cannot import backend — keep the two in step.
-    # Under-promising here invites a 7.5 GB download onto a volume that
-    # cannot finish the load.
-    _MB_ARCHIVE_GB = 7.5
-    _MB_NEEDED_GB = 33
-    # MIRRORS backend/lb_dump_load (ARCHIVE_GB 22 + STAGING_GB 6 + TABLES_GB 2
-    # + MARGIN_GB 2): the ListenBrainz listening-statistics dump, measured on
-    # the master 2026-09-20 (archive 21.8 GB, staging 5.0 GB, tables 0.85 GB).
-    _LB_ARCHIVE_GB = 22
-    _LB_NEEDED_GB = 32
+    # What the loaders' disk gates hold a first load to
+    _MB, _LB = dump_sizes.MUSICBRAINZ.said(), dump_sizes.LISTENBRAINZ.said()
 
     def _free_gb(self) -> float:
         try:
@@ -1732,14 +1722,14 @@ class SetupWizard(ctk.CTkToplevel):
         """(the catalogue, the statistics too): ticked beforehand only where
         the disk holds the first run's own writing beside them — the core
         ~0.8 GB, then the model stack, which the node counts as taken when a
-        download starts (dump_common.disk_room) —, on a machine that can
+        download starts (dump_common.disk_budget) —, on a machine that can
         carry such a database (dump_common.obstacle; a launcher reads no
         medium)."""
         from desktop import locks, machine_tier
         if self._fitted_gib is not None and self._fitted_gib < machine_tier.NANO_BELOW_RAM_GIB:
             return False, False
         left = free - 0.8 - locks.stage2_disk_bytes(self._stack_variant(), self._hw.name) / 1e9
-        return left >= self._MB_NEEDED_GB, left >= self._MB_NEEDED_GB + self._LB_NEEDED_GB
+        return left >= self._MB["needs_gb"], left >= self._MB["needs_gb"] + self._LB["needs_gb"]
 
     def _step_catalog(self):
         """The music-catalogue (MusicBrainz dump) opt-in.
@@ -1750,7 +1740,7 @@ class SetupWizard(ctk.CTkToplevel):
         silent: the checkbox is visible, the cost is stated, and More › Offline
         databases keeps a Delete button, which is what makes a bold default fair."""
         free = self._free_gb()
-        enough = free >= self._MB_NEEDED_GB
+        enough = free >= self._MB["needs_gb"]
         mb_ticked, lb_ticked = self._dumps_ticked(free)
 
         ctk.CTkLabel(
@@ -1769,14 +1759,15 @@ class SetupWizard(ctk.CTkToplevel):
 
         self._mb_dump_var = ctk.BooleanVar(value=mb_ticked)
         chk = ctk.CTkCheckBox(
-            f, text=f"Download the catalogue after setup (~{self._MB_ARCHIVE_GB:g} GB)",
+            f, text=f"Download the catalogue after setup (~{self._MB['archive_gb']} GB)",
             variable=self._mb_dump_var,
         )
         chk.pack(anchor="w", pady=(16, 4))
         if not enough:
             chk.configure(state="disabled")
         self._sentence(
-            f, f"Needs ~{self._MB_NEEDED_GB} GB while it installs, ~21 GB kept · {free:.0f} GB free.",
+            f, f"Needs ~{self._MB['needs_gb']} GB while it installs, ~{self._MB['kept_gb']} GB kept · "
+               f"{dump_sizes.gb_free(free):g} GB free.",
             "It runs in the background after start, and can be removed any time in More › Offline databases."
             if enough else "You can download it later in More › Offline databases.",
             color=DIM if enough else "#C86450")
@@ -1784,21 +1775,22 @@ class SetupWizard(ctk.CTkToplevel):
         # The listening statistics are a second, independent dump (a node
         # may hold either). Pre-ticked only when the disk takes BOTH — the
         # two jobs queue behind each other on one volume.
-        lb_enough = free >= self._LB_NEEDED_GB
+        lb_enough = free >= self._LB["needs_gb"]
         self._lb_dump_var = ctk.BooleanVar(value=lb_ticked)
         lb_chk = ctk.CTkCheckBox(
-            f, text=f"Also ListenBrainz listening statistics (~{self._LB_ARCHIVE_GB:g} GB)",
+            f, text=f"Also ListenBrainz listening statistics (~{self._LB['archive_gb']} GB)",
             variable=self._lb_dump_var,
         )
         lb_chk.pack(anchor="w", pady=(16, 4))
         if not lb_enough:
             lb_chk.configure(state="disabled")
         if lb_enough:
-            self._sentence(f, "What ranks an artist's popular tracks — open data (CC0), ~1 GB kept.",
+            self._sentence(f, "What ranks an artist's popular tracks — open data (CC0), "
+                              f"~{self._LB['kept_gb']} GB kept.",
                            "Optional: a node without it receives per-artist statistics from the nodes that "
-                           f"hold it. Needs ~{self._LB_NEEDED_GB} GB free while it installs.")
+                           f"hold it. Needs ~{self._LB['needs_gb']} GB free while it installs.")
         else:
-            self._sentence(f, f"Needs ~{self._LB_NEEDED_GB} GB free while it installs.",
+            self._sentence(f, f"Needs ~{self._LB['needs_gb']} GB free while it installs.",
                            "You can download it later in More › Offline databases.", color="#C86450")
 
     def _step_summary(self):
@@ -1832,11 +1824,11 @@ class SetupWizard(ctk.CTkToplevel):
             ("Audio output", "This device (change in More › Audio output)", None),
             ("Accelerator", self._hw.accel_name or "CPU mode", None),
             ("Music catalogue",
-             f"Download after start (~{self._MB_ARCHIVE_GB:g} GB)"
+             f"Download after start (~{self._MB['archive_gb']} GB)"
              if getattr(self, "_mb_dump_var", None)
              and self._mb_dump_var.get() else "Skip for now", None),
             ("Listening statistics",
-             f"Download after start (~{self._LB_ARCHIVE_GB:g} GB)"
+             f"Download after start (~{self._LB['archive_gb']} GB)"
              if getattr(self, "_lb_dump_var", None)
              and self._lb_dump_var.get() else "Skip for now", None),
         ]

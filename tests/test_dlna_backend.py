@@ -45,6 +45,7 @@ from streaming.proxy import MediaProxy  # noqa: E402
 import playback_clocks  # noqa: E402
 from streaming import proxy as proxy_mod  # noqa: E402
 from test_hqp_backend import _moving_transport, fake  # noqa: E402,F401
+from tests.conftest import held_port  # noqa: E402
 
 # The tracker as the module defines it: the manager fixture stands it down
 _TRACK_PLAY_EVENT = tracker.track_play_event
@@ -74,12 +75,6 @@ def _mint_all(proxy, pairs):
     """Tokens for (query, chain) pairs, as the fetch lane's queue side mints
     them: nothing fetched until a slot wants it or a consumer waits on it."""
     return [proxy.mint(q, chain) for q, chain in pairs]
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 def _hms(seconds: float) -> str:
     total = max(0, int(seconds))
@@ -277,7 +272,8 @@ class FakeRenderer:
         self._t0: Optional[float] = None  # monotonic start while PLAYING
         self._subs: dict[str, tuple[str, str]] = {}   # sid → (service key, callback)
         self._seq: dict[str, int] = {}
-        self.port = _free_port()
+        self._port = held_port()          # the renderer's while it stops answering too
+        self.port = self._port.getsockname()[1]
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True,
                                         name=f"fake-renderer-{self.port}")
@@ -373,6 +369,7 @@ class FakeRenderer:
             raise AssertionError(f"{self.name} did not close; its tasks:\n" + self._tasks_now()) from None
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(5)
+        self._port.close()
 
     def _tasks_now(self) -> str:
         """Where each task of its loop stands — what a close that did not end waits on."""
@@ -833,13 +830,22 @@ def plays_until(r: FakeRenderer, cond: Callable[[], bool], seconds: int = 30, wh
         raise AssertionError(f"{seconds} s of playing did not bring {what or cond}")
 
 
+def _played_by_now(r: FakeRenderer) -> Callable[[], float]:
+    """The second `r`, playing, will have reached whenever it is asked — the
+    most a listen of it can say, rounded: its clock runs on through a host
+    that stands still, so no figure bounds it."""
+    began = r._now() - r.position()
+    return lambda: r._now() - began + 1
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _gena_port():
     """The node's GENA callback server is a process singleton on a fixed port
     (dlna_backend._ensure_notify): one free port for the module."""
     before = settings.dlna_gena_port
-    settings.dlna_gena_port = _free_port()
-    yield
+    with held_port() as held:
+        settings.dlna_gena_port = held.getsockname()[1]
+        yield
     settings.dlna_gena_port = before
 
 
@@ -849,14 +855,15 @@ def proxy(monkeypatch, tmp_path):
     Its server stops at once at the test's end (playback_clocks.StopsAtOnce)."""
     monkeypatch.setattr(proxy_mod, "_BoundedServer",
                         type("_BoundedServer", (playback_clocks.StopsAtOnce, proxy_mod._BoundedServer), {}))
-    p = MediaProxy(port=_free_port(), advertised_host="127.0.0.1",
-                   file_token_key=b"test-key", bind_host="127.0.0.1")
-    p.start()
-    monkeypatch.setattr(streaming_service, "_proxy", p)
-    monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "transcode_cache")
-    yield p
-    p._httpd.shutdown()
-    p._httpd.server_close()
+    with held_port() as held:
+        p = MediaProxy(port=held.getsockname()[1], advertised_host="127.0.0.1",
+                       file_token_key=b"test-key", bind_host="127.0.0.1")
+        p.start()
+        monkeypatch.setattr(streaming_service, "_proxy", p)
+        monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "transcode_cache")
+        yield p
+        p._httpd.shutdown()
+        p._httpd.server_close()
 
 
 _READ_COVERS = CanonicalQueue.read_covers
@@ -960,6 +967,83 @@ def streamed(proxy: MediaProxy, n: int, *, cover_url: str, seconds: float = 4.0)
     return QueueItem(track_id=track_id, media_file_id=None, source={"kind": "proxy", "token": tok},
                      title=f"Stream {n}", artist="Artist", album="Album", duration_seconds=seconds,
                      cover_url=cover_url, preview=True, provider="test")
+
+
+@pytest.mark.parametrize("waits", ["a load's read", "what a Seek showed"])
+def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy, renderers, nodes, quality,
+                                                                monkeypatch, stored, waits):
+    """B-642: a table another session holds locked. The load that reads it
+    waits, on a thread of its own; the renderer is paused and turned down
+    meanwhile. The read stood on the output's one loop, with every word to
+    the renderer behind it. An edit of the queue in that wait moves the slot
+    asked for with its track."""
+    import routers.settings as settings_router
+    held, freed = threading.Event(), threading.Event()
+
+    def locked(run):
+        def wait(*asked):
+            held.set()
+            assert freed.wait(60)
+            return run(*asked)
+        return wait
+    r, n = _opus_on(tmp_path, monkeypatch, quality, renderers, nodes)
+    try:
+        if waits == "a load's read":
+            n.queue.insert_after(0, [track(tmp_path, 2, seconds=90.0), track(tmp_path, 3, seconds=90.0)])
+            n.backend.queue_changed("insert")
+            monkeypatch.setattr(dlna_backend, "stream_quality", locked(lambda: "opus_96"))
+            assert n.backend.select(2)
+        else:
+            monkeypatch.setattr(settings_router, "_write", locked(settings_router._write))
+            r.faults["Seek"] = [710]
+            assert n.backend.seek(40)
+        assert held.wait(10)
+        asked = time.monotonic()
+        assert n.backend.pause() and n.backend.set_volume(0.3)
+        assert time.monotonic() - asked < 5 and r.called("Pause") and r.called("SetVolume")
+        if waits == "a load's read":
+            n.queue.remove(1)
+            n.backend.queue_changed("remove")
+    finally:
+        freed.set()
+    if waits == "a load's read":
+        wait_for(lambda: ">Track 3<" in r.meta and n.last.queue_index == 1, what="the track asked for")
+    else:
+        wait_for(lambda: "ss=40" in r.uri, what="the stream again from 40")
+        assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
+
+
+@pytest.mark.parametrize("word,state", [("seek", "loading"), ("pause", "paused"), ("stop", "stopped")])
+def test_a_slot_that_waits_for_its_stream_asks_the_database_nothing(tmp_path, renderers, nodes, quality, monkeypatch,
+                                                                     word, state):
+    """The quality is read once a slot is the load's, in the wait a load has
+    anyway: a play that only waits for its stream is parked in none. Read
+    before, a Seek said on the slot meanwhile was lost, and the wait went on
+    after a Pause or a Stop."""
+    waiting = track(tmp_path, 1, seconds=40.0)
+    waiting.play = {"kind": "pending"}
+    q = CanonicalQueue()
+    q.replace([waiting])
+    n = nodes(q, renderers(sink=PHONE_SINK))
+    held, freed = threading.Event(), threading.Event()
+
+    def locked():
+        held.set()
+        assert freed.wait(60)
+        return "lossless"
+    monkeypatch.setattr(dlna_backend, "stream_quality", locked)
+    n.backend.resume_at(1, 12.0)
+    sent = _commands_sent(monkeypatch)
+    try:
+        assert n.backend.play() and n.backend.play()
+        _through(sent)
+        assert n.last.state == "loading"
+        assert n.backend.seek(14) if word == "seek" else getattr(n.backend, word)()
+        _through(sent)
+        assert n.last.state == state and n.last.position == (14 if word == "seek" else 12)
+        assert (n.backend._parked is None) == (word != "seek") and not held.is_set()
+    finally:
+        freed.set()
 
 
 @pytest.mark.parametrize("picture", ["handed out before", "not read yet"])
@@ -1229,7 +1313,9 @@ def test_an_opus_seek_keeps_the_track_length(tmp_path, proxy, renderers, nodes, 
     assert r.reported_length() == 30
     assert n.last.length == 40
     _seek_to(r, n, 25)
-    assert n.last.length == 40 and 26 <= n.last.position <= 29
+    assert n.last.length == 40
+    second = n.last.position
+    assert 26 <= second <= 25 + r.position() + 1
 
 
 def test_a_length_only_the_renderer_knows_is_read_from_the_seek(tmp_path, proxy, renderers, nodes,
@@ -1900,12 +1986,13 @@ def test_a_switch_between_renderers_plays_on_at_the_second(tmp_path, proxy, rend
     items = [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)]
     _on_renderer(manager, a, items)
     _playing_at(manager, a, 3)
+    by_now = _played_by_now(a)
     out = switch(type="dlna", renderer=b.record)
     assert "resume_refused" not in out
     wait_for(lambda: b.called("Seek"), what="the new renderer sought")
     assert a.state == "STOPPED"
     second = _seconds(b.called("Seek")[-1]["Target"])
-    assert 3 <= second <= 6
+    assert 3 <= second <= by_now()
     assert b.called("SetAVTransportURI")[0]["CurrentURI"].split("/file/")[1] == \
         a.called("SetAVTransportURI")[0]["CurrentURI"].split("/file/")[1]
     wait_for(lambda: manager.latest_status.get("state") == "playing", what="playing on")
@@ -2580,12 +2667,14 @@ def test_a_listen_goes_on_under_a_tap_that_waits_for_its_stream(tmp_path, proxy,
     heard to its half in all was no scrobble (B-557)."""
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
     r.stage.reads(14)
+    by_now = _played_by_now(r)
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2, waiting)
     wait_for(lambda: r.state == "PLAYING" and n.last.state == "playing" and n.last.queue_index == 2,
              what="slot 2, its stream landed")
+    most = by_now()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 23 <= second <= 26
+    assert track_id == first.track_id and 23 <= second <= most
 
 
 @pytest.mark.parametrize("word", ["pause", "stop", "ends", "paused there", "removed"])
@@ -2599,8 +2688,10 @@ def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy
         assert _listens(monkeypatch, n) == [(first.track_id, 40)]
         return
     r.stage.reads(5)
+    by_now, paused_at = _played_by_now(r), None
     if word == "paused there":
         r.taken_by_another("paused")
+        paused_at = r.position()
         wait_for(lambda: n.last.sounding and n.last.sounding.state == "paused", what="the pause heard")
         r.stage.reads(10)
         assert n.backend.stop()
@@ -2614,7 +2705,7 @@ def test_the_listen_under_such_a_wait_ends_where_it_was_heard_to(tmp_path, proxy
     if n.last.state == "paused":
         assert n.backend.stop()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 14 <= second <= 17
+    assert track_id == first.track_id and 14 <= second <= (by_now() if paused_at is None else paused_at + 1)
 
 
 def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
@@ -2627,33 +2718,36 @@ def test_a_second_tap_under_such_a_wait_keeps_the_listen(tmp_path, proxy, render
     wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 3, what="waiting on slot 3")
     assert n.last.sounding and n.last.sounding.item is first
     r.stage.reads(4)
+    by_now = _played_by_now(r)
     assert n.backend.stop()
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 17 <= second <= 20
+    assert track_id == first.track_id and 17 <= second <= by_now()
 
 
 def test_a_renderer_that_stopped_unheard_is_not_counted_on(tmp_path, proxy, renderers, nodes, quality, monkeypatch):
     """Its event never came: where it says it is, read as the stream lands, is
     the most its listen has."""
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
-    r._base, r._t0 = r.position(), None         # it stands still, and says nothing of it
+    stood = r.position()
+    r._base, r._t0 = stood, None                # it stands still, and says nothing of it
     r.stage.reads(14)
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2, waiting)
     wait_for(lambda: n.last.state == "playing" and n.last.queue_index == 2, what="slot 2, its stream landed")
     ((track_id, second),) = _listens(monkeypatch, n)
-    assert track_id == first.track_id and 9 <= second <= 12
+    assert track_id == first.track_id and 9 <= second <= stood + 1
 
 
 def test_another_app_under_such_a_wait_ends_the_listen_where_it_took_over(tmp_path, proxy, renderers, nodes,
                                                                          quality, monkeypatch):
     r, n, first, waiting = _tapped_away(tmp_path, renderers, nodes)
     r.stage.reads(5)
+    by_now = _played_by_now(r)
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", what="the takeover heard")
     assert n.last.sounding is None
     last = [st.sounding for st in n.statuses if st.sounding][-1]
-    assert last.item is first and 14 <= last.position <= 17
+    assert last.item is first and 14 <= last.position <= by_now()
 
 
 def test_a_renderer_lost_under_such_a_wait_sounds_nothing(tmp_path, proxy, renderers, nodes, quality):
@@ -2760,7 +2854,9 @@ def test_a_stop_the_renderer_refuses_is_no_stop_of_the_listen(tmp_path, proxy, r
     assert "stopped" not in [st.state for st in n.statuses[said:]]
     assert n.last.state == "playing" and "stop failed" in n.backend._error
     assert n.backend.healthy()
-    assert n.backend.stop() and r.state == "STOPPED" and n.last.state == "stopped"
+    assert n.backend.stop() and r.state == "STOPPED"
+    # An event the renderer sent as it began may land after the Stop's own word
+    wait_for(lambda: n.last.state == "stopped", what="stopped")
 
 
 def test_a_spot_carried_at_its_first_second_is_held_as_any_other(tmp_path, proxy, renderers, nodes,
@@ -3971,13 +4067,13 @@ def test_a_start_the_renderer_takes_at_once_is_no_missed_start_however_late_its_
 # -- a track the renderer does not take, and one file in two slots (B-599) --------
 
 
-def _at_the_boundary(tmp_path, renderers, nodes, *, tracks: int = 3) -> tuple:
+def _at_the_boundary(tmp_path, renderers, nodes, *, tracks: int = 3, seconds: float = 6.0) -> tuple:
     """Slot 1 of a queue of six-second tracks plays, on a renderer that takes
     no next in advance: the node loads slot 2 as slot 1 ends."""
     r = renderers(sink=AK_CONNECT_SINK)
     r.faults["SetNextAVTransportURI"] = [602] * 50
     q = CanonicalQueue()
-    q.replace([track(tmp_path, k, seconds=6.0) for k in range(1, tracks + 1)])
+    q.replace([track(tmp_path, k, seconds=seconds) for k in range(1, tracks + 1)])
     n = nodes(q, r)
     assert n.backend.select(1)
     plays_until(r, lambda: n.last.state == "playing" and n.last.position >= 2, seconds=8, what="slot 1 playing")
@@ -4382,8 +4478,9 @@ def _breaks(r) -> None:
 
 
 def test_a_track_that_breaks_after_it_was_heard_stops_as_before(tmp_path, proxy, renderers, nodes, quality):
-    """What was heard was not refused."""
-    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes)
+    """What was heard was not refused — far from its end: a stop near it is
+    the track's end, whatever the status said."""
+    r, _q, n = _at_the_boundary(tmp_path, renderers, nodes, seconds=60.0)
     _breaks(r)
     plays_until(r, lambda: n.last.state == "stopped", seconds=5, what="the stop")
     r.stage.reads(8)

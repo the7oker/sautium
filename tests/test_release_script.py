@@ -52,7 +52,8 @@ class Stand:
 
     def commit(self, version, signers=None, raw_signers=None, push=True) -> str:
         (self.repo / "desktop").mkdir(exist_ok=True)
-        (self.repo / "desktop" / "build_common.py").write_text(f'VERSION = "{version}"\n')
+        (self.repo / "desktop" / "build_common.py").write_text(
+            f'VERSION = "{version}"\nPAYLOAD_ROOTS = ("backend", "desktop", "mcp")\n')
         if signers is not None or raw_signers is not None:
             text = raw_signers if raw_signers is not None else "".join(self.line(n) + "\n" for n in signers)
             (self.repo / "desktop" / "release_signers").write_text(text)
@@ -360,7 +361,9 @@ def test_release_publish_accepts_a_new_roots_installers(stand, tmp_path):
     # launcher's verifier; here they stand beside the stand's tracked files.
     (stand.repo / "scripts").mkdir()
     shutil.copy2(SCRIPT, stand.repo / "scripts" / "release.py")
-    for name in ("__init__.py", "updater.py", "release_verify.py", "release_images.py"):
+    (stand.repo / "desktop" / "p2p").mkdir()
+    for name in ("__init__.py", "p2p/__init__.py", "p2p/addrs.py", "proxies.py", "updater.py", "release_verify.py",
+                 "release_images.py"):
         shutil.copy2(SCRIPT.parent.parent / "desktop" / name, stand.repo / "desktop" / name)
     publish = SCRIPT.parent / "release-publish.sh"
     result = subprocess.run(["bash", str(publish), "--tree", str(stand.repo), "--dry-run", str(installer)],

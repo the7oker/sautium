@@ -91,15 +91,30 @@ Type: filesandordirs; Name: "{app}"
 // account key, the app's own clone with the components it downloaded — is
 // the user's, so it asks; a silent uninstall keeps it.
 
-procedure StopCluster();
+// The junction to the data folder the launcher made where the disk keeps no
+// short names (desktop/pg_path.py), '' where it made none.
+function DataLink(DataDir: String): String;
+var
+  Link: AnsiString;
+begin
+  Result := '';
+  if LoadStringFromFile(DataDir + '\ascii-path', Link) and DirExists(Trim(String(Link))) then
+    Result := Trim(String(Link));
+end;
+
+procedure StopCluster(DataDir: String);
 var
   ResultCode: Integer;
-  PgCtl, PgData: String;
+  Named, PgCtl, PgData: String;
 begin
   // Never delete a data directory under a live postmaster: it keeps running
-  // against nothing and holds the port for the next install.
-  PgCtl := ExpandConstant('{localappdata}\Sautium\app\pgsql\bin\pg_ctl.exe');
-  PgData := ExpandConstant('{localappdata}\Sautium\pgdata');
+  // against nothing and holds the port for the next install. pg_ctl takes
+  // ASCII names alone, as the launcher gives it.
+  Named := DataLink(DataDir);
+  if Named = '' then
+    Named := GetShortName(DataDir);
+  PgCtl := Named + '\app\pgsql\bin\pg_ctl.exe';
+  PgData := Named + '\pgdata';
   if FileExists(PgCtl) and FileExists(PgData + '\PG_VERSION') then
     Exec(PgCtl, '-D "' + PgData + '" -m fast stop', '', SW_HIDE,
          ewWaitUntilTerminated, ResultCode);
@@ -114,6 +129,19 @@ begin
   if DirExists(Dir) then
     Exec(ExpandConstant('{cmd}'), '/c rmdir /s /q "' + Dir + '"', '', SW_HIDE,
          ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure RemoveDataLink(DataDir: String);
+var
+  Link: String;
+begin
+  Link := DataLink(DataDir);
+  if Link <> '' then
+  begin
+    // the junction alone, never what it leads to
+    RemoveDir(Link);
+    RemoveDir(ExtractFileDir(Link));
+  end;
 end;
 
 procedure RemoveFirewallRules();
@@ -146,7 +174,8 @@ begin
        'Choose No to keep them for a later reinstall.',
        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
   begin
-    StopCluster();
+    StopCluster(DataDir);
+    RemoveDataLink(DataDir);
     RemoveTree(DataDir);
     RemoveTree(ConfigDir);
     RemoveTree(CertDir);

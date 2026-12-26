@@ -6,7 +6,9 @@ long as the read takes: a list of chats that waited for a table's lock held
 /health, the player and every other page with it. So what ends in the database
 runs on a thread — a route with nothing to await is a plain `def` (FastAPI's
 pool runs it), one that awaits hands its piece of work over whole
-(asyncio.to_thread, a lane of db_pool).
+(asyncio.to_thread, a lane of db_pool). The DLNA output has a loop of its own,
+under the same rule: a load's read held the pause, the volume and the position
+with it (B-642).
 
 The first tests read the code: from every `async def`, and every function
 handed to the loop to call, through the plain calls it makes, to a call that
@@ -42,7 +44,6 @@ OTHER_LOOPS = {
     ("desktop/p2p/sync_server.py", ""): "the launcher's process: its peer surface",
     ("desktop/p2p/p2p_manager.py", ""): "the launcher's process: its P2P manager",
     ("desktop/p2p/identity_registry.py", "_selftest"): "a command by hand",
-    ("backend/playback/dlna_backend.py", "DlnaBackend"): "the DLNA output's own, on a thread of its own",
     ("backend/routers/player.py", "_look_kept"): "the output scan's own (asyncio.run on its thread)",
     ("backend/routers/player.py", "_scan_look"): "the output scan's own (asyncio.run on its thread)",
 }
@@ -266,7 +267,7 @@ def _node() -> Code:
 
 def _reads_on_the_loop() -> dict:
     """{(file, function): {line: the way to the database}} on the backend's
-    loop, once the node serves."""
+    loop, once the node serves, and on the DLNA output's own."""
     code = _node()
     found = code.to_the_database(FROM_MEMORY)
     for path, name in list(found):
@@ -280,7 +281,7 @@ def _reads_on_the_loop() -> dict:
     return {**found, **({start: late} if late else {})}
 
 
-def test_nothing_on_the_backends_loop_reads_the_database():
+def test_nothing_on_the_backends_loops_reads_the_database():
     assert _reads_on_the_loop() == {}, (
         "a route with nothing to await is a plain def; one that awaits hands its piece of work to a thread "
         "whole (asyncio.to_thread, a lane of db_pool)")

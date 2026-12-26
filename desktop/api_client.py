@@ -46,6 +46,7 @@ import urllib.error
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from desktop import proxies
 from desktop.p2p import admission, peer_auth, wire
 from desktop.p2p.contact_log import endpoint_family
 
@@ -246,7 +247,7 @@ def _peer_opener(ssl_ctx, exchange: _Exchange) -> urllib.request.OpenerDirector:
                                 context=self._context)
 
     opener = urllib.request.OpenerDirector()
-    for handler in (urllib.request.ProxyHandler(), _HTTP(), _HTTPS(context=ssl_ctx),
+    for handler in (proxies.SystemProxies(), _HTTP(), _HTTPS(context=ssl_ctx),
                     urllib.request.HTTPDefaultErrorHandler(),
                     urllib.request.HTTPErrorProcessor()):
         opener.add_handler(handler)
@@ -525,7 +526,7 @@ class BackendAPIClient:
 
     def _open(self, req, timeout: int, exchange: Optional[_Exchange]):
         if exchange is None:
-            return urllib.request.urlopen(req, timeout=timeout, context=self._ssl_ctx)
+            return proxies.BACKEND.open(req, timeout=timeout)
         return _peer_opener(self._ssl_ctx, exchange).open(req, timeout=timeout)
 
     def _error_body(self, e: urllib.error.HTTPError) -> dict:
@@ -815,7 +816,7 @@ class BackendAPIClient:
                     req.add_header(k, v)
                 # No read timeout: an idle channel is normal, and the server
                 # sends a keepalive comment every 20s to prove it is alive.
-                resp = urllib.request.urlopen(req, context=self._ssl_ctx)
+                resp = proxies.BACKEND.open(req)
                 breaker = _read_breaker(resp)
                 self._streams.append(breaker)
                 delay = 1.0

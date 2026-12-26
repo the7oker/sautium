@@ -149,6 +149,7 @@ def old_node(monkeypatch):
                                                       album_titles.old_group_key(t, c)[1]))
         m.setattr(album_identity, "_DIR_DISC_RE", OLD_DISC_FOLDER)
         m.setattr(content, "names_edition", album_titles.old_names_edition)
+        m.setattr(content, "_another_version", lambda titles, rg: False)     # nor did it ask (2026-12-25)
         m.setattr(content, "base_title", album_titles.old_title_key)
         for mod in (discography, release_groups):
             m.setattr(mod, "release_match_key", album_titles.old_title_key)
@@ -514,12 +515,13 @@ def test_an_album_musicbrainz_does_not_know_keeps_its_name(cur, known, other):
 
 
 def test_an_edition_still_joins_its_album(cur):
-    """The rule the key serves: "Берег (Live)" that MusicBrainz does not know
-    is an edition of "Берег"."""
+    """The rule the key serves: "Берег (Mono)" that MusicBrainz does not know
+    is an edition of "Берег". "Берег (Live)" is a concert, and none."""
     grp = _mb(cur, BAND, {"Берег": KNOWN})
-    _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN) + _album(f"/music/{BAND}/Берег (Live)", "Берег (Live)", UNKNOWN))
+    _scan([f for tag, songs in (("Берег", KNOWN), ("Берег (Mono)", UNKNOWN), ("Берег (Live)", [f"{s} знову" for s in UNKNOWN]))
+           for f in _album(f"/music/{BAND}/{tag}", tag, songs)])
     _canon()
-    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Live)": grp["Берег"]}
+    assert _groups(cur) == {"Берег": grp["Берег"], "Берег (Mono)": grp["Берег"], "Берег (Live)": None}
 
 
 def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
@@ -553,10 +555,36 @@ def test_an_album_named_after_another_takes_its_own_title_back(cur, old_node):
     assert _groups(cur) == {"Берег": grp["Берег"], "Повінь (Live)": None}
 
 
+@pytest.mark.parametrize("title,tags,called", [
+    ("Повінь (Live)", ["Повінь (Live)"], None), ("Повінь", ["Повінь (CD1)", "Повінь (CD2)"], "Берег (Повінь)"),
+    ("Повінь", ["Повінь (CD1)", "Повінь (CD2)"], "Повінь (CD1)")],
+    ids=["an album", "a set in one folder", "a set called after its first disc"])
+def test_a_title_another_card_has_is_not_given_back(cur, old_node, title, tags, called):
+    """The discography lists another record of that title: the album would have its group and its tracks. A set in one
+    folder is one copy, tagged by its first disc: the title is the one its discs share, whatever the set is called."""
+    grp = _mb(cur, BAND, {"Берег": KNOWN})
+    with old_node():
+        _scan(_album(f"/music/{BAND}/Берег", "Берег", KNOWN)
+              + [f for d, tag in enumerate(tags) for f in _album(f"/music/{BAND}/Повінь", tag, UNKNOWN[d::len(tags)], disc=d + 1)])
+        _canon()
+    # today's canon refuses a set the group that a node of before gave it
+    if called:
+        cur.execute("UPDATE albums SET title = %s, id = %s, musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                    "WHERE title = 'Повінь'", (called, str(album_uuid(called, BAND)), grp["Берег"]))
+    listed = str(album_uuid(title, BAND))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                "VALUES (%s, %s, gen_random_uuid(), 'phantom')", (listed, title))
+    before = _state(cur)
+    assert {r["grp"] for r in before.values()} == {grp["Берег"]}
+    assert album_titles.run()["names_given_back"] == 0 and _state(cur) == before
+    cur.execute("DELETE FROM albums WHERE id = %s", (listed,))
+    assert album_titles.run()["names_given_back"] == 1 and _groups(cur) == {"Берег": grp["Берег"], title: None}
+
+
 def test_the_discs_of_one_album_are_judged_together(cur, old_node):
     """Each disc had taken the group as a card of its own, and one of them
-    holds more of its songs than not: they are one album again, of its own
-    title, for the two together are not the group's."""
+    holds more of its songs than not: they are one album again, called what
+    the two tags share, for the two together are not the group's."""
     grp = _mb(cur, BAND, {"Берег": KNOWN + UNKNOWN})
     discs = _album(f"/music/{BAND}/Найкраще/CD1", "Повінь CD1", [f"Рідна {w}" for w in ("річ", "ніч", "путь", "мить", "мова")]) \
         + _album(f"/music/{BAND}/Найкраще/CD2", "Повінь CD2", KNOWN[:2] + ["Інша пісня"], disc=2)
@@ -568,14 +596,14 @@ def test_the_discs_of_one_album_are_judged_together(cur, old_node):
         two = cur.fetchone()["id"]
         cur.execute("""INSERT INTO albums (id, title) VALUES (gen_random_uuid(), 'Берег (Повінь CD2)') RETURNING id""")
         cur.execute("UPDATE album_variants SET album_id = %s WHERE id = %s", (cur.fetchone()["id"], two))
-    cur.execute("UPDATE albums SET title = 'Берег (Повінь CD1)', id = gen_random_uuid() WHERE title = 'Повінь CD1'")
+    cur.execute("UPDATE albums SET title = 'Берег (Повінь CD1)', id = gen_random_uuid() WHERE title = 'Повінь'")
     cur.execute("""UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified'
                     WHERE title LIKE 'Берег (%%'""", (grp["Берег"],))
     cur.execute("""UPDATE media_files f SET recording_mbid = r.gid FROM mb_recording r
                     WHERE r.name = f.raw_track_name AND f.file_path LIKE '%/CD2/%'""")
     st = album_titles.run()
     assert (st["names_given_back"], st["groups_kept"]) == (2, 0)
-    assert _shelf(cur) == {"Берег": 9, "Повінь CD1": 8} and _groups(cur)["Повінь CD1"] is None
+    assert _shelf(cur) == {"Берег": 9, "Повінь": 8} and _groups(cur)["Повінь"] is None
     assert album_titles.run()["files"] == 0
 
 

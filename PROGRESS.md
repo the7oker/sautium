@@ -1317,7 +1317,9 @@ implementation details live in the code, DB and git history.
   at all, the canary judging a Status read before two removals landed. Now
   the entry is placed by its URI in the playlist read in the same sequence
   (`_entry_in`; a tail edit lists it, one PlaylistGet more; in step none
-  while the place and the URI agree, and where they disagree the playlist
+  while the place and the URI agree — and, since 2026-12-25, B-649, the
+  Status counts as many entries as the node handed over, which it does not
+  while stopped — and where they disagree the playlist
   listed decides — an edit made in HQPlayer's own window and not read yet
   leaves nothing edited by place and gets the canary's verdict, drift, as a
   play next's listed playlist does: `_entry_read`), the place only the
@@ -1824,6 +1826,113 @@ The short version of the hard-learned lessons:
   Linux; on Windows only the lock, the named event and the quoting of the
   firewall command were run by hand (2026-12-23), and no launcher and no
   installer with any of this ran on a Windows or a Mac before the release.
+
+### The machine of the person who installs it (2026-12-26, INSTALL-2)
+
+What a checkout on the maintainer's machines never met: an account's name, a
+proxy, a long path, a first start with no network.
+
+- **PostgreSQL's programs on Windows get ASCII folder names alone**
+  (`desktop/pg_path.py`). They are narrow programs: a path reaches them in the
+  machine's code page. Run on Windows with code page 1251 and PostgreSQL 18.7:
+  under a Greek or Japanese user folder initdb did not find its own programs,
+  and under a Cyrillic one, whose letters the page has, it stopped on
+  `invalid byte sequence for encoding "UTF8"` all the same, since it hands the
+  server the path of its share folder as the text of an SQL statement. Programs
+  and data both lie under the user's folder, so no Windows account whose
+  folder has a letter past ASCII could be set up, and it was said only after the
+  downloads. The names they get are the short ones NTFS keeps
+  (`C:\Users\7D52~1`), or, on a volume that keeps none (`fsutil
+  8dot3name query` says), a junction to the data folder in a
+  folder of ProgramData this account alone may write; one this account cannot
+  read (made by a start as administrator, or for another account) is replaced,
+  the old one left where it lies. `SHOW data_directory`
+  is then ASCII too: the old answer came in the machine's code page, which the
+  UTF-8 connection refused in the middle of a restore. Where neither name can
+  be had the start says so before it downloads.
+- **A path past 259 characters is opened in Windows' extended form**
+  (`file_stat.openable`, `\\?\E:\…`), unless an administrator switched long
+  paths on for the machine, which a program may not count on. The walk lists such a
+  file (the limit is the opener's) and could not stat it: it was taken for one
+  gone between the two and left out with no word, while a folder past the
+  limit was said as unread. Box sets of classical music reach it: of five
+  files made so, one came in (Windows, a Python with its long-path manifest
+  taken out). The form comes from the walk and from
+  `settings.translate_to_local_path`, which every reader of a library's file
+  asks already, so mutagen, soundfile, ffmpeg and fpcalc take it with no word
+  of their own, and the catalogue keeps the path as a person writes it.
+  HQPlayer is given that plain path: whether it opens one so long is its own
+  affair, not seen yet.
+- **An address of this machine or of its network is never asked of a proxy**
+  (`desktop/proxies.py`). A work or a school machine names one, and Python's
+  clients take it for the loopback too (urllib heeds Windows' "not for local
+  addresses" alone, httpx only NO_PROXY): the launcher asked the proxy for its
+  own backend, was refused, and never saw it start though it ran; the
+  assistant's tools, the CLI, HQPlayer Embedded's log and a model
+  server of the owner's own went the same way. Loopback, private, link-local
+  and shared (a tailnet's) addresses and names only a home network has go
+  straight, a peer among them; everything else goes as the system says.
+  The node's own backend is asked by one opener a process with no TLS handler
+  (`proxies.BACKEND`): one made at each call read the machine's certificates
+  each time, 39 ms on Windows.
+  Everything aiohttp asks (chat, the relay, the mailbox) reads no proxy at all
+  and goes straight to the internet: behind a proxy that lets nothing past
+  itself a node has no chat, as before.
+- **A bundled copy is a checkout as soon as GitHub answers**
+  (`updater._adopt_copy`). A first start that could not fetch a release laid
+  the installer's own files, and that node took no update again: its button
+  read "Refresh Registries" and only another installer moved it. Now the
+  launcher's own check at each start, beside the start, makes a repository
+  beside the files, fetches and verifies the release they are of by the same
+  chain a first clone walks, and names HEAD last; the files an installer
+  carries (`backend`, `desktop`, `mcp`) stay as they lie, since the node runs
+  on them, and so does everything that is none of the release's. The release's
+  other files are written, again where they differ: a full disk or a power cut
+  left empty ones, which the next check took for the person's edits. From then
+  on it is any launcher's checkout. Both bootstraps lay the tree in place too:
+  a Mac's used to delete the whole folder first, PostgreSQL and Node with it,
+  before it knew whether a release could be had. What the copy has under those
+  three folders and the release has not is removed, its list in the
+  bootstrap's log (`updater._clear_the_copy`), nothing git ignores among it: a
+  migration taken back would have been run.
+- **The looks for updates and the update take the tree in turn**
+  (`updater._in_turn`). The look at the start does not take the button; one
+  that lagged went on after the update the person had made meanwhile and put
+  the old release back.
+- **git goes by the system's proxy** (`proxies.for_child`), which it reads from
+  the environment alone, and where that fails once more without it
+  (`updater._ask_origin`), as every launcher before asked: a proxy that takes
+  no git must not end the updates that arrive past it. Both within one wait,
+  and the road that answered goes first at the check's next question. On
+  Windows git takes a certificate whose revocation nobody answers for
+  (`http.schannelCheckRevoke=best-effort`), as every other client of the node
+  does: an antivirus or an office that reads TLS signs such ones.
+- **A launcher's node says its release, not a commit.** Each check for updates
+  dropped the ref of the release it is on, which `updater.head_release` reads:
+  from the second start after an update on, the start line, the diagnostics, a
+  backup's manifest and a scrobble named "commit f2d70b01a2c4".
+- **A command typed by hand on a launcher's host finds its node.** On a Mac
+  every `python -m …` of the backend ended on "No module named 'desktop'": the
+  launcher gives its backend PYTHONPATH, a shell does not. The path file
+  Windows' embedded interpreter had gets a Mac's `runtime` too
+  (`python_env.ensure_project_pth`). `backend.env` names the port, since
+  `cli scan` and `pairing` asked 8000 of a node on 18000, and `pairing` printed
+  the Docker node's 8800 in its link. `cli` reads that file as `backup` does:
+  it took `config`'s default database, a Docker node's on a host with both.
+- **pip hears nothing the person set for their own** (`--isolated` beside the
+  switched-off configuration file): with `PIP_REQUIRE_VIRTUALENV` in a
+  developer's environment the first start ended on "Could not find an activated
+  virtualenv", and `PIP_TARGET` or `PIP_USER` lay the packages elsewhere.
+- **`DEBUG` is not a word of ours.** `config.Settings` reads each field from
+  the environment by its name and a launcher's node inherits its person's:
+  `DEBUG=*` or `DEBUG=release`, which other programs ask for, stopped the
+  backend before it started, and `DEBUG=true` wrote every SQL statement into
+  its log. The switch is `SAUTIUM_SQL_ECHO`.
+- **The shipped tree starts in the suite** (`tests/test_shipped_tree_db.py`,
+  six seconds): the payload's folders alone, by the launcher's own code, in the
+  home "Олег О'Браєн Jr", with a proxy and `DEBUG` set; a scan, the commands
+  typed by hand and the assistant's tools. Every fault above but Windows' own
+  shows there, and none showed in a checkout.
 
 ### CLI agent sign-in without a console (2026-09-09)
 
@@ -5197,6 +5306,16 @@ finished callback, and nothing watched the count of frames it took.
   its files name, and leaves one that a single song named. Where the old rule had numbered a folder's files anew no
   row holds their own numbers any more: the step marks them for the next walk
   instead of guessing.
+- **An album's title is an input of its id, so it may not depend on which of
+  its files came first** (2026-12-25, DISC-NAME-1, B-648). Two folders tagged
+  "Harbour (CD1)" and "Harbour (CD2)" joined into one album, which was called,
+  and keyed, by whichever disc the tag readers' thread pool handed over first.
+  The title is derived from all the album's files now, by whatever changes
+  them and in its transaction (`scanner.name_by_discs`), as the filetag genres
+  and the credits are. A set named "Harbour" beside a plain "Harbour" of the
+  same artist is one card of two copies, as two folders of one tag are. Such a
+  rename frees the first disc's id, and the same import may mint it again for
+  another folder: the import drops every row it had read once it renamed.
 - **Content hashing dedups files, not refetches.** `covers` keys on a BLAKE2
   of the bytes, which is exact for a file on disk and useless for anything
   pulled over a CDN: Deezer re-encodes on the fly, so the same artist photo
@@ -5240,7 +5359,10 @@ finished callback, and nothing watched the count of frames it took.
   them after (sorted build ≫ per-row maintenance; the trigram GINs are
   the worst offenders). Since 2026-12-25 it copies into a table made in the
   same transaction, so `wal_level=minimal` (set in docker-compose + launcher
-  db_init) skips WAL for the bulk write, and gives it the old one's place in a
+  db_init) skips WAL for the bulk write — and, `WITH (FREEZE)`, for what
+  followed it: the first index build marked every page of a table as read, and
+  under PG18's page checksums each marked page went into the log whole, the
+  tables' 16 GB once more — and gives it the old one's place in a
   short transaction after: a failed COPY leaves the old table with its
   indexes, and a reader waits for the change of place alone: the TRUNCATE it did before held a person's Play
   for the whole COPY (B-626). A key is built on the new table before it takes

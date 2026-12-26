@@ -87,7 +87,7 @@ def master(scratch_dsn, monkeypatch):
     app.include_router(p2p.router)
 
     class Client(TestClient):
-        def __init__(self, base_url, timeout):
+        def __init__(self, base_url, timeout, trust_env):
             super().__init__(app, base_url=base_url)
 
     monkeypatch.setattr(desk.httpx, "Client", Client)

@@ -224,6 +224,7 @@ def _artist_results(rows) -> list:
     return [{
         "artist_id": str(r.id),
         "artist": r.name,
+        "latin": r.latin,
         "similarity": round(float(r.score), 4) if r.score is not None else None,
         "gender": r.gender,
         "is_vocalist": r.is_vocalist,

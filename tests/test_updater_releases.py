@@ -6,10 +6,14 @@ move itself when the tree carries edits: the tree a carrier installed —
 `<data dir>/app` — sets them aside as a patch, any other checkout refuses.
 Real git repositories in a temp dir, `origin` a bare one, throwaway keys."""
 
+import errno
+import http.server
 import os
 import subprocess
 import sys
 import threading
+import types
+import urllib.request
 from pathlib import Path
 
 import psutil
@@ -708,6 +712,106 @@ def test_a_git_that_hangs_is_no_survey(world, monkeypatch):
     assert not [p for p in psutil.process_iter(["cmdline"]) if str(hanging) in (p.info["cmdline"] or [])]
 
 
+@pytest.fixture
+def behind_a_proxy(world, monkeypatch):
+    """The managed tree's origin on the web, and settings of the system that
+    name a proxy which takes no git; what each was asked."""
+    asked = {"origin": 0, "proxy": 0}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _any(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path.startswith("http://"):
+                asked["proxy"] += 1
+                self.send_error(403)
+                return
+            asked["origin"] += 1
+            path, _, query = self.path.partition("?")
+            told = {"GIT_PROJECT_ROOT": str(world.tmp), "GIT_HTTP_EXPORT_ALL": "1", "PATH_INFO": path,
+                    "QUERY_STRING": query, "REQUEST_METHOD": self.command,
+                    "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                    "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                    "GIT_PROTOCOL": self.headers.get("Git-Protocol", "")}
+            said = subprocess.run(["git", "http-backend"], input=body, env={**os.environ, **told},
+                                  capture_output=True).stdout
+            head, _, content = said.partition(b"\r\n\r\n")
+            headers = dict(line.split(": ", 1) for line in head.decode().split("\r\n"))
+            self.send_response(int(headers.pop("Status", "200").split()[0]))
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        do_GET = do_POST = _any
+
+        def log_message(self, *args):
+            pass
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    here = f"http://127.0.0.1:{web.server_address[1]}"
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": here})
+    monkeypatch.setattr(updater.proxies, "near", lambda host: False)
+    monkeypatch.setattr(updater, "_answered", None)
+    git(world.managed, "remote", "set-url", "origin", f"{here}/origin.git")
+    yield asked
+    web.shutdown()
+    web.server_close()
+
+
+def test_updates_arrive_past_a_proxy_that_takes_no_git(world, behind_a_proxy, caplog):
+    """git never read the system's settings, so where their proxy refuses it
+    a launcher before 0.3.22 updated all the same."""
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    assert world.check().offered.name == "v0.2.0"
+    assert behind_a_proxy["proxy"] == 1             # gone round once, not at each question
+    assert updater.perform_update(Services(), {})[0] is True and world.head() == tip
+    git(world.managed, "remote", "set-url", "origin", git(world.managed, "remote", "get-url", "origin") + ".gone")
+    updater._answered = None
+    assert world.check() is None
+    assert "403" in caplog.records[-1].getMessage()         # the first road's word, not the second's 404
+
+
+def test_the_two_roads_to_origin_share_one_wait(monkeypatch):
+    clock, waits = [0.0], []
+
+    def hangs(args, cwd, stdin, timeout, flushed, road):
+        clock[0] += timeout
+        waits.append((road, timeout))
+        raise updater.UpdateError(f"no answer by {road}")
+    monkeypatch.setattr(updater, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(updater, "_origin", lambda cwd: "https://origin")
+    monkeypatch.setattr(updater.proxies, "for_child", lambda url: [{"https_proxy": "p"}, {}])
+    monkeypatch.setattr(updater, "_git_bytes", hangs)
+    monkeypatch.setattr(updater, "_answered", None)
+    for how, taken in (({"timeout": 120, "patience": 60}, [({"https_proxy": "p"}, 60), ({}, 60)]),
+                       ({"timeout": 1800}, [({"https_proxy": "p"}, 1800)])):
+        waits.clear()
+        with pytest.raises(updater.UpdateError, match="by {'https_proxy'"):
+            updater._ask_origin([], None, **how)
+        assert waits == taken
+
+
+def test_a_check_with_no_room_says_so(world, monkeypatch):
+    """It told the person to look to the internet connection (until 2026-12-26)."""
+    world.tag("v0.2.0", world.commit("v2\n"))
+    real = updater._git_bytes
+
+    def no_room(args, *rest, **how):
+        if "fetch" in args:
+            return subprocess.CompletedProcess(args, 128, b"", b"fatal: write error: No space left on device\n")
+        return real(args, *rest, **how)
+    monkeypatch.setattr(updater, "_git_bytes", no_room)
+    with pytest.raises(updater.DiskFull) as said:
+        world.check()
+    assert str(said.value) == updater.DISK_FULL
+
+
 def test_an_origin_at_a_former_address_is_moved_before_the_check(world, monkeypatch, tmp_path):
     tip = world.commit("v2\n")
     world.tag("v0.2.0", tip)
@@ -723,6 +827,23 @@ def test_a_release_that_verifies_is_fetched_with_its_history(world):
     world.tag("v0.2.0", tip)
     world.check()
     assert _has(world.managed, f"{tip}^{{tree}}")
+
+
+def test_the_installed_release_keeps_its_name(world, monkeypatch):
+    """The next check dropped it, and every launcher's node said a commit
+    where its version belongs (until 2026-12-26)."""
+    old = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", old)
+    world.update()
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 2, 0))        # what the running tree states
+    for _ in range(2):
+        assert world.check().offered.name == "v0.3.0"
+        assert updater.head_release(world.managed) == "v0.2.0"
+    world.update()
+    world.check()
+    assert git(world.managed, "for-each-ref", "--format=%(refname)", updater.RELEASE_REFS) == \
+        f"{updater.RELEASE_REFS}v0.3.0"
 
 
 def test_a_deleted_tag_leaves_with_its_release(world):
@@ -769,17 +890,15 @@ def test_an_update_that_breaks_after_the_stop_brings_the_services_back(world, mo
     calls = []
 
     class Services:
-        def stop_tracker(self): calls.append("stop_tracker")
         def stop_backend(self): calls.append("stop_backend")
         def start_backend(self, cb=None): calls.append("start_backend"); return True
-        def start_tracker(self, cb=None): calls.append("start_tracker"); return True
 
     def broken():
         raise UnicodeDecodeError("cp1252", b"\x81", 0, 1, "undefined")
     monkeypatch.setattr(updater, "reset_to_release", broken)
     monkeypatch.setattr(updater, "_update_failed", lambda config, step, error: calls.append(("failed", step)))
     assert updater.perform_update(Services(), {}) == (False, [], False, True)
-    assert calls == ["stop_tracker", "stop_backend", ("failed", "checkout"), "start_backend", "start_tracker"]
+    assert calls == ["stop_backend", ("failed", "checkout"), "start_backend"]
 
 
 def test_git_output_is_read_as_utf8_whatever_the_locale(world, monkeypatch):
@@ -1473,13 +1592,13 @@ def test_no_service_starts_on_a_tree_of_two_versions(cut, monkeypatch):
     services = Services()
     cut.do("refuse-new")
     assert updater.perform_update(services, {})[0] is False         # undone: whole, and started again
-    assert services.calls == ["stop_tracker", "stop_backend", "start_backend", "start_tracker"]
+    assert services.calls == ["stop_backend", "start_backend"]
     services.calls.clear()
     (cut.tree / "m.slow").unlink()              # so the way back has to lay it as well
     cut.do("refuse")
     with pytest.raises(updater.UpdateStopped, match="two versions") as stopped:
         updater.perform_update(services, {})
-    assert services.calls == ["stop_tracker", "stop_backend"] and not stopped.value.moved
+    assert services.calls == ["stop_backend"] and not stopped.value.moved
 
 
 def test_the_update_button_over_a_cut_tree_finishes_the_cut_one(cut, monkeypatch):
@@ -1493,7 +1612,7 @@ def test_the_update_button_over_a_cut_tree_finishes_the_cut_one(cut, monkeypatch
         updater.perform_update(services, {}, progress_cb=said.append)
     cut.do("pass")
     assert updater.perform_update(services, {}, progress_cb=said.append) == (True, [], True, False)
-    assert services.calls == ["stop_tracker", "stop_backend"] * 2       # stopped before it, started by nobody
+    assert services.calls == ["stop_backend"] * 2       # stopped before it, started by nobody
     assert said == ["Downloading updates...", updater.FINISHING] * 2
     cut.whole(cut.new, "new")
 
@@ -1519,5 +1638,289 @@ def test_an_update_whose_database_step_fails_stops_there_and_says_so(world, monk
     assert str(stopped.value) == ("Sautium 0.2.0 is in place, but its change to the database failed: "
                                   "column \"kind\" does not exist")
     assert stopped.value.moved and failed == ["migration"]
-    assert services.calls == ["stop_tracker", "stop_backend"]
+    assert services.calls == ["stop_backend"]
     assert not any("complete" in line for line in said)
+
+
+# ── a bundled copy, which a first start that could not reach origin leaves ─
+
+class Copy:
+    """The managed tree as a bootstrap lays it from an installer of v0.2.0:
+    the release's files without what no installer carries, a stamp, no
+    repository; beside them what the launcher downloaded since."""
+
+    def __init__(self, world, monkeypatch):
+        self.world, self.tree = world, world.managed
+        (world.seed / "docs").mkdir()
+        (world.seed / "docs" / "read me.md").write_text("not in an installer\n")
+        git(world.seed, "add", "docs")
+        self.release = world.commit("v2\n", version="0.2.0")
+        world.tag("v0.2.0", self.release)
+        git(self.tree, "pull", "-q", "origin", "main")
+        updater._remove_repository(self.tree / ".git")
+        (self.tree / "docs" / "read me.md").unlink()
+        (self.tree / "docs").rmdir()
+        (self.tree / ".sautium_build").write_text("0.2.0+0123456789ab\n")
+        (self.tree / "pgsql").mkdir()
+        (self.tree / "pgsql" / "postgres").write_text("downloaded\n")
+        os.utime(self.tree / "app.txt", ns=(1, 1))
+        monkeypatch.setattr(updater, "REPOSITORY", str(world.origin))
+
+    def is_a_copy(self) -> bool:
+        assert (self.tree / "pgsql" / "postgres").read_text() == "downloaded\n"
+        assert (self.tree / "app.txt").stat().st_mtime_ns == 1          # as it lay: the node runs on it
+        born = (self.tree / ".git").exists() and updater._rev("HEAD") is not None
+        assert born != ((self.tree / ".sautium_build").exists())
+        return not born
+
+
+@pytest.fixture
+def copy(world, monkeypatch):
+    made = Copy(world, monkeypatch)
+    world.use(made.tree)
+    return made
+
+
+def test_a_bundled_copy_becomes_a_checkout_and_is_updated_as_any(copy, monkeypatch):
+    """It said "Refresh Registries" and took no update until its owner ran
+    another installer (until 2026-12-26)."""
+    world = copy.world
+    survey = world.check()
+    assert (survey.installed.name, survey.offered) == ("v0.2.0", None)
+    assert not copy.is_a_copy() and updater.installed_build() is None
+    assert world.head() == copy.release and git(copy.tree, "symbolic-ref", "HEAD") == "refs/heads/main"
+    assert (copy.tree / "docs" / "read me.md").read_text() == "not in an installer\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    assert world.check().offered.name == "v0.3.0"
+    services = Services()
+    assert updater.perform_update(services, {})[0] is True
+    assert (copy.tree / "app.txt").read_text() == "v3\n" and (copy.tree / "pgsql" / "postgres").exists()
+
+
+def test_a_copy_older_than_the_newest_release_is_offered_it_at_once(copy):
+    copy.world.tag("v0.3.0", copy.world.commit("v3\n", version="0.3.0"))
+    survey = copy.world.check()
+    assert (survey.installed.name, survey.offered.name) == ("v0.2.0", "v0.3.0")
+    assert copy.world.head() == copy.release and not copy.is_a_copy()
+
+
+def test_a_copy_is_judged_from_its_own_release_on(copy):
+    """As a first clone is: a release below it, of a history since rewritten,
+    is nothing it continues."""
+    copy.world.tag("v0.1.5", off_main(copy.world, copy.world.base, "before the rewrite\n"))
+    survey = copy.world.check()
+    assert (survey.installed.name, survey.fork) == ("v0.2.0", None) and not copy.is_a_copy()
+
+
+def test_a_copy_that_cannot_reach_origin_stays_one_and_asks_again(copy):
+    away = copy.world.origin.with_name("away.git")
+    copy.world.origin.rename(away)
+    for _ in range(2):
+        assert copy.world.check() is None and copy.is_a_copy()
+    away.rename(copy.world.origin)
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+@pytest.mark.parametrize("tagged", ["by nobody", "by a stranger", "not at all"])
+def test_a_copy_of_no_signed_release_is_said_to_be_none(copy, tagged):
+    world = copy.world
+    git(world.origin, "tag", "-d", "v0.2.0")
+    if tagged == "by nobody":
+        world.lightweight("v0.2.0", copy.release)
+    elif tagged == "by a stranger":
+        git(world.seed, "tag", "-d", "v0.2.0")
+        world.tag("v0.2.0", copy.release, key=Key())
+    world.tag("v0.3.0", world.commit("v3\n", version="0.3.0"))
+    with pytest.raises(updater.NotARelease) as said:
+        world.check()
+    assert str(said.value) == updater.NOT_A_RELEASE and copy.is_a_copy()
+
+
+@pytest.mark.parametrize("step", ["init", "config", "read-tree", "checkout-index", "update-ref"])
+def test_a_copy_cut_on_its_way_is_a_copy_still_and_the_next_check_finishes_it(copy, monkeypatch, step):
+    real = updater._git_bytes
+
+    def cut(args, *rest, **how):
+        if step in args:
+            if step == "init":                          # the power leaves files of zeroes
+                (copy.tree / ".git" / "objects").mkdir(parents=True)
+                (copy.tree / ".git" / "config").write_bytes(bytes(40))
+            raise updater.UpdateError("cut")
+        return real(args, *rest, **how)
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", cut)
+        assert copy.world.check() is None
+    assert copy.is_a_copy() and not updater.tree_cut()
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_a_file_of_the_persons_own_stays_through_an_update_and_a_cut_one(world):
+    """Only a first checkout over a copy clears what git does not know."""
+    own = world.managed / "desktop" / "own.py"
+    own.write_text("mine\n")
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    assert world.update()[1].name == "v0.2.0" and own.exists()
+    (world.managed / ".git" / "index.lock").write_text("")
+    assert updater.settle() == tip and own.exists()
+
+
+@pytest.fixture
+def met(monkeypatch):
+    """Set as somebody has to wait for the tree."""
+    came, lock = threading.Event(), updater._turn
+
+    class Turn:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                came.set()
+                lock.acquire()
+
+        def __exit__(self, *_):
+            lock.release()
+    monkeypatch.setattr(updater, "_turn", Turn())
+    return came
+
+
+def test_two_looks_at_once_take_the_tree_in_turn(copy, met, monkeypatch):
+    """The start's look still waits for origin as the person presses Check for
+    Updates, then Update Now. It went on with the version it had read, and
+    the tree was at the old release again."""
+    world, asking, real = copy.world, threading.Event(), updater.survey
+    newer = world.commit("v3\n", version="0.3.0")
+    world.tag("v0.3.0", newer)
+
+    def lagging(*args, **how):
+        found = real(*args, **how)
+        if threading.current_thread() is start:
+            asking.set()
+            met.wait(30)            # the button's look is there: it waits, or is through with the tree
+        return found
+
+    def button():
+        updater.check_for_updates()
+        updater.perform_update(Services(), {})
+        met.set()
+    monkeypatch.setattr(updater, "survey", lagging)
+    start, second = threading.Thread(target=updater.check_for_updates), threading.Thread(target=button)
+    start.start()
+    assert asking.wait(30)
+    second.start()
+    for thread in (start, second):
+        thread.join(60)
+    assert world.head() == newer and (copy.tree / "app.txt").read_text() == "v3\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_an_update_stops_nothing_before_its_turn(world, met):
+    tip = world.commit("v2\n", version="0.2.0")
+    world.tag("v0.2.0", tip)
+    world.use(world.managed)
+    services = Services()
+    update = threading.Thread(target=lambda: (updater.perform_update(services, {}), met.set()))
+    with updater._turn:
+        update.start()
+        assert met.wait(30) and services.calls == []
+    update.join(60)
+    assert services.calls and world.head() == tip
+
+
+def test_what_a_copy_was_not_given_whole_is_written_again(copy, monkeypatch):
+    """On a full disk git makes each file, cannot fill it and goes on to the
+    next (seen on a real one, 2026-12-25). The empty ones were no longer
+    missing: the next check named HEAD over them, and the next update set them
+    aside as the person's own edits."""
+    page, real = copy.tree / "docs" / "read me.md", updater._git_bytes
+
+    def full(args, *rest, **how):
+        done = real(args, *rest, **how)
+        if "checkout-index" in args:
+            page.write_bytes(b"")
+            done.returncode, done.stderr = 1, b"error: unable to write file docs/read me.md\n"
+        return done
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", full)
+        during.setattr(updater.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=4096))
+        with pytest.raises(updater.DiskFull):
+            copy.world.check()
+    assert copy.is_a_copy()
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+    assert page.read_text() == "not in an installer\n"
+    assert git(copy.tree, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_what_a_cut_left_in_the_systems_cache_reaches_the_disk_before_head(copy, monkeypatch):
+    real, flushed = updater._git_bytes, []
+
+    def cut(args, *rest, **how):
+        done = real(args, *rest, **how)
+        if "checkout-index" in args:
+            raise updater.UpdateError("cut")
+        return done
+    with monkeypatch.context() as during:
+        during.setattr(updater, "_git_bytes", cut)
+        assert copy.world.check() is None
+    monkeypatch.setattr(updater, "_flush", lambda tree, names: flushed.extend(names))
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert "docs/read me.md" in flushed
+
+
+def test_a_git_that_is_a_file_is_no_repository_of_the_copys(copy, tmp_path):
+    """It names one elsewhere: a broken one stopped every check, and a sound
+    one, somebody's own, would have been taken for the copy's."""
+    git(tmp_path, "init", "-q", "theirs")
+    theirs = tmp_path / "theirs" / ".git"
+    was = {name: (theirs / name).read_bytes() for name in ("config", "HEAD")}
+    (copy.tree / ".git").write_text(f"gitdir: {theirs}\n")
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+    assert (copy.tree / ".git").is_dir()
+    assert {name: (theirs / name).read_bytes() for name in was} == was
+
+
+def test_a_copy_the_system_would_not_have_changed_says_why_in_the_log(copy, monkeypatch, caplog):
+    def refused(trouble, words):
+        def unlink(self, missing_ok=False):
+            raise OSError(trouble, words, str(self))
+        with monkeypatch.context() as during:
+            during.setattr(Path, "unlink", unlink)
+            return copy.world.check()
+    assert refused(errno.EACCES, "Access is denied") is None
+    said = caplog.records[-1].getMessage()
+    assert "could not be made a checkout" in said and "Access is denied" in said
+    with pytest.raises(updater.DiskFull):
+        refused(errno.ENOSPC, "There is not enough space on the disk")
+    assert copy.world.check().installed.name == "v0.2.0" and not copy.is_a_copy()
+
+
+def test_a_copy_behind_two_rotations_takes_them_one_by_one_and_no_dropped_keys_release(copy):
+    world, b, c = copy.world, Key(), Key()
+    for name, signers, key in (("v0.3.0", None, None), ("v0.4.0", [b], None), ("v0.5.0", [c], b), ("v0.6.0", None, c)):
+        world.tag(name, world.commit(f"{name}\n", signers=signers, version=name[1:]), key=key)
+    last = git(world.seed, "rev-parse", "HEAD")
+    world.tag("v0.7.0", world.commit("a thief's\n", version="0.7.0"))
+    took, survey = [], world.check()
+    assert survey.installed.name == "v0.2.0" and world.head() == copy.release
+    while survey.offered:
+        took.append(survey.offered.name)
+        assert updater.perform_update(Services(), {})[0] is True
+        survey = world.check()
+    assert took == ["v0.4.0", "v0.5.0", "v0.6.0"] and world.head() == last
+
+
+def test_what_differs_in_a_copy_is_kept_and_set_aside_by_the_next_update(copy):
+    code = copy.tree / "desktop" / "build_common.py"
+    code.write_text(patched := code.read_text() + "# patched by hand\n")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert code.read_text() == patched
+    copy.world.tag("v0.3.0", copy.world.commit("v3\n", version="0.3.0"))
+    _, release, error, set_aside = copy.world.update()
+    assert (release.name, error) == ("v0.3.0", None) and "patched by hand" in set_aside.read_text()
+
+
+def test_a_copy_nobody_installed_is_left_alone(copy, tmp_path):
+    import shutil
+    elsewhere = tmp_path / "unpacked"
+    shutil.copytree(copy.tree, elsewhere)
+    assert copy.world.check(elsewhere) is None and not (elsewhere / ".git").exists()

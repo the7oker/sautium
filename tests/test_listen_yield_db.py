@@ -9,7 +9,8 @@ releases its lock.
 - a waiter's momentary shared hold delays the take, never loses it;
 - the follower reads a held lock at its first look, goes on at the release,
   and goes on when the backend's session dies;
-- backups wait on it together, none waiting on another."""
+- backups wait on it together, none waiting on another;
+- a stop ends a wait whenever it comes, before the wait too."""
 
 import threading
 import time
@@ -155,6 +156,101 @@ def test_a_follower_s_stop_ends_its_wait_in_the_server(signal, db, scratch_dsn):
     t = time.monotonic()
     f.stop()
     assert time.monotonic() - t < 2.0 and f._thread is None
+
+
+class _Key:
+    """The playback lock's key, `then` run as a statement with it is about to
+    be sent, for the `nth` time: between a wait and all that came before it."""
+
+    def __init__(self, nth, then):
+        self._left, self._then = nth, then
+
+    def __conform__(self, _protocol):
+        return self
+
+    def getquoted(self):
+        self._left -= 1
+        if self._left == 0:
+            self._then()
+        return str(KEY).encode()
+
+
+def _asking(db) -> int:
+    with db.cursor() as cur:
+        cur.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = %s "
+                    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", (KEY,))
+        return cur.fetchone()[0]
+
+
+def _stops_in_between(stops, said) -> tuple:
+    """(what `_Key` runs: `stops()` on a thread of its own, its word said
+    before the wait goes on; that thread, once there is one)."""
+    threads = []
+
+    def then():
+        threads.append(threading.Thread(target=stops, daemon=True))
+        threads[0].start()
+        assert _until(said)
+    return then, threads
+
+
+def test_a_follower_s_stop_that_comes_before_its_wait_ends_it(signal, db, scratch_dsn, monkeypatch):
+    """B-650's shape: the stop's cancel found no statement to end, and the
+    thread and its session stood there until the music ended."""
+    signal.switch.set(True)
+    assert _until(lambda: _holders(db))
+    f = load_meter.PlaybackLockFollower(scratch_dsn, load_meter.Listening())
+    then, stopping = _stops_in_between(lambda: f.stop(), lambda: f._stop.said())
+    # Its look, then its wait
+    monkeypatch.setattr(load_meter, "PLAYBACK_LOCK_KEY", _Key(2, then))
+    f.start()
+    thread = f._thread
+    f.check()
+    thread.join(WAIT)
+    assert not thread.is_alive() and _asking(db) == 0
+    stopping[0].join(WAIT)
+    assert f._session is None and [m for _, m in _holders(db)] == ["ExclusiveLock"]
+
+
+def test_the_signal_s_close_that_comes_before_its_take_ends_it(db, scratch_dsn, monkeypatch):
+    """The same at the node's stop: the close waited for the connection of a
+    take nobody had ended, for as long as another session held the lock."""
+    import backup
+    with db.cursor() as cur:
+        cur.execute("SELECT pg_advisory_lock(%s)", (KEY,))
+    switch = load_meter.Listening()
+    sig = backup.PlaybackSignal(scratch_dsn, switch)
+    then, closing = _stops_in_between(sig.close, lambda: sig._stop.said())
+    monkeypatch.setattr(backup, "PLAYBACK_LOCK_KEY", _Key(1, then))
+    switch.set(True)
+    assert _until(lambda: closing)
+    closing[0].join(WAIT)
+    sig._thread.join(WAIT)
+    assert not closing[0].is_alive() and not sig._thread.is_alive() and _asking(db) == 0
+
+
+def test_the_lock_is_taken_again_when_its_session_went(signal, db, caplog):
+    signal.switch.set(True)
+    assert _until(lambda: _holders(db))
+    ((first, _),) = _holders(db)
+    with db.cursor() as cur:
+        cur.execute("SELECT pg_terminate_backend(%s)", (first,))
+    assert _until(lambda: [m for pid, m in _holders(db) if pid != first] == ["ExclusiveLock"])
+    assert "the lock's session went" in caplog.text
+
+
+def test_the_signal_that_cannot_connect_says_so_and_tries_again(db, scratch_dsn, monkeypatch, caplog):
+    from backup import PlaybackSignal
+    monkeypatch.setattr(PlaybackSignal, "RETRY_S", (0.01,))
+    switch = load_meter.Listening()
+    sig = PlaybackSignal(scratch_dsn.rsplit("/", 1)[0] + "/no_such_database", switch)
+    try:
+        switch.set(True)
+        assert _until(lambda: caplog.text.count("no_such_database") >= 2)
+        sig._dsn = scratch_dsn
+        assert _until(lambda: [m for _, m in _holders(db)] == ["ExclusiveLock"])
+    finally:
+        sig.close()
 
 
 def test_backups_wait_on_the_music_together_and_go_on_at_its_stop(signal, db, scratch_dsn):

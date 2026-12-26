@@ -49,6 +49,21 @@ const here = dirname(fileURLToPath(import.meta.url));
 const workerAt = harnessArgs.indexOf("--worker");
 const workerPath = workerAt >= 0 ? resolve(harnessArgs[workerAt + 1]) : resolve(here, "../../worker/verify.js");
 
+// The Worker's clock. A scenario's run begins at noon of its UTC day, whatever
+// the machine's hour, and goes on by the monotonic clock: the counters of a day
+// — the mail plan's, the certificates a day issues — begin anew at 00:00 UTC, and
+// a midnight inside a run emptied them half way through it. `new Date()` reads
+// it too, as births and records do. --serve keeps the machine's clock: the nodes
+// it answers sign by that one.
+if (!serveMode) {
+  const noon = Math.floor(Date.now() / 86400e3) * 86400e3 + 43200e3, begun = performance.now();
+  const runNow = () => noon + Math.floor(performance.now() - begun);
+  globalThis.Date = class extends Date {
+    constructor(...at) { super(...(at.length ? at : [runNow()])); }
+    static now() { return runNow(); }
+  };
+}
+
 const hex = (u8) => Array.from(u8).map((b) => b.toString(16).padStart(2, "0")).join("");
 const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
 const PKCS8_PREFIX = "302e020100300506032b657004220420";
@@ -1112,7 +1127,7 @@ async function inviteVectors() {
   const mashaShort = V.inviter.short_code, sashaShort = V.acceptor.short_code;
   out.sendSig = await sign(masha, `sautium-invite-send:v1:${T}:${mashaShort}:${V.to}:${await sha256Hex(V.message)}`);
   // (Date.now is the vectors' time; `new Date()`, which births and records
-  // use, keeps the real clock — no value checked here reads it.)
+  // use, keeps the run's own — no value checked here reads it.)
   const real = crypto.getRandomValues.bind(crypto);
   crypto.getRandomValues = (a) => (a.length === 16 ? (a.set(unhex(V.token)), a) : real(a));
   let sent = mails.length;

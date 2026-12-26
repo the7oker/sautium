@@ -109,11 +109,9 @@ class SettingsDialog(ctk.CTkToplevel):
 
         self._pg_port_var = ctk.StringVar(value=str(ports.get("postgres", 5432)))
         self._web_port_var = ctk.StringVar(value=str(ports.get("web", 8000)))
-        self._tracker_port_var = ctk.StringVar(value=str(ports.get("tracker", 8765)))
         for label, var in [
             ("PostgreSQL:", self._pg_port_var),
             ("Web Server:", self._web_port_var),
-            ("Tracker:", self._tracker_port_var),
         ]:
             row = ctk.CTkFrame(port_frame, fg_color="transparent")
             row.pack(fill="x", pady=2)
@@ -404,7 +402,6 @@ class SettingsDialog(ctk.CTkToplevel):
                 **before,
                 "postgres": read_port(self._pg_port_var.get()),
                 "web": read_port(self._web_port_var.get()),
-                "tracker": read_port(self._tracker_port_var.get()),
             }
         except ValueError:
             self._save_error.configure(text=NOT_A_PORT)

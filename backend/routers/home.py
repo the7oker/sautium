@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 from db_pool import Listener, db_query, db_query_one, db_query_with_ef_search
 from playback import substitute
 from playback.queue import gone_prefixes
-from sql_queries import album_away, loose_artist, not_here_why, track_files
+from sql_queries import ARTIST_LATIN, album_away, loose_artist, not_here_why, track_files
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +216,7 @@ def get_favourite_artists(
     # streamed phantom plays count); past the limit on a mature node the tail
     # falls off by ranking, which is the designed behavior, not hiding.
     #
-    # The name and is_owned (the phantom tile styling) are resolved after the
+    # The names and is_owned (the phantom tile styling) are read after the
     # cut: in the select list of the ranking query the planner hashes the
     # ownership of every artist in the catalogue instead of probing the
     # emitted ones. The place's switch off keeps the shelf to the artists
@@ -265,7 +265,7 @@ def get_favourite_artists(
             ORDER BY pos
             LIMIT %(limit)s
         )
-        SELECT s.id::text AS id, a.name,
+        SELECT s.id::text AS id, a.name, {ARTIST_LATIN} AS latin,
                EXISTS (SELECT 1 FROM track_artists ta
                        JOIN owned_files mf ON mf.track_id = ta.track_id
                        WHERE ta.artist_id = s.id) AS is_owned

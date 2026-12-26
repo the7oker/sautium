@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
+import file_stat
 from credits import split_names
 
 logger = logging.getLogger(__name__)
@@ -190,7 +191,7 @@ def _resolve_audio_file(cue_path: Path, referenced: str,
     usual defects. Matches against the real directory listing so the returned
     Path carries true on-disk casing (must equal the scanner walk's spelling).
     """
-    entries = [e for e in cue_path.parent.iterdir() if e.is_file()]
+    entries = [e for e in (Path(file_stat.openable(str(e))) for e in cue_path.parent.iterdir()) if e.is_file()]
 
     ref_name = Path(referenced).name  # drop any path component the ripper left
     by_lower = {e.name.lower(): e for e in entries}

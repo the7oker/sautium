@@ -19,6 +19,33 @@ import os
 import sys
 from typing import NamedTuple, Optional
 
+# Windows opens a path past 259 characters (a folder's listing past 247) in
+# its extended form alone, unless its administrator switched long paths on for
+# the whole machine, which few did. Any path of such a length goes so.
+_LONG = 248
+_EXTENDED, _EXTENDED_SHARE = "\\\\?\\", "\\\\?\\UNC\\"
+
+
+def openable(path: str) -> str:
+    """An absolute path as this machine opens it: a long one on Windows in
+    its extended form, any other as it is, whichever of the two it comes in.
+    Every road of a library's file takes it: `settings.translate_to_local_path`
+    and the scan's walk give no other, so the two spell one file alike."""
+    if sys.platform != "win32":
+        return path
+    path = spelled(path)
+    if len(path) < _LONG:
+        return path
+    path = path.replace("/", "\\")
+    return _EXTENDED_SHARE + path[2:] if path.startswith("\\\\") else _EXTENDED + path
+
+
+def spelled(path: str) -> str:
+    """A path as a person writes it and the library keeps it: `openable` undone."""
+    if path.startswith(_EXTENDED_SHARE):
+        return "\\\\" + path[len(_EXTENDED_SHARE):]
+    return path[len(_EXTENDED):] if path.startswith(_EXTENDED) else path
+
 
 class FileStat(NamedTuple):
     size: int

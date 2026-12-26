@@ -166,6 +166,40 @@ def test_stage_fails_loudly_when_a_member_is_missing(tmp_path):
         L._stage(Conn(), str(path), lambda u: None)
 
 
+@pytest.mark.parametrize("fault,its_own", [
+    ("no JSON", True), ("a letter in a number", True), ("no room in the database", False),
+    ("the disk cannot be read", False), ("the server went away", False), ("the node stops", False)])
+def test_only_what_the_archive_holds_is_held_against_it(fault, its_own):
+    """psycopg2 makes a QueryCanceled of an error of who it reads: the reader keeps the first one."""
+    import errno
+    import dump_common
+    import psycopg2
+    raised = {"no JSON": lambda: json.loads("{"),
+              "the disk cannot be read": lambda: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error"))}
+    server = {"a letter in a number": psycopg2.errors.InvalidTextRepresentation("invalid input syntax"),
+              "no room in the database": psycopg2.errors.DiskFull("could not extend file"),
+              "the server went away": psycopg2.OperationalError("server closed the connection unexpectedly"),
+              "the node stops": psycopg2.errors.QueryCanceled("canceling statement due to user request")}
+
+    class Rows:
+        def read(self, size):
+            return raised[fault]()
+
+    class Cursor:
+        def copy_expert(self, statement, rows):
+            if fault in server:
+                raise server[fault]
+            try:
+                rows.read(8192)
+            except Exception as e:
+                raise psycopg2.errors.QueryCanceled(f"COPY from stdin failed: error in .read() call: {e}")
+    with pytest.raises(Exception) as said:
+        dump_common.copy_rows(Cursor(), "COPY t FROM STDIN", Rows(), "/x/dump.tar.zst")
+    assert isinstance(said.value, dump_common.BadArchive) is its_own
+    if not its_own:
+        assert said.value is server.get(fault) or said.value.errno == errno.EIO
+
+
 def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatch):
     """H7 of PRECHECK-1: 15 GB of a version nobody would finish stayed for
     good, and the disk check took it for progress of the new one."""
@@ -179,13 +213,16 @@ def test_an_older_archives_partial_goes_before_the_download(tmp_path, monkeypatc
     def fetch(url, path, *a, **k):
         assert not old.exists() and Path(path) == new and new.exists()
         new.write_bytes(body)
-    monkeypatch.setattr(L, "expected_sha256", lambda url: hashlib.sha256(body).hexdigest())
     monkeypatch.setattr(L, "download_resumable", fetch)
-    assert L.download("20261215-000003", "http://mirror/new.tar.zst") == str(new)
+    digest = hashlib.sha256(body).hexdigest()
+    assert L.download("20261215-000003", "http://mirror/new.tar.zst", digest) == str(new)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([new.name, "notes.txt"])
 
 
-def test_disk_budget_shape():
+def test_disk_budget_shape(monkeypatch):
+    monkeypatch.setattr("dump_common.free_in_database", lambda: None)
+    monkeypatch.setattr(L, "stats", lambda: {"size_bytes": 0, "begun_bytes": 0})
+    monkeypatch.setattr(L, "working_bytes", lambda: 0)
     b = L.disk_budget()
-    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "can_fit"}
-    assert b["required_gb"] >= L.STAGING_GB + L.TABLES_GB + L.MARGIN_GB
+    assert set(b) == {"download_gb", "required_gb", "free_gb", "kept_gb", "kept_for", "where", "unknown", "can_fit"}
+    assert b["where"] == "archive" and b["required_gb"] >= L.SIZES.archive

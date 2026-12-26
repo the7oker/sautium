@@ -1660,10 +1660,12 @@ async def lifespan(app: FastAPI):
     # Dump auto-updates — MusicBrainz and ListenBrainz statistics (opt-in
     # toggles in More → Offline databases), at night in the person's window:
     # a start inside it checks at once, one outside it waits for the night.
-    # A MusicBrainz load the end of the last backend cut is finished before
-    # that, at any hour.
-    from routers.settings import mb_job, nightly
-    await asyncio.to_thread(mb_job.finish_cut)
+    # What a load the end of the last backend cut left is put right before
+    # that, at any hour, and the load finished where its archives are whole on
+    # the disk: a start downloads nothing.
+    from routers.settings import lb_job, mb_job, nightly
+    for job in (mb_job, lb_job):
+        await asyncio.to_thread(job.finish_cut)
     nightly.start()
 
     # New music appears by itself where the library's mount delivers events
@@ -1679,9 +1681,11 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    import database
     # Whoever stands in line for a connection is let go, and nobody new
-    # stands: a thread that waited would hold this stop
+    # stands, in either pool: a thread that waited would hold this stop
     end_waits()
+    database.end_waits()
     library_watch.stop()
     # Every HQPlayer link first (playback.hqp_link): what waits on HQPlayer
     # — a build's held answer, background work waiting it out, a Stop an

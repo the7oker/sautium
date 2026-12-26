@@ -47,7 +47,8 @@ import covers
 import file_stat
 import folder_pictures
 import left_out
-from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
+from album_identity import (LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, disc_names, folder_title, group_key,
+                            shared_title)
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
@@ -899,6 +900,8 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
     # the tracks whose credits derive from the files of the batch committed
     # next: with the file rows, so no commit leaves a read file underived
     derive_due: Set[str] = set()
+    copies: Set[int] = set()    # the copies this import put files in
+    filled: Set[int] = set()    # those of the batch committed next: their albums are named with it
     local_albums: Dict[Any, bool] = {}   # album_id -> has a local variant (HQP sink only)
     # The folder → albums pre-pass over each whole folder (box sets,
     # singles, mixes); the moves it asks of rows already held are the
@@ -1173,16 +1176,26 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                     caches[cache_name][key] = obj
                 stats["added"] += 1
                 derive_due.add(str(track.id))
+                filled.add(variant.id)
                 if track.id not in seen_track_ids:
                     seen_track_ids.add(track.id)
                     stats["unique_tracks"] += 1
                 if stats["added"] % 100 == 0:
                     derive_composers(db, derive_due)
                     derive_due.clear()
+                    renamed = name_by_discs(db, _albums_of(db, filled))
+                    copies |= filled
+                    filled.clear()
                     saves = stats["added"] // 100
                     if saves & (saves - 1) == 0:        # the first save, then each time they doubled
                         db.execute(text(f"NOTIFY {library_counts.FILES_ADDED}"))
                     db.commit()
+                    if renamed:
+                        # what was read of the albums is of the ids before
+                        db.expunge_all()
+                        for cache in (*caches.values(), assoc_ta, assoc_aa, local_albums):
+                            cache.clear()
+                        albums = _Albums(db, sink)
                     library_counts.moved()
                     lock_credits(db)
                     _report(f"Importing: {stats['added']}/{len(entries)}")
@@ -1192,7 +1205,8 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                 stats["errors"] += 1
                 not_taken[file_path] = left_out.FAILED
         derive_composers(db, derive_due)
-        settle_copies(db, [v.id for v in caches["variant"].values()], fresh=frozenset(fresh))
+        name_by_discs(db, _albums_of(db, filled))
+        settle_copies(db, sorted(copies | filled), fresh=frozenset(fresh))
         db.commit()
 
 
@@ -1391,8 +1405,30 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
     from canon.identity import rehome_file_track
     stats.setdefault("reread", 0)
     derive_due: Set[str] = set()
+    retagged: Dict[int, str] = {}   # the copies a file of which has another album tag: the title it gives them
+    # {file: the name its album shares with others}, where its album tag changed. Such albums take names from one
+    # another: a commit waits for every file of a name begun, so a name's files are read one after another, wherever
+    # they lie
+    shared = {row.id: group_key(*assignments[md["file_path"]][:2]) for _d, md, row in entries
+              if (row.raw_album or None) != (md.get("album") or None)}
+    entries = sorted(entries, key=lambda e: (e[2].id not in shared, shared.get(e[2].id, ())))
+    coming = Counter(shared.values())           # {name: its files still to be read}
+    between: Set[Tuple[str, str]] = set()       # those of the retagged
+    written = stats["reread"] % 100     # the rows read since the last commit
     vacated: Set[str] = set()       # the tracks a file left
     outworn: Set[str] = set()       # the pictures a file wears no more
+
+    def name_retagged(db: Session) -> None:
+        for copy, title in retagged.items():
+            # the copy's own title is a tag none of its files carries now
+            db.execute(text("""UPDATE album_variants av SET raw_title = :t WHERE av.id = :v AND NOT EXISTS (
+                                   SELECT 1 FROM media_files f
+                                    WHERE f.album_variant_id = av.id AND f.raw_album = av.raw_title)"""),
+                       {"t": title, "v": copy})
+        name_by_discs(db, _albums_of(db, retagged), touched_albums)
+        retagged.clear()
+        between.clear()
+
     with get_db_context() as db:
         lock_credits(db)
         # each file's place in its copy as it now reads (canon.occurrence): a
@@ -1427,11 +1463,13 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 db.execute(text(sql), {"t": sorted(splits)})
             stats["split"] = stats.get("split", 0) + len(splits)
         for dir_path, md, row in entries:
+            title, credit, track_ov, disc_ov = assignments[md["file_path"]]
+            if row.id in shared:
+                coming[shared[row.id]] -= 1
             if not md.get("title") or not (md.get("artist") or md.get("album_artist")):
                 logger.warning(f"Missing title or artist for {md['file_path']}, its row kept as it was")
                 stats["errors"] += 1
                 continue
-            title, credit, track_ov, disc_ov = assignments[md["file_path"]]
             disc = disc_ov if disc_ov is not None else md.get("disc_number", 1)
             st = md.get("stat")
             try:
@@ -1508,6 +1546,9 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                                    {"t": title, "c": credit, "v": row.album_variant_id})
                     elif group_key(row.v_title, row.v_artist) != group_key(title, credit):
                         moves.setdefault(row.album_variant_id, []).append((row.id, title, credit, disc))
+                    elif row.id in shared and disc_names(title) & disc_names(row.v_title):
+                        retagged[row.album_variant_id] = title
+                        between.add(shared[row.id])
                     if (row.raw_genre or None) != (md.get("genre") or None):
                         touched_albums.add(row.album_id)
                 # the file's composers changed, it moved (a re-home: both tracks
@@ -1525,14 +1566,17 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
                 if took_off:
                     outworn.add(took_off)
                 stats["reread"] += 1
-                if stats["reread"] % 100 == 0:
+                written += 1
+                if written >= 100 and not any(coming[name] for name in between):
                     derive_composers(db, derive_due)
                     # a stop after this commit never comes to the settle below
                     derive_featured(db, derive_due)
                     derive_due.clear()
                     covers.let_go(db, outworn)
                     outworn.clear()
+                    name_retagged(db)
                     db.commit()         # the rows read so far: their locks go
+                    written = 0
                     lock_credits(db)
             except Exception as e:
                 logger.error(f"Error reading {md['file_path']} again: {e}", exc_info=True)
@@ -1544,6 +1588,7 @@ def reread_metadata(entries: List[Tuple[str, Dict[str, Any], Any]], assignments:
         # a track other copies keep too
         settle_copies(db, [row.album_variant_id for _d, _md, row in entries], recredit=True, vacated=vacated)
         covers.let_go(db, outworn)
+        name_retagged(db)
         db.commit()
 
 
@@ -1577,6 +1622,7 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     if db is None:
         with get_db_context() as db:
             moved = move_albums(moves, sink, touched_albums, db, apart)
+            name_by_discs(db, touched_albums | _albums_of(db, moves), touched_albums)
             db.commit()
         return moved
     from canon.identity import _merge_album_variants, _update_album_uuid
@@ -1696,6 +1742,215 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
             albums.apart.discard(vid)
         moved += len(files)
     return moved
+
+
+# The copies that hold files, with the album tags those carry
+_COPY_TAGS_SQL = """
+    SELECT al.id::text AS album, al.title, av.id AS copy, av.directory_path, av.hqp_endpoint_id,
+           av.raw_title, av.raw_artist, f.tags, f.files
+      FROM albums al JOIN album_variants av ON av.album_id = al.id
+      JOIN LATERAL (
+           SELECT array_agg(DISTINCT raw_album) FILTER (WHERE raw_album <> '') AS tags, count(*) AS files
+             FROM (SELECT raw_album FROM media_files WHERE album_variant_id = av.id
+                   UNION ALL
+                   SELECT raw_album FROM hqp_library_files WHERE album_variant_id = av.id) t) f ON f.files > 0
+     WHERE NOT al.loose AND av.raw_title IS NOT NULL AND av.raw_artist IS NOT NULL {those}
+     ORDER BY al.id, av.id"""
+
+# Those of the albums their files' tags name: with no release group, or with
+# one the AI canon gave, which leaves the title
+_TAG_NAMED_SQL = _COPY_TAGS_SQL.format(those="""AND al.id = ANY(CAST(:a AS uuid[]))
+       AND (al.musicbrainz_id IS NULL OR al.mb_match_confidence = 'ai')""")
+
+# A folder of these copies holds a copy of that album already. The folder rule
+# keeps the two apart, and would part them again at every re-read
+_BESIDE_SQL = """
+    SELECT 1 FROM album_variants mine JOIN album_variants av ON av.directory_path = mine.directory_path
+       AND av.hqp_endpoint_id IS NOT DISTINCT FROM mine.hqp_endpoint_id
+     WHERE mine.id = ANY(:v) AND av.album_id = :a LIMIT 1"""
+
+
+def _inside_library(path: str) -> bool:
+    import library_root
+    folder = library_root.folder_of(path)
+    return folder is not None and folder != path
+
+
+class _DiscSet(NamedTuple):
+    """A folder's copy with its siblings', as the folder rule joins them."""
+    copies: List[int]
+    files: int
+    title: str          # what their files' tags call the album
+    shared: bool        # ... each of them, or their folder; else it is the first of the discs' titles
+    marked: bool        # shared by tags that differ: spelled as the first of them, not as the disc that came first
+    told_by: Set[str]   # what those tags call it disc by disc (disc_names)
+
+
+def _disc_sets(copies: Sequence[Any]) -> List[_DiscSet]:
+    """Copies (_COPY_TAGS_SQL) by the set they are discs of, with the title
+    their files' album tags give it (album_identity.shared_title). A copy
+    titled by its folder and not by a tag stands with that title. Tags that
+    name no album leave the name to the folder the discs lie in, and tags that
+    differ by more than a disc's mark to the first of the discs' titles: never
+    to the disc that came first."""
+    sets: Dict[tuple, list] = defaultdict(list)
+    for c in copies:
+        parent = c.directory_path.rstrip("/").rpartition("/")[0]
+        sets[(c.hqp_endpoint_id, parent, group_key(c.raw_title, c.raw_artist))].append(c)
+    out = []
+    for (endpoint, _parent, (key, _credit)), discs in sets.items():
+        tags: Set[str] = set()
+        for c in discs:
+            own = [t for t in c.tags or () if group_key(t, None)[0] == key]
+            by_tag = normalize(c.raw_title) in {normalize(t) for t in own}
+            tags.update(own if by_tag else [c.raw_title])
+        told_by = set().union(*map(disc_names, tags))
+        named = shared_title(tags)
+        if "" in told_by:
+            root = min((copy_root(c.directory_path) for c in discs), key=len)
+            # an HQPlayer's library tells no folder of its own as its root
+            folder = folder_title(root, discs[0].raw_artist,
+                                  _inside_library if endpoint is None else lambda _path: True)
+            if folder is not None:
+                told_by.add(normalize(folder))
+                named = folder if named == "" else named
+        out.append(_DiscSet([c.copy for c in discs], sum(c.files for c in discs),
+                            named or min(c.raw_title for c in discs), bool(named),
+                            bool(named) and len(tags) > 1, told_by))
+    return out
+
+
+def disc_titles(db: Session) -> Dict[int, str]:
+    """{copy: what its files' tags, with its other discs', call its album},
+    for every copy that holds files."""
+    return {copy: s.title for s in _disc_sets(db.execute(text(_COPY_TAGS_SQL.format(those=""))).all())
+            for copy in s.copies}
+
+
+class _Renaming(NamedTuple):
+    title: str                              # what the album is called
+    to: List[Tuple[str, str, List[int]]]    # (album id, title, copies) it is to be, the largest part first
+
+
+def _disc_names_due(db: Session, album_ids: Iterable[str], shared_only: bool = False) -> Dict[str, _Renaming]:
+    """The albums of ``album_ids`` whose files' tags name them otherwise than
+    they are called. One called something no disc of it says has that name
+    from the canon, and keeps it. The title is part of the id, made with the
+    credit the album's own id was made with: its artist's name, else the
+    tags'. ``shared_only`` is name_by_discs's."""
+    due: Dict[str, _Renaming] = {}
+    taken: Set[str] = set()     # the free names given here, to the first album by its id
+    for part in id_batches(sorted({str(a) for a in album_ids})):
+        rows = defaultdict(list)
+        for r in db.execute(text(_TAG_NAMED_SQL), {"a": part}):
+            rows[r.album].append(r)
+        artists = defaultdict(list)
+        for r in db.execute(text("""
+                SELECT aa.album_id::text AS album, ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                 WHERE aa.album_id = ANY(CAST(:a AS uuid[])) AND aa.role = 'primary'
+                 ORDER BY aa.album_id, ar.id"""), {"a": list(rows)}):
+            artists[r.album].append(r.name)
+        for album, copies in rows.items():
+            title = copies[0].title
+            credits = artists[album] + sorted({c.raw_artist for c in copies})
+            credit = next((c for c in credits if str(album_uuid(title, c)) == album), credits[0])
+            names: Dict[str, str] = {}
+            to: Dict[str, List[int]] = defaultdict(list)
+            size: Counter = Counter()
+            for s in _disc_sets(copies):
+                asked = s.told_by & disc_names(title) and (s.shared or not shared_only)
+                target = named = str(album_uuid(s.title, credit)) if asked else album
+                if target != album and db.execute(text(_BESIDE_SQL), {"v": s.copies, "a": target}).scalar():
+                    target = album
+                if target != album or (asked and named == album and s.marked and not shared_only):
+                    names[target] = min(s.title, names.get(target, s.title))
+                to[target] += s.copies
+                size[target] += s.files
+            names.setdefault(album, title)
+            if set(to) == {album} and names[album] == title:
+                continue
+            order = sorted(to, key=lambda a: (-size[a], a != album, a))
+            if shared_only:
+                stands = order[0] in taken or db.execute(
+                    text("SELECT 1 FROM albums WHERE id = :a"), {"a": order[0]}).scalar()
+                if stands or len(order) > 1:
+                    logger.info("album %r stays called so, not %s: %s", title,
+                                " and ".join(repr(names[a]) for a in order if a != album),
+                                "its copies would be two albums" if len(order) > 1 else "a card has that name")
+                    continue
+                taken.add(order[0])
+            due[album] = _Renaming(title, [(a, names[a], to[a]) for a in order])
+    return due
+
+
+def _albums_of(db: Session, copies: Iterable[int]) -> Set[str]:
+    """The albums the copies are of now."""
+    out: Set[str] = set()
+    for part in id_batches(sorted(copies)):
+        out.update(db.execute(text("SELECT DISTINCT album_id::text FROM album_variants WHERE id = ANY(:v)"),
+                              {"v": part}).scalars())
+    return out
+
+
+def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optional[Set[str]] = None,
+                  shared_only: bool = False) -> int:
+    """The albums whose files changed, each under the title its files' tags
+    give it (DISC-NAME-1, B-648): the first disc read made the album under its
+    own tag, "X (CD2)", and the disc that joined it left the name as it was.
+    The title is a function of the files an album holds — whichever disc came
+    first, or alone and the other a day later, the album is the same; with a
+    single disc left it is that disc's album again, as a first scan would make
+    it. So whatever changes which files an album holds, or their album tags,
+    asks here in the transaction that changes them.
+
+    The album is re-keyed, and everything that names it follows
+    (canon.identity.rename_albums: the names of a round are one answer, so two
+    that trade their marks stay two); where another card has that name already
+    the two are one album in two copies, as two folders of one tag are. Where
+    the copies of an album belong in two, it goes with the larger part, and the
+    others get their own with the sessions played from their files.
+    ``touched_albums`` takes the ids they have now. An album of a release group
+    is called what MusicBrainz calls it, and is not asked.
+    Tags that spell the shared name two ways give one id: it is spelled as the
+    first of them by the alphabet.
+    ``shared_only`` is the one-time step's, which changes a name and nothing
+    more: an album is renamed only where its discs' tags share another name
+    than it has, for all its copies, and no card has that name — anyone's,
+    owned or only listed, for it may stand for another record, and what it
+    took in would not be parted from it again. The first of titles that share
+    none is no better a name, and a spelling is no other name. Returns how many
+    albums were renamed."""
+    from canon.album_titles import _sessions_follow
+    from canon.identity import _merge_album_variants, rename_albums
+    from transliterate import latinize
+    due = _disc_names_due(db, album_ids, shared_only)
+    # the cards that stood under the name already
+    met = rename_albums(db, {album: to[0][:2] for album, (_title, to) in due.items()}, retagged=True)
+    for title, to in due.values():
+        (main, _called, _copies), *others = to
+        for own, its_title, copies in others:
+            met.update(db.execute(text("SELECT id::text FROM albums WHERE id = :a"), {"a": own}).scalars())
+            db.execute(text("""
+                INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number)
+                SELECT :a, :t, :tl, release_year, label, catalog_number FROM albums WHERE id = :m
+                ON CONFLICT (id) DO NOTHING"""), {"a": own, "t": its_title, "tl": latinize(its_title), "m": main})
+            db.execute(text("""INSERT INTO album_artists (album_id, artist_id, role)
+                               SELECT :a, artist_id, role FROM album_artists WHERE album_id = :m
+                               ON CONFLICT DO NOTHING"""), {"a": own, "m": main})
+            _merge_album_variants(db, own, variant_ids=copies)
+            for sink in (LOCAL_FILES, FileSink("hqplayer")):
+                files = db.execute(text(f"SELECT id FROM {sink.files_table} WHERE album_variant_id = ANY(:v)"),
+                                   {"v": copies}).scalars().all()
+                _sessions_follow(db, sink, files, [main])
+        now = {a for a, _title, _copies in to}
+        derive_filetag_genres(db, now)
+        if touched_albums is not None:
+            touched_albums.update(now)
+        logger.info("album %r is called %s now, by its discs' tags", title,
+                    " and ".join(repr(name) for _a, name, _copies in to))
+    if met:                     # spelled by all the discs it has now
+        name_by_discs(db, met, touched_albums)
+    return len(due)
 
 
 def backfill_variant_groups(cur) -> int:
@@ -2315,12 +2570,12 @@ class LibraryScanner:
         cue_files: List[Path] = []
         unread: List[str] = []
 
-        def stat_entry(entry) -> bool:
+        def stat_entry(entry, path: str) -> bool:
             if stats is None:
                 return True
             try:
-                stats[entry.path] = (file_stat.stat_of(entry.path) if sys.platform == "win32"
-                                     else file_stat.from_posix(entry.stat()))
+                stats[path] = (file_stat.stat_of(path) if sys.platform == "win32"
+                               else file_stat.from_posix(entry.stat()))
             except FileNotFoundError:
                 return False        # gone between the listing and its stat
             return True
@@ -2360,7 +2615,7 @@ class LibraryScanner:
                         if hidden_name(entry.name):
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            subfolders.append(entry.path)
+                            subfolders.append(file_stat.openable(entry.path))
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
                             picture = pictures is not None and folder_pictures.candidate(entry.name)
@@ -2368,31 +2623,32 @@ class LibraryScanner:
                             if (suffix not in AUDIO_EXTENSIONS and suffix != ".cue" and not picture
                                     and not other):
                                 continue
-                            if entry.is_symlink() and not link_admitted(entry.path):
-                                logger.warning(f"Not scanned: {left_out.storable(entry.path)} is a link that "
+                            path = file_stat.openable(entry.path)
+                            if entry.is_symlink() and not link_admitted(path):
+                                logger.warning(f"Not scanned: {left_out.storable(path)} is a link that "
                                                "leaves the folders this node reads")
                                 continue
                             if other:
-                                here_not_taken[entry.path] = left_out.FORMAT
-                            elif suffix == ".fla" and not_flac(entry.path):
+                                here_not_taken[path] = left_out.FORMAT
+                            elif suffix == ".fla" and not_flac(path):
                                 # judged by its content: one still being
                                 # copied is told by its stat (keep_left_out)
-                                if stat_entry(entry):
-                                    here_not_taken[entry.path] = left_out.FORMAT
+                                if stat_entry(entry, path):
+                                    here_not_taken[path] = left_out.FORMAT
                             elif suffix in AUDIO_EXTENSIONS:
-                                if left_out.storable(entry.path) != entry.path:
-                                    here_not_taken[entry.path] = left_out.NAME
-                                elif stat_entry(entry):
-                                    here_audio.append(Path(entry.path))
+                                if left_out.storable(path) != path:
+                                    here_not_taken[path] = left_out.NAME
+                                elif stat_entry(entry, path):
+                                    here_audio.append(Path(path))
                             elif suffix == ".cue":
-                                if stat_entry(entry):
-                                    here_cues.append(Path(entry.path))
+                                if stat_entry(entry, path):
+                                    here_cues.append(Path(path))
                             else:
                                 try:
                                     st = entry.stat()
                                 except FileNotFoundError:
                                     continue
-                                here_pictures[entry.path] = folder_pictures.Seen(st.st_size, st.st_mtime_ns)
+                                here_pictures[path] = folder_pictures.Seen(st.st_size, st.st_mtime_ns)
             except OSError as err:
                 # A folder known in part is left out whole, with all beneath
                 # it: the cue it could not see would turn its image into one
@@ -2966,6 +3222,7 @@ class LibraryScanner:
                         DELETE FROM albums al WHERE al.id = ANY(CAST(:aids AS uuid[]))
                           AND {ALBUM_HELD_BY_NOTHING.format(al='al')}
                     """), {"aids": [str(a) for a in affected_albums]})
+                    name_by_discs(db, affected_albums)
 
                 db.commit()
 
@@ -2995,18 +3252,25 @@ def _sheet_waits(audio_files: Sequence[Path], unread: Sequence[Path],
     album's tracks and their analysis). One held as no slices waits for an
     unread sheet that is named after it, or that it stands alone with. No
     sheet of either kind in the folder: it waits for none."""
-    unread_in: Dict[Path, List[Path]] = {}
-    empty_in: Dict[Path, List[Path]] = {}
+    def folder(path: Path) -> str:
+        """Its folder as the library spells it: of two files in one, the
+        longer name alone may be walked in Windows' extended form."""
+        return settings.translate_to_host_path(str(path.parent))
+
+    unread_in: Dict[str, List[Path]] = {}
+    empty_in: Dict[str, List[Path]] = {}
     for cues, by_folder in ((unread, unread_in), (empty, empty_in)):
         for cue in cues:
-            by_folder.setdefault(cue.parent, []).append(cue)
-    beside = Counter(fp.parent for fp in audio_files if fp.parent in unread_in)
+            by_folder.setdefault(folder(cue), []).append(cue)
+    beside = Counter(f for f in map(folder, audio_files) if f in unread_in) if unread_in else Counter()
 
     def waits(fp: Path, sliced: bool) -> List[Path]:
-        here = unread_in.get(fp.parent, [])
+        if not unread_in and not empty_in:
+            return []
+        here = unread_in.get(folder(fp), [])
         if sliced:
-            return here + empty_in.get(fp.parent, [])
-        return [cue for cue in here if beside[fp.parent] == 1 or cue_sheet.named_after(cue, fp)]
+            return here + empty_in.get(folder(fp), [])
+        return [cue for cue in here if beside[folder(fp)] == 1 or cue_sheet.named_after(cue, fp)]
     return waits
 
 
@@ -3522,7 +3786,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         if parts not in listings:
             kinds: Optional[Dict[str, str]] = {}
             try:
-                with os.scandir(os.path.join(*parts)) as it:
+                with os.scandir(file_stat.openable(os.path.join(*parts))) as it:
                     for entry in it:
                         kinds[entry.name] = ("dir" if entry.is_dir(follow_symlinks=False)
                                              else "file" if entry.is_file() else "other")
@@ -3556,7 +3820,7 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
         if image.parent not in sheets:
             kinds = listing(image.parent.parts) or {}
             sheets[image.parent] = cue_sheet.build_cue_map(
-                [image.parent / name for name, kind in kinds.items()
+                [Path(file_stat.openable(str(image.parent / name))) for name, kind in kinds.items()
                  if kind == "file" and name.lower().endswith(".cue") and not hidden_name(name)], is_audio)
         said = sheets[image.parent]
         return (bool(said.empty) and not said.unread and str(image) not in said.images
@@ -3756,6 +4020,7 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
+        name_by_discs(db, albums_named)
         if then is not None:
             then(db)
         for part in id_batches(sorted(outworn)):

@@ -36,6 +36,7 @@ if str(BACKEND) not in sys.path:
 
 import dump_job  # noqa: E402
 from config import settings  # noqa: E402
+from desktop import dump_sizes  # noqa: E402
 from desktop.p2p import load_meter  # noqa: E402
 
 WAIT = 5.0
@@ -263,12 +264,22 @@ class _Loader(types.ModuleType):
     """A loader as the job sees it, the mirror a stand-in: ``latest`` its
     newest version, ``loaded`` this node's."""
 
+    SIZES = dump_sizes.MUSICBRAINZ
+
     def __init__(self, name, latest, loaded):
         super().__init__(name)
         self.latest, self.loaded, self.loads = latest, loaded, []
 
-    def disk_budget(self):
+    def disk_budget(self, *ahead):
         return {"can_fit": True, "required_gb": 1, "free_gb": 10}
+
+    def to_write(self):
+        return 0, 0
+
+    def cut_short(self):
+        return False
+
+    to_mend = cut_short
 
     def latest_version(self):
         return self.latest
@@ -353,6 +364,73 @@ def test_the_nights_job_a_person_asks_for_too_begins_past_the_windows_end(monkey
     assert _until(lambda: loader.loads and not job.state["running"])
 
 
+@pytest.mark.parametrize("asks", ["a person", "the night"])
+@pytest.mark.parametrize("comes", ["as it mends", "as it is to end", "as it has ended"])
+def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, asks, comes):
+    """The start's job only puts right what a cut load left. A request found it running, was told so, and the job
+    ended with nothing downloaded."""
+    loader = _Loader("_night_loader_mends", latest="v2", loaded="v1")
+    job, store = _job(monkeypatch, loader)
+    left, begun, over, asked = [True], threading.Event(), threading.Event(), []
+
+    def ask():
+        if not asked:
+            asked.append(True)
+            job.start() if asks == "a person" else asked.append(job.nightly_check(until=time.time() + 60))
+
+    def mend(progress):
+        begun.set()
+        assert over.wait(WAIT)
+        left.clear()
+    monkeypatch.setattr(loader, "cut_short", lambda: bool(left), raising=False)
+    monkeypatch.setattr(loader, "to_mend", lambda: bool(left), raising=False)
+    monkeypatch.setattr(loader, "mend", mend, raising=False)
+    monkeypatch.setattr(loader, "cut_on_disk", lambda: None, raising=False)
+
+    class Lock:
+        """The job's own: a request comes between all it has read and the lock it decides under."""
+        real = job.lock
+
+        def __enter__(self):
+            if comes == "as it is to end" and over.is_set():
+                ask()
+            return self.real.__enter__()
+
+        def __exit__(self, *raised):
+            return self.real.__exit__(*raised)
+    job.lock = Lock()
+    if comes == "as it has ended":
+        job._notify = lambda: begun.is_set() and not job.state["running"] and ask()
+    job.finish_cut()
+    assert begun.wait(WAIT) and not job.state["finishes_cut"]
+    if comes == "as it mends":
+        ask()
+    over.set()
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+    assert len(loader.loads) == 1 and job.state["error"] is None
+    assert asks == "a person" or asked[1] and store["test.last_check"]["outcome"] == "newer"
+
+
+@pytest.mark.parametrize("fails", ["the mending", "the room"])
+def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails):
+    """It is over: a request that finds its mark still on the job would take over nothing, and nothing would run."""
+    loader = _Loader("_night_loader_failed", latest="v2", loaded="v1")
+    job, _store = _job(monkeypatch, loader)
+    for name in ("cut_short", "to_mend"):
+        monkeypatch.setattr(loader, name, lambda: True, raising=False)
+    with monkeypatch.context() as m:
+        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"}, raising=False)
+        m.setattr(loader, "mend", lambda progress: 1 / 0 if fails == "the mending" else None, raising=False)
+        m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 2, "free_gb": 1})
+        job.finish_cut()
+        assert _until(lambda: not job.state["running"] and not dump_job._line)
+    assert job.state["error"] and not loader.loads
+    monkeypatch.setattr(loader, "mend", lambda progress: None, raising=False)
+    job.start()
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+    assert len(loader.loads) == 1 and job.state["error"] is None
+
+
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
     loader = _Loader("_night_loader_current", latest="v2", loaded="v2")
     job, store = _job(monkeypatch, loader)
@@ -367,7 +445,7 @@ def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothin
     in "Nightly check", once a window, before the mirror is asked for more
     than its version."""
     loader = _Loader("_night_loader_no_room", latest="v2", loaded="v1")
-    loader.disk_budget = lambda: {"can_fit": False, "required_gb": 18.2, "free_gb": 14.0}
+    loader.disk_budget = lambda: {"can_fit": False, "required_gb": 21, "free_gb": 14.0}
     asked = []
     loader.latest_version = lambda: asked.append(1) or "v2"
     job, store = _job(monkeypatch, loader)
@@ -379,7 +457,7 @@ def test_a_night_with_no_room_for_the_newer_dump_is_said_once_and_fetches_nothin
     assert len(asked) == 1 and loader.loads == [] and not job.state["running"]
     assert store["test.last_check"]["outcome"] == "no_room"
     row = job.section()
-    assert row["update"]["error"] == "insufficient disk: needs ~18.2 GB, 14.0 GB free"
+    assert row["update"]["error"] == "insufficient disk: needs ~21 GB, 14.0 GB free"
     assert row["last_check"]["outcome"] == "no_room" and row["loaded"] and not row["cut"]
 
 
@@ -571,7 +649,7 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
         def cursor(self): return Cur()
 
     loader = types.ModuleType("_night_lb_loader")
-    loader.disk_budget = lambda: {"can_fit": True}
+    loader.disk_budget, loader.cut_short = lambda: {"can_fit": True}, lambda: False
     def load(progress, force, hold):
         progress({"phase": "loading", "pct": 0})
         return L._stage(Conn(), str(path), progress, hold)
@@ -771,9 +849,8 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
                                                                            monkeypatch):
     import db_pool
     import psycopg2
-    import psycopg2.pool
     mb = pytest.importorskip("mb_dump_load")
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     row = b"1\t7a0e6a7c-0000-4000-8000-000000000001\tUkraine\t1\t0\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\tf\t\n"
@@ -811,12 +888,15 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     assert states == [["idle"], []]
 
 
-def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch):
+def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monkeypatch, tmp_path):
     mb = pytest.importorskip("mb_dump_load")
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
-    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
+    monkeypatch.setattr(mb, "load_cut", lambda: None)
+    monkeypatch.setattr(mb, "record_load", lambda *a: None)
     genres = types.ModuleType("canon.genres")
     genres.refresh_album_mb_genres = lambda cb: None
     content = types.ModuleType("canon.content")
@@ -832,7 +912,7 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     def transaction():
         yield SimpleNamespace(execute=lambda *a: None, rowcount=0)
     monkeypatch.setattr("db_pool.transaction", transaction)
-    monkeypatch.setattr(mb, "VERSION_PATH", os.devnull)
+    monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()
     assert steps[:len(archives)] == [("download", a) for a in archives]

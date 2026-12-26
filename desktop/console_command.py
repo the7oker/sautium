@@ -55,7 +55,7 @@ IDENTITY_FOLDER = "data/node_identity"
 
 # What the node is, as its console steps are said
 LAUNCHER = "launcher"              # a launcher's clone: its own Check for Updates
-LAUNCHER_COPY = "launcher_copy"    # a launcher's packaged copy (updater.installed_build): the next installer
+LAUNCHER_COPY = "launcher_copy"    # a launcher's packaged copy (updater.installed_build), a clone once origin answers
 AGENT = "agent"                    # a Docker node with the host agent: ./sautium in its checkout
 LINUX = "linux"                    # the Linux file's node without the agent: ./sautium, which installs it
 BY_HAND = "by_hand"                # a Docker node set up by hand elsewhere: no ./sautium

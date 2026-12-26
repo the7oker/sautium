@@ -687,6 +687,9 @@ class HQPlayerClient:
         # this node's own after a silence
         self.connections = 0
         self.losses = 0
+        # When the connection it talks on was made (use): a command answered
+        # earlier went to HQPlayer on one that is over
+        self.connected_at = 0.0
         # An HQPlayer that takes the connection and answers nothing, said
         # once by the link that holds this client (HqpLink._mute): its tries
         # meanwhile are debug — 761 tries in four hours wrote three lines each
@@ -810,6 +813,7 @@ class HQPlayerClient:
         self.socket = sock
         self.buffer = bytearray()
         self.connections += 1
+        self.connected_at = time.monotonic()
         (logger.debug if self.quiet else logger.info)(f"Connected to HQPlayer at {at[0]}:{at[1]}")
 
     def dial(self, address: Tuple[str, int]) -> Optional[socket.socket]:

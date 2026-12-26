@@ -27,8 +27,8 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from genre_queries import album_genre_chips
 from playback import substitute
 from playback.manager import active_hqp_endpoint
-from sql_queries import (ALBUM_FILES, ARTIST_OWNED, album_away, best_rip_order, loose_artist, not_here_why,
-                         owned_rank, rip_quality)
+from sql_queries import (ALBUM_FILES, ARTIST_LATIN, ARTIST_OWNED, album_away, best_rip_order, loose_artist,
+                         not_here_why, owned_rank, rip_quality)
 
 
 router = APIRouter(prefix="/api/albums", tags=["albums"])
@@ -442,15 +442,15 @@ _PEOPLE_SQL = f"""
           FROM ta WHERE artist_id NOT IN (SELECT artist_id FROM h)
          GROUP BY artist_id),
     row_ AS (
-        SELECT a.id::text AS id, a.name, {ARTIST_OWNED} AS is_owned,
+        SELECT a.id::text AS id, a.name, {ARTIST_LATIN} AS latin, {ARTIST_OWNED} AS is_owned,
                m.grp, m.k1, m.k2, count(*) OVER () >= 2 AS shown
           FROM members m JOIN artists a ON a.id = m.artist_id)
-    SELECT 'line' AS kind, track_id AS id, NULL AS name, primary_names, featured_names,
+    SELECT 'line' AS kind, track_id AS id, NULL AS name, NULL AS latin, primary_names, featured_names,
            same OR (SELECT quiet FROM uniform) AS same,
            NULL::boolean AS is_owned, NULL::boolean AS shown, 0 AS grp, 0::bigint AS k1, 0::bigint AS k2
       FROM lines
     UNION ALL
-    SELECT 'artist', id, name, NULL, NULL, NULL, is_owned, shown, grp, k1, k2 FROM row_
+    SELECT 'artist', id, name, latin, NULL, NULL, NULL, is_owned, shown, grp, k1, k2 FROM row_
     ORDER BY kind, grp, k1, k2, name"""
 
 
@@ -461,7 +461,7 @@ def _album_people(album: dict, credit: list, owned: bool) -> list:
     a phantom's name with no row: text, opening nothing), composers per Q1
     out, or the no-credit header; each track's `artists` where they are not
     the header's names ({primary, featured} names, else null); `artists`,
-    the "Artists on this album" row ({id, name, is_owned}, empty under two).
+    the "Artists on this album" row ({id, name, latin, is_owned}, empty under two).
     `credit` holds the credit's rows: position, name, join_phrase, artist_id.
     Returns the ids of the album's artists — the row's, before its cut."""
     base = {"id": album["id"], "owned": owned, "order": [t["track_id"] for t in album["tracks"]]}
@@ -493,7 +493,7 @@ def _album_people(album: dict, credit: list, owned: bool) -> list:
         t["artists"] = (None if line is None or line["same"]
                         else {"primary": line["primary_names"] or [], "featured": line["featured_names"] or []})
     members = [r for r in rows if r["kind"] == "artist"]
-    album["artists"] = [{"id": r["id"], "name": r["name"], "is_owned": r["is_owned"]}
+    album["artists"] = [{"id": r["id"], "name": r["name"], "latin": r["latin"], "is_owned": r["is_owned"]}
                         for r in members if r["shown"]]
     return [r["id"] for r in members]
 

@@ -176,8 +176,7 @@ vm.runInContext(fs.readFileSync(playerPath, 'utf8'), g);
     out.streams = log.filter(l => l === 'GET /api/events').length;
     out.fetched = log.filter(l => l.startsWith('GET ') && l !== 'GET /api/events' && l !== 'GET /api/player/playlist');
     out.said = log.filter(l => l.startsWith('PUT ')).length;
-    process.stdout.write(JSON.stringify(out));
-    process.exit(0);
+    return process.stdout.write(JSON.stringify(out), () => process.exit(0));
   }
   g.libraryWake.onEvent('load', (d) => heard.loads.push(d));
   g.guide.start();
@@ -216,8 +215,7 @@ vm.runInContext(fs.readFileSync(playerPath, 'utf8'), g);
     out.restarted = [...g.guide.tasks];
   }
   out.log = log;
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 

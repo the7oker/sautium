@@ -92,8 +92,11 @@ INSTRUMENTS_ANALYSIS_VERSION = 2
 # re-pick and in the track layer's per-file stamp), 4 CANON-MEND-1's
 # (2026-12-24: the group asked for by the files' own album tag; a lone inexact
 # hit no proof of the artist, one remix never another; a special-purpose
-# artist nobody's candidate).
-MATCHER_VERSION = 4
+# artist nobody's candidate), 5 CANON-MEND-3's (2026-12-25: a version named on
+# one side alone — live, a demo, acoustic, without the voice — another
+# recording; a group of another name, and an artist only near in name, borne
+# out by the lengths; of two tracks of one recording the exactly titled bound).
+MATCHER_VERSION = 5
 
 # The Worker timestamp string format. v2 (2026-07-10) appends the submitter's
 # ip_hash (uuid5(NAMESPACE, "ip:"+ip), computed by the Worker) after the date —

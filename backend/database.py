@@ -12,13 +12,41 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import QueuePool, StaticPool
+from sqlalchemy.util import queue as sqla_queue
 
 from config import settings
 from db_pool import WAIT_S, holds_one, lets_go
 from sql_queries import SearchTooLong
 
 logger = logging.getLogger(__name__)
+
+
+class _Line(sqla_queue.Queue):
+    """Where SQLAlchemy's pool keeps its connections at rest, and who finds
+    none waits: told of the node's stop, it keeps nobody."""
+
+    shut = False
+
+    def _empty(self) -> bool:
+        empty = super()._empty()
+        if empty and self.shut:
+            raise sqla_queue.Empty          # the wait's own end, before its time
+        return empty
+
+    def end_waits(self) -> None:
+        with self.mutex:
+            self.shut = True
+            self.not_empty.notify_all()
+
+
+class LinePool(QueuePool):
+    _queue_class = _Line
+
+    def end_waits(self) -> None:
+        """db_pool.end_waits, of this pool: who waits is refused now, who asks
+        later gets what is free at once or is refused."""
+        self._pool.end_waits()
 
 
 def make_engine(dsn: str, **kwargs) -> Engine:
@@ -37,7 +65,7 @@ def make_engine(dsn: str, **kwargs) -> Engine:
     counted to, for a session may be closed on another thread than it was
     opened on."""
     engine = create_engine(make_url(dsn).set(drivername="postgresql+psycopg2"),
-                           hide_parameters=True, **kwargs)
+                           hide_parameters=True, poolclass=LinePool, **kwargs)
 
     @event.listens_for(engine, "checkout")
     def _given_out(connection, record, proxy):
@@ -52,12 +80,17 @@ def make_engine(dsn: str, **kwargs) -> Engine:
 
 engine = make_engine(
     settings.database_url,
-    echo=settings.debug,
+    echo=settings.sautium_sql_echo,
     pool_pre_ping=True,  # Verify connections before using
     pool_size=10,
     max_overflow=20,
     pool_timeout=WAIT_S
 )
+
+
+def end_waits() -> None:
+    engine.pool.end_waits()
+
 
 # Create session factory
 SessionLocal = sessionmaker(
@@ -78,20 +111,6 @@ def session_on(conn) -> Session:
     borrowed, so no first-connect probe (and its rollback) runs on it."""
     pool = StaticPool(lambda: conn, reset_on_return=None)
     return Session(bind=Engine(pool, engine.dialect, engine.url), autoflush=False)
-
-
-def get_db() -> Generator[Session, None, None]:
-    """
-    Get database session for dependency injection.
-    Usage with FastAPI:
-        def endpoint(db: Session = Depends(get_db)):
-            ...
-    """
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 @contextmanager

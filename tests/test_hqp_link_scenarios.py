@@ -82,7 +82,7 @@ import pytest
 from fastapi import HTTPException
 
 # The harness and its fixtures — importing it puts backend/ on the path
-from test_hqp_backend import (FakeHqp, _held_by, _item, _picker,  # noqa: F401
+from test_hqp_backend import (FakeHqp, _held_by, _item, _limit, _picker,  # noqa: F401
                               _poked, _queue_stays_in_memory, _wait, _ways_in_by_library, fake,
                               fake_b, listens)
 
@@ -114,23 +114,31 @@ def _seeds() -> list:
 
 
 class _TrackedRLock:
-    """The manager's queue lock, with its owner known (invariant 4)."""
+    """The manager's queue lock, with its owner known (invariant 4), and
+    whether `queue` was another as its owner let it go than as it took it
+    (invariant 12: what others did before and after is not his)."""
 
-    def __init__(self) -> None:
+    def __init__(self, queue=None) -> None:
         self._lock = threading.RLock()
         self.owner: Optional[int] = None
         self._depth = 0
+        self._queue, self._taken = queue, None
+        self.changed: set = set()       # the threads that changed it, till each asks
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         ok = self._lock.acquire(blocking, timeout)
         if ok:
             self.owner = threading.get_ident()
             self._depth += 1
+            if self._depth == 1 and self._queue is not None:
+                self._taken = self._queue.snapshot()
         return ok
 
     def release(self) -> None:
         self._depth -= 1
         if not self._depth:
+            if self._queue is not None and self._queue.snapshot() != self._taken:
+                self.changed.add(self.owner)
             self.owner = None
         self._lock.release()
 
@@ -450,10 +458,12 @@ class World:
             if w.mgr is not None and w.mgr._mutate_lock.owner == me:
                 w.violate("I4: a wait for the build's end holds the queue lock")
             entered = w.rec("wait", link=lid(link), build=watch._builds, ended=watch._ended[0])
+            limit, out = watch._began + hl.BUILD_LIMIT_S + watch.after, None
             try:
                 out = wait_out(watch, until)
             finally:
-                w.rec("waited", link=lid(link), entered=entered)
+                w.rec("waited", link=lid(link), entered=entered, past_limit=(
+                    str(out) == hl.UNFINISHED and hl.time.monotonic() >= limit))
             return out
         mp.setattr(hl.BuildWatch, "wait_out", waited)
 
@@ -604,7 +614,7 @@ class World:
         from routers import player as player_router
         self.settings_router = _picker(self.mp, self.a)
         mgr = self.mgr = PlaybackManager()
-        mgr._mutate_lock = _TrackedRLock()
+        mgr._mutate_lock = _TrackedRLock(mgr.queue)
         mgr.queue.replace([_item(f"E:/Music/A/0{i}.flac", i) for i in range(1, 5)])
         self.mp.setattr(manager_mod, "manager", mgr)
         self.mp.setattr(player_router, "manager", mgr)
@@ -728,7 +738,8 @@ class World:
         if refused:
             for f in (self.a, self.b):
                 f.refuse.update(it.source["path"] for it in items)
-        before = self.mgr.queue.snapshot()
+        changed = self.mgr._mutate_lock.changed
+        changed.discard(threading.get_ident())
         try:
             added, gen = self.mgr.replace_queue(items, play=True,
                                                 archive=lambda: rotated.append(True))
@@ -749,7 +760,7 @@ class World:
         if len(rotated) != (1 if added else 0):
             self.violate(f"I12: {len(rotated)} rotation(s) for a replace that took {added}")
         if refused and not waited and isinstance(self.mgr.active, HqpBackend) and (
-                added or self.mgr.queue.snapshot() != before):
+                added or threading.get_ident() in changed):
             self.violate("I12: a replace HQPlayer refused whole changed the queue")
         self._taken_whole("a replace", items, added, gen)
 
@@ -1244,6 +1255,11 @@ class World:
         for f in (self.a, self.b):
             with f._lock:
                 f._builds.clear()
+        # Nor a start: one HQPlayer took and came to nothing (its build ended
+        # it stopped) is still watched, and a tap on its track is that start
+        if not _wait(lambda: b._attempt is None or not b._attempt.under_way(), timeout=20.0):
+            self.violate("I13: at rest a start of the node's never ended")
+            return False
         link = b._link
         try:
             self.player.jump(self.player.JumpRequest(index=slot))
@@ -1278,7 +1294,9 @@ class World:
         """I6, the other half: the Stop a switch away owed went — unless a
         newer attach superseded it, HQPlayer stopped or played another
         entry meanwhile, stayed silent past the limit or went away, or the
-        node stopped; past a build it did not finish none is owed."""
+        node stopped; past a build it did not finish none is owed. The limit
+        is the wait's own: a build answered after it, on a host that stood
+        still meanwhile, was silent past it all the same."""
         with self._lock:
             log = list(self.log)
         for i, e in enumerate(log):
@@ -1298,6 +1316,8 @@ class World:
                               or (y["entry"] or "").find("/Elsewhere/") >= 0))
                         or (k == "accept" and y["intent"] == "attach" and y["link"][0] == fake)
                         or (k == "build-end" and y["link"][0] == fake and y["how"] != "answered")
+                        or (k == "waited" and x.thread == "hqp-late-stop"
+                            and y["link"][0] == fake and y["past_limit"])
                         or (k == "gone" and y["fake"] == fake))
             if not any(settled(x) for x in log[i + 1:]):
                 self.violate(f"I6: the Stop the switch away (event {e.seq}) owed {fake} never went")
@@ -1703,11 +1723,12 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
     with _a_world(fake, fake_b, monkeypatch) as world:
         _lost_for_good(world)
         link = world.mgr.active._link
-        fake.build("SetFilter", 1.5, answer="last")
+        fake.build("SetFilter", 300.0, answer="last")       # until the test ends it, on any host
         threading.Thread(target=lambda: hb.change_dsp({"filter": "f57", "filter1x": "f57"}),
                          daemon=True).start()
         assert _wait(lambda: (link.build.state or {}).get("unfinished"), timeout=5)
         fake.service["Status"] = 0.15           # heard a little after the silence
+        fake.end_silence(0.35)
         m = len(world.log)
         world.settle(full=True)
         if late:
@@ -1735,6 +1756,59 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
             assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
             assert world._press() and not world.violations, world.violations
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
+
+
+@pytest.mark.parametrize("by", ["another step", "the replace"])
+def test_a_refused_replace_answers_for_its_own_change_of_the_queue(fake, fake_b, listens, monkeypatch, by):
+    """I12: an append that lands while the replace waits its turn is no
+    change of the replace's; the queue changed under the replace's own hold
+    of it is."""
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        mgr, mine = world.mgr, _item("E:/Music/S/900.flac", 900)
+        monkeypatch.setattr(world.rng, "random", lambda: 0.0)               # refused whole
+        monkeypatch.setattr(world, "items", lambda n: [_item("E:/Music/S/901.flac", 901)])
+        if by == "another step":
+            real = mgr.ensure_active
+
+            def gate(*args, **kwargs):          # the replace is on its way, its turn not come
+                monkeypatch.setattr(mgr, "ensure_active", real)
+                t = threading.Thread(target=lambda: mgr.append([mine], "end"))
+                t.start()
+                t.join(10)
+                return real(*args, **kwargs)
+            monkeypatch.setattr(mgr, "ensure_active", gate)
+        else:
+            took = HqpBackend.queue_replace
+
+            def keeps(backend, items, **kwargs):
+                mgr.queue.append([mine])
+                return took(backend, items, **kwargs)
+            monkeypatch.setattr(HqpBackend, "queue_replace", keeps)
+        world.replace()
+        assert mgr.queue.index_of(mine) is not None
+        assert world.violations == ([] if by == "another step" else
+                                    ["I12: a replace HQPlayer refused whole changed the queue"])
+
+
+def test_the_rests_press_is_past_a_start_that_came_to_nothing(fake, fake_b, listens, monkeypatch):
+    """A tap while HQPlayer plays another entry, its SelectTrack and its Play
+    each setting off a build that ends with HQPlayer stopped: the start came
+    to nothing, and the node watches it to its window's end — a stop there
+    is the gap between two entries. A tap on its track meanwhile is that
+    start, nothing sent: no rest yet."""
+    monkeypatch.setattr(hb.diag, "OBSERVE_S", 300.0)            # until the test has seen it
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        b, tap = world.mgr.active, lambda i: world.player.jump(world.player.JumpRequest(index=i))
+        assert tap(2)["ok"] and _wait(lambda: fake.track == 2 and not b._attempt.under_way())
+        for command in ("SelectTrack", "Play"):
+            fake.build(command, 0.01, answer="last", stops=True)
+        assert tap(1)["ok"] and _wait(lambda: not fake._builds and fake.state == int(PlaybackState.STOPPED))
+        n = len(fake.commands)
+        assert tap(1)["ok"] and b._attempt.under_way()
+        assert not {"SelectTrack", "Play"} & {c for c, _ in fake.commands[n:]}
+        monkeypatch.setattr(hb.diag, "OBSERVE_S", time.monotonic() - b._attempt.t0 + 1.0)
+        assert world._press() and not world.violations, world.violations
+        assert fake.state == int(PlaybackState.PLAYING) and fake.track == 1
 
 
 def test_a_loss_for_good_leaves_the_canary_nothing_to_judge_in_step(fake, fake_b, listens,
@@ -1821,7 +1895,8 @@ def test_a_link_closed_while_hqplayer_built_is_nobodys(fake, fake_b, listens, mo
     with _a_world(fake, fake_b, monkeypatch) as world:
         a = world.mgr.active._link
         world.settings_router.put_output_prefs(world.settings_router.OutputPrefs(type="browser"))
-        fake.build("SetFilter", 1.5, answer="last")
+        _limit(monkeypatch, 600.0)
+        fake.build("SetFilter", 300.0, answer="last")       # until the test ends it, on any host
         threading.Thread(target=lambda: hb.change_dsp({"filter": "f57", "filter1x": "f57"}),
                          daemon=True).start()
         assert _wait(lambda: a.build.building() is not None, timeout=3)
@@ -1830,7 +1905,7 @@ def test_a_link_closed_while_hqplayer_built_is_nobodys(fake, fake_b, listens, mo
                      and world.mgr.active._link.port == fake_b.port
                      and len(fake_b.playlist) == 4, timeout=5)
         assert a.state == "closed" and a.build.building() is not None
-        assert _wait(lambda: fake._silent_until <= time.monotonic(), timeout=5)
+        fake.end_silence()
         t0 = time.monotonic()
         world.settle(full=True)
         assert time.monotonic() - t0 < 5.0 and not world.violations, world.violations
@@ -1930,6 +2005,37 @@ def test_bytes_written_after_the_node_stop_break_invariant_5_a_gate_passed_befor
     assert judged(("send", asked), ("answered", asked)) == []
     assert judged(("send", asked), ("bytes", went), ("answered", asked)) == ["I5"]
     assert judged(("send", asked), ("bytes", went), ("bytes-lost", went), ("answered", asked)) == ["I5"]
+
+
+@pytest.mark.parametrize("at_the_limit", [True, False], ids=["at the limit", "before it"])
+def test_the_stop_a_switch_owes_is_given_up_at_the_builds_limit_never_before_it(
+        at_the_limit, fake, fake_b, listens, monkeypatch):
+    """I6 where HQPlayer answers its build after the late Stop's wait ran
+    out — the process stood still across the limit, the answer lay read by
+    nobody (seed 7 under a freezer): no Stop is owed past the limit. One
+    given up before it is the node's fault."""
+    if not at_the_limit:
+        monkeypatch.setattr(hl.BuildWatch, "wait_out", lambda watch, until=None: hl.GaveUp(
+            hl.UNFINISHED, failed=True))
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        world.player.jump(world.player.JumpRequest(index=2))
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 2)
+        watch = world.mgr.active._link.build
+        _limit(monkeypatch, 600.0)              # minutes of the world's clock: no stall ends the build
+        fake.build("SetFilter", 300.0, answer="last")
+        threading.Thread(target=hb.change_dsp, args=({"filter": "f57", "filter1x": "f57"},),
+                         daemon=True, name="scenario-dsp").start()
+        assert _wait(lambda: watch.building() is not None)
+        if at_the_limit:
+            with watch._lock:
+                watch._began -= hl.BUILD_LIMIT_S + watch.after
+        world.mgr.activate(None)
+        assert _wait(lambda: any(e.kind == "waited" and e.thread == "hqp-late-stop"
+                                 for e in list(world.log)))
+        assert _wait(lambda: any(e.kind == "build-end" for e in list(world.log)), timeout=600)
+        assert [e.data["how"] for e in world.log if e.kind == "build-end"] == ["answered"]
+        world._owed_stops()
+        assert [v.partition(":")[0] for v in world.violations] == ([] if at_the_limit else ["I6"])
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):

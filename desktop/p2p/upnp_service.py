@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional, Tuple
 
+from desktop import proxies
 from desktop.p2p.lan_address import default_source, source_toward
 
 logger = logging.getLogger(__name__)
@@ -219,8 +220,8 @@ def answers_as_peer_surface(port: int) -> bool:
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE      # telling surfaces apart, not trusting one
     try:
-        with urllib.request.urlopen(f"https://127.0.0.1:{port}/health",
-                                    context=ctx, timeout=3) as resp:
+        with proxies.opener(urllib.request.HTTPSHandler(context=ctx)).open(
+                f"https://127.0.0.1:{port}/health", timeout=3) as resp:
             health = json.loads(resp.read(65536))
     except (OSError, ValueError, http.client.HTTPException):
         return False

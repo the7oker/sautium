@@ -14,9 +14,14 @@ import unicodedata
 import mb_backend as mb
 from db_pool import db_query
 from canon.identity import PLACEHOLDER_NAMES
+from name_key import name_key
+from streaming.base import norm_key
 from desktop.p2p.mb_slice_queries import joiner_spellings, mb_spelling, name_spellings
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
+
+# An act named as playing another's songs is not the one its name is near
+ANOTHERS_SONGS = re.compile(r"\b(?:tribute|karaoke|cover band)\b", re.I)
 
 # MusicBrainz's special-purpose artists: Various Artists, [anonymous],
 # [data], [dialogue], [no artist], [traditional], [unknown] — the server's
@@ -175,32 +180,42 @@ def _candidates(name: str) -> list:
         # a node without the dump: no name of MusicBrainz's would confirm it
         # (canon.confirm.name_premise), so the binding could only be refuted.
         strong = [cands[0]["mbid"]]
-    seen = {*strong, *SPECIAL_PURPOSE_ARTISTS}
-    for v in _probe_variants(name):
-        for g in _exact_mbids(v):
-            if g not in seen:
-                seen.add(g)
-                strong.append(g)
+    return list(dict.fromkeys(g for g in (*strong, *_respelt_gids(name)) if g not in SPECIAL_PURPOSE_ARTISTS))
+
+
+def _respelt_gids(name: str) -> list:
+    """Who bears `name` written another way: a probe variant, MB's sort form,
+    another joining word, or but for the accents."""
+    gids = [g for v in _probe_variants(name) for g in _exact_mbids(v)]
     # comma-named artists: mb_artist.sort_name IS the "Surname, First" form
     # ("Kaji, Meiko" exactly) — indexed exact probe
     if "," in name:
-        for r in db_query(
-                "SELECT gid::text AS gid FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)",
-                {"q": name.strip()}):
-            if r["gid"] not in seen:
-                seen.add(r["gid"])
-                strong.append(r["gid"])
+        gids += [r["gid"] for r in db_query(
+            "SELECT gid::text AS gid FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)", {"q": name.strip()})]
     # &↔and↔+ whole-entity variants (registered bands spelled with another separator)
-    for g in match_whole_gids(name):
-        if g not in seen:
-            seen.add(g)
-            strong.append(g)
+    gids += match_whole_gids(name)
     # unaccent bridge: ASCII-tagged name → MB's accented canonical (content gates it)
-    for g in _unaccent_gids(name):
-        if g not in seen:
-            seen.add(g)
-            strong.append(g)
-    return strong
+    return gids + _unaccent_gids(name)
+
+
+def bearers(name: str, of) -> set:
+    """Those of the MB artists `of` that `name` is a name of, however it is
+    written: its marks, spaces, case and accents aside. The rest of _candidates
+    only bear one near it: "Bonnie Tylor" says Bonnie Tyler, "Adele Tribute"
+    does not say Adele, and the search cannot tell the two apart — the files
+    must (canon.content._borne_out)."""
+    def letters(n: str) -> str:
+        return norm_key(n) or name_key(n)
+
+    of = {str(g) for g in of}
+    his = of & {*_exact_mbids(name), *_exact_mbids(mb_spelling(name)), *_respelt_gids(name)}
+    if of - his:
+        his |= {r["gid"] for r in db_query("""
+            SELECT a.gid::text AS gid, n.name FROM mb_artist a
+             CROSS JOIN LATERAL (SELECT a.name UNION ALL SELECT al.name FROM mb_artist_alias al WHERE al.artist = a.id) n
+             WHERE a.gid = ANY(%(g)s::uuid[])""", {"g": sorted(of - his)})
+                if letters(r["name"]) == letters(name)}
+    return his
 
 
 # MB's style guide stores apostrophes as U+2019 and hyphens as U+2010, while

@@ -2,7 +2,7 @@
 MusicBrainz-scope Discovery: search the local MB dump and mint a chosen
 artist into phantom entities.
 
-The dump (optional, ~19GB) holds the whole catalog — 2.9M artists, 4.4M
+The dump (optional, ~26 GB) holds the whole catalog — 3.0M artists, 4.7M
 release groups — so a user can search BEYOND their library and stream what
 they find (the built-in YouTube provider needs a title + duration, which
 only materialized phantom entities carry; a lossless provider is not
@@ -14,7 +14,7 @@ user lands on the entity they clicked and streams it.
 Search reuses the canon-era trigram/lower indexes on mb_artist /
 mb_artist_alias / mb_release_group — fuzzy matching costs nothing extra
 (typo "radiohed" finds Radiohead; the alias arm finds "On a Friday").
-mb_recording (39M) is deliberately NOT searched: no name index, and the
+mb_recording (41M) is deliberately NOT searched: no name index, and the
 import unit is the artist slice anyway — the UI scope says "Artist or
 album".
 
@@ -42,6 +42,7 @@ from typing import Optional
 
 import mb_answers
 from db_pool import db_execute, db_query, db_query_one
+from sql_queries import mb_latin_name
 from uuid_utils import normalize
 
 logger = logging.getLogger(__name__)
@@ -260,7 +261,7 @@ _CONFIRM_RETRY_S = 30
 # Every name that begins with the typed text ranks alike, thousands of them for
 # a short one: the one meant is the one with the most records, so the records
 # are counted before the list is cut, never after.
-_ARTIST_SQL = """
+_ARTIST_SQL = f"""
 WITH cand AS (
     SELECT a.id, a.gid::text AS gid, a.name, a.comment,
            GREATEST(similarity(lower(a.name), lower(%(q)s)),
@@ -288,8 +289,10 @@ pool AS (
     FROM top LEFT JOIN records USING (id)
     ORDER BY sim DESC, rg_count DESC, name, id LIMIT %(limit)s
 )
-SELECT t.gid, t.name, t.comment, t.sim, t.rg_count, am.artist_id::text AS local_artist_id
+SELECT t.gid, t.name, {mb_latin_name("m", "t.name")} AS latin,
+       t.comment, t.sim, t.rg_count, am.artist_id::text AS local_artist_id
 FROM pool t
+JOIN mb_artist m ON m.id = t.id
 LEFT JOIN artist_mbids am ON am.mbid = t.gid::uuid
 ORDER BY t.sim DESC, t.rg_count DESC, t.name, t.id
 """
@@ -363,6 +366,7 @@ def search(q: str, limit: int = 20) -> dict:
         "artists": [{
             "gid": r["gid"],
             "name": r["name"],
+            "latin": r["latin"],
             "comment": r["comment"],          # MB disambiguation line
             "rg_count": r["rg_count"],
             "similarity": round(float(r["sim"]), 2),

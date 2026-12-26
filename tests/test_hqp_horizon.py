@@ -612,3 +612,146 @@ def test_a_new_queue_hqplayer_did_not_take_leaves_the_horizon_and_its_landing_to
         read.set()
         prov.land("stream-2")
         b.shutdown()
+
+
+@pytest.mark.parametrize("why", ["a restart", "a track it missed"])
+def test_a_tap_that_waits_for_its_stream_is_not_dropped_by_a_hand_back(fake, lane, monkeypatch, why):
+    """HQPlayer rests stopped; a tap on a streamed slot waits for its bytes
+    ("loading"). HQPlayer restarts, or is to get back a track it missed: the
+    queue handed back before they land would be newer than the tap. They
+    land, and the track tapped plays."""
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    prov, _proxy = lane
+    mgr = _manager(lane, monkeypatch,
+                   [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)] + [_streamed(4)])
+    with fake._lock:
+        fake.state, fake.track = int(PlaybackState.STOPPED), 1
+    b = _attach(mgr)
+    try:
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+        assert b.select(4, "stream-4")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        if why == "a restart":
+            fake.restart()
+        else:
+            with fake._lock:
+                fake.playlist.pop()
+            b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+        n = len(fake.commands)
+        assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 6), fake.commands[n:]
+        assert mgr._latest_status.get("state") == "loading" and b._parked_now() is not None
+        assert b._spot_at() is None, b._spot_at()
+        prov.land("stream-4")
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4
+                     and "/preview/" in fake.playlist[3], timeout=20), (fake.state, fake.track, fake.playlist)
+    finally:
+        prov.land("stream-4")
+        b.shutdown()
+
+
+def test_a_tap_whose_stream_has_landed_is_not_dropped_by_a_hand_back(fake, lane, monkeypatch):
+    """The bytes a tap waited for are in, and its start is on its way: no more
+    a start that waits, not yet one HQPlayer was sent. The queue is due back
+    at HQPlayer, which rests stopped: it waits for that start too."""
+    prov, _proxy = lane
+    mgr = _manager(lane, monkeypatch,
+                   [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)] + [_streamed(4)])
+    with fake._lock:
+        fake.state, fake.track = int(PlaybackState.STOPPED), 1
+    b = _attach(mgr)
+    start, met, go = b._start_parked, threading.Event(), threading.Event()
+
+    def held(park):
+        met.set()
+        assert go.wait(30)
+        start(park)
+    monkeypatch.setattr(b, "_start_parked", held)
+    try:
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+        assert b.select(4, "stream-4")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        with fake._lock:
+            fake.playlist.pop()
+        prov.land("stream-4")
+        assert met.wait(20)
+        n = len(fake.commands)
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
+        b.poke()
+        assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 6), fake.commands[n:]
+        assert "Stop" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
+        go.set()
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 4
+                     and "/preview/" in fake.playlist[3], timeout=20), (fake.state, fake.track, fake.playlist)
+    finally:
+        go.set()
+        prov.land("stream-4")
+        b.shutdown()
+
+
+@pytest.mark.parametrize("at_hqplayer", ["playing", "stopped"])
+def test_a_new_order_while_a_tap_waits_for_its_stream_leaves_the_tap(fake, lane, monkeypatch, at_hqplayer):
+    """A tap on a streamed slot waits for its bytes ("loading"), and a new
+    order of the queue is made: the slot it is planned around is the one that
+    waits, not one HQPlayer reads. Nothing goes to HQPlayer for it, and the
+    track tapped plays as its bytes land, in the new order."""
+    prov, _proxy = lane
+    items = [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)] + [_streamed(4)]
+    if at_hqplayer == "playing":
+        mgr, b = _playing((lane, monkeypatch), fake, monkeypatch, items)
+    else:
+        mgr = _manager(lane, monkeypatch, items)
+        with fake._lock:
+            fake.state, fake.track = int(PlaybackState.STOPPED), 1
+        b = _attach(mgr)
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+    pr = _routes_on(monkeypatch, mgr)
+    try:
+        assert b.select(4, "stream-4")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        n = len(fake.commands)
+        pr.reorder(pr.ReorderRequest(order=["track-2", "track-1", "stream-4", "track-3"]))
+        assert "Stop" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
+        prov.land("stream-4")
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track == 3
+                     and "/preview/" in fake.playlist[2] and b._mirror == "step", timeout=20), (
+            fake.state, fake.track, fake.playlist, b._mirror)
+        assert [u.rsplit("/", 1)[-1] for u in fake.playlist if "/preview/" not in u] == [
+            "02.flac", "01.flac", "03.flac"], fake.playlist
+    finally:
+        prov.land("stream-4")
+        b.shutdown()
+
+
+@pytest.mark.parametrize("road", ["reach_changed", "rebind_files"])
+def test_a_tap_that_waits_for_a_stream_goes_on_its_file_once_that_is_here_again(fake, lane, monkeypatch, road):
+    """Track 3's folder is away: it opens as a stream still to come, and a tap
+    on it waits. Its file is here again — its folder back, or found by the end
+    of a scan — before any stream landed: the tap goes on the file at once."""
+    from playback import queue as queue_mod, substitute
+    here = []
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        substitute._stream_play(it) if it.track_id == "track-3" and not here else None for it in items])
+    monkeypatch.setattr(queue_mod, "rebind_origins", lambda items: [None] * len(items))
+    monkeypatch.setattr(queue_mod, "_file_lengths", lambda items: {})
+    prov, _proxy = lane
+    files = [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2, 3)]
+    mgr = _manager(lane, monkeypatch, files)
+    mgr, b = _playing(mgr, fake, monkeypatch, files)
+    try:
+        assert b.select(3, "track-3")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        assert mgr.queue.item_at(3).opener()["kind"] == "pending" and fake.track == 1
+        park = b._parked_now()
+        getattr(mgr, road)()                    # nothing here changed: the tap waits on
+        n = len(fake.commands)
+        assert _wait(lambda: sum(c == "Status" for c, _ in fake.commands[n:]) >= 3), fake.commands[n:]
+        assert park is not None and b._parked_now() is park, b._parked_now()
+        here.append(1)
+        getattr(mgr, road)()
+        assert mgr.queue.item_at(3).opener()["kind"] == "file"
+        assert _wait(lambda: fake.track == 3 and fake.state == int(PlaybackState.PLAYING), timeout=20), (
+            mgr._latest_status, fake.playlist)
+        assert b._parked is None and fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3)]
+    finally:
+        prov.land("track-3")
+        b.shutdown()

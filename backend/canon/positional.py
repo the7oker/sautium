@@ -56,9 +56,9 @@ import psycopg2.extras
 
 import mb_answers
 import mb_backend
-from canon import confirm
+from canon import confirm, versions
 from canon.match import SPECIAL_PURPOSE_ARTISTS
-from db_pool import db_execute, db_query, get_conn
+from db_pool import db_execute, db_query, db_query_one, get_conn
 from discography import base_title
 from record_sig import MATCHER_VERSION
 
@@ -93,7 +93,7 @@ def _norm(col: str) -> str:
 # A group the AI canon gave holds none: a judgment, which a sure fit
 # replaces (`musicbrainz_id` is this tier's own group alone). An artist's
 # loose tracks are no release: never a copy of this tier's (SINGLES-1).
-_COPIES_SQL = """
+_COPIES_SQL = f"""
 WITH al AS (
     SELECT id, CASE WHEN mb_match_confidence = 'positional' THEN musicbrainz_id END AS musicbrainz_id
       FROM albums
@@ -140,8 +140,8 @@ SELECT f.v, f.album_id::text AS album_id, a.title, a.catalog_number, av.position
        CASE WHEN count(DISTINCT f.barcode) = 1
              AND count(*) FILTER (WHERE f.barcode IS NULL AND f.tbl = 'media_files') = 0
             THEN min(f.barcode) END AS barcode,
-       who.cands, prim.artist
-  FROM f JOIN ok ON ok.v = f.v
+       who.cands, prim.artist, {versions.of_track()}
+  FROM f JOIN ok ON ok.v = f.v JOIN tracks t ON t.id = f.track_id
   JOIN al ON al.id = f.album_id JOIN albums a ON a.id = f.album_id JOIN album_variants av ON av.id = f.v
   JOIN who ON who.v = f.v LEFT JOIN prim ON prim.v = f.v
  GROUP BY f.v, f.album_id, a.title, a.catalog_number, av.positional_asked, al.musicbrainz_id,
@@ -210,6 +210,15 @@ SELECT fit.v, fit.rel, (SELECT md.position FROM mb_medium md WHERE md.id = fit.m
        GREATEST(similarity({_norm('rg.name')}, c.atitle), similarity({_norm('rg.name')}, c.abase)) AS namesim
   FROM fit JOIN mb_release r ON r.id = fit.rel JOIN mb_release_group rg ON rg.id = r.release_group
   JOIN _pcopies c ON c.v = fit.v
+  -- an album without its voices lasts as long as the album: what one of the
+  -- two says of all its tracks, the other must say somewhere
+  JOIN LATERAL (SELECT CASE WHEN {_norm('r.name')} IN (c.atitle, c.abase) THEN 0   -- one name: what it calls its songs the copy says too
+                            ELSE bit_and({versions.claims('mt.name')} | {versions.album_claims('r.name')}) END AS claims,
+                       bit_or({versions.says("concat_ws(' ', rc.name, rc.comment, mt.name, md.name)")})
+                       | {versions.release_says('r', 'rg')} AS says
+                  FROM mb_medium md JOIN mb_track mt ON mt.medium = md.id JOIN mb_recording rc ON rc.id = mt.recording
+                 WHERE md.release = fit.rel AND (fit.med IS NULL OR md.id = fit.med)
+                   AND NOT coalesce(mt.is_data_track, false)) x ON {versions.same('c', 'x', '0')}
 """
 
 
@@ -220,16 +229,18 @@ def _catno(value):
 def load_copies(cur, copies) -> None:
     """The copies asked, as _CANDIDATES_SQL, _FITS_SQL and _NAMED_SQL read
     them (TEMP _pcopies): each copy's lengths, candidate artists, title (with
-    the edition-stripped base, as resolve_artist's _abase keeps it) and
-    witnesses. `copies`: dicts with v, durs, cands, title, barcode and
-    catalog_number."""
+    the edition-stripped base, as resolve_artist's _abase keeps it),
+    witnesses and the versions its files name (canon.versions). `copies`:
+    dicts with v, durs, cands, title, barcode, catalog_number, claims and
+    says."""
     cur.execute("""CREATE TEMP TABLE _pcopies (v int PRIMARY KEY, durs float8[], cands uuid[], title text,
-                                                atitle text, abase text, barcode text, catno text)
+                                                atitle text, abase text, barcode text, catno text,
+                                                claims int, says int)
                    ON COMMIT DROP""")
     psycopg2.extras.execute_values(cur, "INSERT INTO _pcopies VALUES %s", [
         (c["v"], c["durs"], c["cands"], c["title"] or "", None, base_title(c["title"] or ""),
-         c["barcode"], _catno(c["catalog_number"])) for c in copies],
-        template="(%s, %s, %s::uuid[], %s, %s, %s, %s, %s)")
+         c["barcode"], _catno(c["catalog_number"]), c["claims"], c["says"]) for c in copies],
+        template="(%s, %s, %s::uuid[], %s, %s, %s, %s, %s, %s, %s)")
     cur.execute(f"UPDATE _pcopies SET atitle = {_norm('title')}, "
                 f"abase = coalesce(nullif({_norm('abase')}, ''), {_norm('title')})")
 
@@ -267,13 +278,13 @@ def named_releases(cur) -> dict:
 
 # The rule's own version, in every digest: a change to the tolerances or to
 # decide asks every copy it abstained on again. Bump it with any such change.
-RULE_VERSION = 1
+RULE_VERSION = 2
 
 
 def _digest(copy: dict, mb_data: str, siblings: list) -> str:
     parts = [str(RULE_VERSION), mb_data, ",".join(copy["cands"]), ",".join(f"{d:.2f}" for d in copy["durs"]),
              copy["barcode"] or "", _catno(copy["catalog_number"]) or "", copy["title"] or "",
-             copy["album_rg"] or "", ",".join(map(str, siblings))]
+             copy["album_rg"] or "", f"{copy['claims']}/{copy['says']}", ",".join(map(str, siblings))]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()
 
 
@@ -399,7 +410,8 @@ def _confirmed(copy: dict, pick: dict, asks) -> object:
     """On a node without the dump: the release as MusicBrainz answers it —
     filed under the group the slice said, credited to a candidate artist, and
     its tracklist (the picked medium's, for a medium; data tracks are no
-    positions) still fitting the copy within 2 s. WAIT while the answer is
+    positions) still fitting the copy within 2 s, and neither without the
+    voices the other has (canon.versions). WAIT while the answer is
     missing; False when it refutes the slice."""
     rel = confirm.release(pick["rel_mbid"], asks)
     if rel is confirm.WAIT:
@@ -417,6 +429,22 @@ def _confirmed(copy: dict, pick: dict, asks) -> object:
         return False
     if any(t.get("length_ms") is None or abs(t["length_ms"] / 1000.0 - d) > OTHER_TOL
            for t, d in zip(tracks, copy["durs"])):
+        return False
+    if not db_query_one(f"""
+            SELECT {versions.same('c', 'x', '0')} AS ok
+              FROM (SELECT CAST(%(claims)s AS int) AS claims, CAST(%(says)s AS int) AS says) c,
+                   (SELECT CASE WHEN %(named)s THEN 0
+                                ELSE bit_and({versions.claims('v.title')} | {versions.album_claims('CAST(%(release)s AS text)')}) END AS claims,
+                           bit_or({versions.says("concat_ws(' ', v.title, v.recording_title)")}
+                                  | {versions.heard_of('CAST(v.recording AS uuid)')})
+                           | {versions.says('CAST(%(about)s AS text)')} AS says
+                      FROM unnest(CAST(%(titles)s AS text[]), CAST(%(names)s AS text[]), CAST(%(recs)s AS text[]))
+                           AS v(title, recording_title, recording)) x""",
+                        {"claims": copy["claims"], "says": copy["says"], "release": rel.data.get("title") or "",
+                         "named": bool(confirm.named_as(rel.data, [copy["title"]])),
+                         "about": confirm.release_words(rel.data), "titles": [t["title"] or "" for t in tracks],
+                         "names": [t.get("recording_title") for t in tracks],
+                         "recs": [t["recording"] for t in tracks]})["ok"]:
         return False
     return [t["recording"] for t in tracks]
 

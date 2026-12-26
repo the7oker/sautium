@@ -40,6 +40,16 @@ def fresh():
     diag._run_key = None
 
 
+@pytest.fixture(autouse=True)
+def no_follower_left():
+    """A log's follower wakes the poller as its last act, and its test goes
+    on at that: the next one's advance found it alive and was not followed."""
+    yield
+    if diag._follower is not None:
+        diag._follower.stop()
+        assert _wait(lambda: not diag._follower.alive())
+
+
 # -- the verdict ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", TRACES, ids=lambda p: p.stem)
@@ -747,7 +757,8 @@ def test_a_log_gone_or_cut_leaves_an_advance_to_its_deadline_with_one_line(tmp_p
     log.write_text("I 2001/05/06 10:00:09 rotated\n", encoding="utf-8")     # cut, or another file there
     for _ in range(3):
         cut.follower.wake()
-    assert _wait(lambda: cut.snapshot()["advance"]["log"] == "lost")
+    # its line is the follower's last word, said after the state
+    assert _wait(lambda: cut.snapshot()["advance"]["log"] == "lost" and not cut.follower.alive())
     assert cut.end is None and caplog.text.count(f"attempt {cut.id}") == 1
 
 

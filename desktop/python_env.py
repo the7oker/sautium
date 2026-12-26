@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import zipfile
 from pathlib import Path
 from typing import Optional, Callable
@@ -29,25 +30,41 @@ def get_python_dir() -> Path:
 PROJECT_PTH = "sautium-project.pth"
 
 
-def ensure_project_pth() -> None:
-    """Put the backend dir and the project root on the embedded interpreter's
-    sys.path. Its `python312._pth` pins the path to the interpreter's own
-    dirs — the current directory and PYTHONPATH are ignored — so neither
-    `python -m backup` run from backend/ nor the backend's own `desktop.*`
-    imports resolve by themselves (the backend has ridden on routers/sync.py
-    inserting the project root at import time). A .pth in site-packages is
-    the one place a ._pth interpreter still takes extra paths from; entries
-    are relative to the site-packages dir, so the checkout can move.
-    Idempotent; a no-op for a non-embedded interpreter."""
+def _own_site() -> Optional[Path]:
+    """The site-packages of the interpreter the backend runs on, where it is
+    this install's alone: Windows' embedded one, or the runtime a Mac's
+    bootstrap laid beside the tree. None for a developer's own Python."""
     python_dir = get_python_dir()
-    site = python_dir / "Lib" / "site-packages"
-    if not list(python_dir.glob("python*._pth")) or not site.is_dir():
+    if list(python_dir.glob("python*._pth")):
+        site = python_dir / "Lib" / "site-packages"
+        return site if site.is_dir() else None
+    from desktop.config_manager import get_data_dir
+    if Path(sys.prefix).resolve() == (get_data_dir() / "runtime").resolve():
+        return Path(sysconfig.get_path("purelib"))
+    return None
+
+
+def ensure_project_pth() -> None:
+    """Put the backend dir and the project root on the sys.path of the
+    install's own interpreter. The embedded one's `python312._pth` pins the
+    path to the interpreter's own dirs — the current directory and PYTHONPATH
+    are ignored — so neither `python -m backup` run from backend/ nor the
+    backend's own `desktop.*` imports resolve by themselves (the backend has
+    ridden on routers/sync.py inserting the project root at import time); a
+    .pth in site-packages is the one place it still takes extra paths from.
+    On a Mac the launcher gives the backend PYTHONPATH, and a command typed by
+    hand has none: every one of them ended on "No module named 'desktop'"
+    (until 2026-12-26). Entries are relative to the site-packages dir, so the
+    checkout can move. Idempotent."""
+    site = _own_site()
+    if site is None:
         return
-    content = "..\\..\\..\\backend\n..\\..\\..\n"
+    root = os.path.relpath(get_python_dir().parent, site)
+    content = f"{os.path.join(root, 'backend')}\n{root}\n"
     path = site / PROJECT_PTH
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
-        logger.info("Wrote %s (backend + project root on the embedded sys.path)", path.name)
+        logger.info("Wrote %s (backend + project root on the backend interpreter's sys.path)", path.name)
 
 
 # The model stack lives beside the runtime, never in it (FIRST-RUN-1): the
@@ -230,7 +247,7 @@ def _enable_site_packages(python_dir: Path) -> None:
 # do before pip is installed (its ._pth ignores PYTHONPATH).
 _PIP_FROM_WHEEL = ("import sys; sys.path.insert(0, sys.argv[1]); "
                    "from pip._internal.cli.main import main; "
-                   "sys.exit(main(['install', '--no-index', '--quiet', '--disable-pip-version-check', "
+                   "sys.exit(main(['install', '--isolated', '--no-index', '--quiet', '--disable-pip-version-check', "
                    "'--no-warn-script-location', sys.argv[1]]))")
 
 

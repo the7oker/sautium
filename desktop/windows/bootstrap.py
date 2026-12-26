@@ -333,7 +333,9 @@ def clone_tree(report: Callable[[str], None]) -> bool:
     not reach GitHub left the bundled copy here, and the launcher then filled
     it with the PostgreSQL, Python and audio tools it downloads beside the
     tree, which a fresh clone into an empty folder would throw away. init +
-    fetch + checkout overwrites the tracked files and touches nothing else.
+    fetch + checkout overwrites the tracked files; what the copy has under its
+    own folders and the release has not goes (updater._clear_the_copy), and
+    nothing else is touched.
 
     Not fatal: an install with no network, or none signed, runs from the
     bundled copy."""
@@ -420,17 +422,19 @@ def give_data_back() -> None:
 
 
 def pip_install(args: list, report: Callable[[str], None]) -> None:
-    """pip's `install`. One that could not reach the packages ends by "No
-    matching distribution found", as if there were none: that it did not
-    connect it says before, once a try, and that is what is told. A try that
-    failed once before another trouble (a full disk) is not."""
+    """pip's `install`, deaf to what the person set for their own pip
+    (PIP_REQUIRE_VIRTUALENV, an index, --user). One that could not reach the
+    packages ends by "No matching distribution found", as if there were none:
+    that it did not connect it says before, once a try, and that is what is
+    told. A try that failed once before another trouble (a full disk) is
+    not."""
     said = []
 
     def heard(line: str) -> None:
         said.append(line)
         report(line)
     try:
-        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--disable-pip-version-check", *args], heard, launcher_env())
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", *args], heard, launcher_env())
     except RuntimeError as exc:
         unanswered = any("Retrying (Retry(" in line for line in said)
         if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line

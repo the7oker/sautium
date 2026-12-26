@@ -631,7 +631,8 @@ def test_a_completed_dump_load_forgets_the_refutations_and_the_pause(node, monke
     monkeypatch.setattr(mb_dump_load, "latest_version", lambda: "20261104-002222")
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
     monkeypatch.setattr(mb_dump_load, "expected_sha256", lambda version, archive: "")
-    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(
+        (tmp_path / archive).touch() or tmp_path / archive))
     monkeypatch.setattr(mb_dump_load, "stream_load", lambda archive, version, cb, **kw: None)
     monkeypatch.setattr(genres, "refresh_album_mb_genres", lambda cb: None)
     monkeypatch.setattr(mb_dump_load, "VERSION_PATH", str(tmp_path / "VERSION"))

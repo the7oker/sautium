@@ -1740,7 +1740,9 @@ def _read_web(url: str, cap: int = 2 * 1024 * 1024) -> list:
     import requests
     chunks: deque = deque()
     size = 0
-    with requests.get(url, timeout=5, stream=True) as r:
+    with requests.Session() as session:
+        session.trust_env = False           # a LAN address: past any proxy (desktop/proxies.py)
+        r = session.get(url, timeout=5, stream=True)
         r.raise_for_status()
         for chunk in r.iter_content(65536):
             chunks.append(chunk)

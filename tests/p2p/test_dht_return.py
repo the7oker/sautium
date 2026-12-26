@@ -38,16 +38,18 @@ def _table(nodes) -> bytes:
 
 class Net:
     """What the machine's network does: an address held, names, a line.
-    `silent`: the names nobody answers, their askers held until `release`."""
+    `silent`: the names nobody answers, their askers held until `release`.
+    `still`: the asker of now is through, or stands at a silent name."""
 
     def __init__(self, address=True, names=True, line=True, slow=False, silent=()):
         self.address, self.names, self.line, self.slow, self.silent = address, names, line, slow, set(silent)
-        self.asked, self.release = [], threading.Event()
+        self.asked, self.release, self.still = [], threading.Event(), None
         self.unheard_move = False                          # an address moved, and libtorrent has not heard it
 
     def lookup(self, host, port, *_a, **_kw):
         self.asked.append(host)
         if host in self.silent:
+            self.still.set()
             self.release.wait(10)
         if not (self.address and self.names):
             raise socket.gaierror(-3, "Temporary failure in name resolution")
@@ -125,6 +127,30 @@ def lab(monkeypatch):
     """(net, store) -> a service on them, the node's keys at no spacing, its
     window 0.2 s, and the session it makes."""
     def make(net, store=None):
+        class Thread(threading.Thread):
+            """The one that asks the routers' names: what the network
+            answers at once is there before the loop goes on, and the loop's
+            clock stood meanwhile — however late the host runs the thread,
+            the windows are spent on a silent name alone."""
+
+            def start(self):
+                if self.name != "dht-router-names":
+                    return super().start()
+                loop = asyncio.get_running_loop()
+                clock, began = loop.time, loop.time()
+                self.still = net.still = threading.Event()
+                super().start()
+                assert self.still.wait(10)
+                stood = clock() - began
+                loop.time = lambda: clock() - stood
+
+            def run(self):
+                try:
+                    super().run()
+                finally:
+                    if self.name == "dht-router-names":
+                        self.still.set()
+        monkeypatch.setattr(dht_service, "threading", SimpleNamespace(Thread=Thread))
         monkeypatch.setattr(dht_service, "lt", SimpleNamespace(
             session_params=lambda settings: SimpleNamespace(settings=settings, dht_state=None),
             read_session_params=lambda buf: SimpleNamespace(dht_state=_nodes(buf)),
@@ -431,6 +457,7 @@ def test_a_word_during_the_last_name_has_the_names_asked_once_more(lab, monkeypa
     def lookup(host, *a, **kw):
         if host == last and not over.is_set():
             net.asked.append(host)
+            net.still.set()
             over.wait(10)
             raise socket.gaierror(-3, "Temporary failure in name resolution")
         return net.lookup(host, *a, **kw)

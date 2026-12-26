@@ -361,8 +361,8 @@ class WaitedPool(LivePool):
 
     @contextmanager
     def waits_in_server(self, conn):
-        """For the block, `conn` waits there for a lock another session may
-        keep for hours. The pool's close waits for the statement of every
+        """For the block, `conn` may wait there for a lock another session
+        keeps for hours. The pool's close waits for the statement of every
         connection, and the lock's request would outlive this process."""
         pid = conn.info.backend_pid
         with self._turns:

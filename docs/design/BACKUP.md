@@ -33,7 +33,7 @@ three products sharing one file toolkit.
 
 - Sautium is not a cloud backup client. It writes files; where they go
   (external disk, restic/Kopia, object storage) is the user's choice.
-- No backup of the MusicBrainz layer (`mb_*`, 22 GB) or the ListenBrainz
+- No backup of the MusicBrainz layer (`mb_*`, 26 GB) or the ListenBrainz
   statistics layer (`lb_*`): both are re-loadable from their dumps or
   refilled by P2P slices, and the same on every node.
 - No backup of re-creatable state: model cache, transcode cache, TLS
@@ -527,10 +527,11 @@ from the sketch above, each for a reason found while building:
   (`dump_common.change_place`), and each file of the migration runner. A load
   waits with the old table whole and in use, its new one beside it, and its
   row says so; the node's stop ends the wait
-  (`db_pool.WaitedPool.waits_in_server`). A Delete of a database does not wait: it is
-  refused with the reason (`dump_common.empty_tables`). The tables a load
-  fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are in no backup:
-  neither read, nor locked, nor carried.
+  (`db_pool.WaitedPool.waits_in_server`), as it ends one for anybody else who
+  reads the table (DUMP-ROOM-1). A Delete of a database does not wait for a
+  backup: it is refused with the reason (`dump_common.empty_tables`). The
+  tables a load fills beside its own (`node_backup.WORKING_TABLE_LIKES`) are
+  in no backup: neither read, nor locked, nor carried.
 - **`mb_*` and `lb_*` data are excluded** (`--exclude-table-data`, each
   table by name; `library_left_out`, which a scan makes again, with them since
   2026-12-23), the slice ledgers and caches included: MusicBrainz facts
@@ -640,7 +641,10 @@ from the sketch above, each for a reason found while building:
   database before the swap, makes it read as the machine it lands on, and
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
-    `listenbrainz.db_version`) is removed — its tables never ride — with
+    `listenbrainz.db_version`) is removed, the record of a load that was
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, and the
+    version whose archive was no good on that machine
+    (`node_backup.DUMP_REFUSED`), with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that
@@ -703,9 +707,11 @@ from the sketch above, each for a reason found while building:
   the line a paused run prints names it; with no flag, the weekly task's
   contract, it waits. A person's backup that comes while the weekly one
   waits takes its place (the design session's answer, 2026-12-01, B-244):
-  it cancels that one's wait (`pg_cancel_backend` on the session the
-  catalogue shows holding the making's lock and asking for the playback
-  lock) under a lock of its own held to its end (`SUPERSEDE_LOCK_KEY`); the
+  it cancels that one's wait (`pg_cancel_backend` on the session that holds
+  the making's lock and calls itself paused, which it does before it says so,
+  since 2026-12-25) under a lock of its own held to its end
+  (`SUPERSEDE_LOCK_KEY`), which the wait's own statement reads first, for the
+  server drops a cancel that comes before the statement (B-650); the
   weekly maker — at its wait, or at its next read should the music have
   stopped meanwhile — removes its part, lets the making's lock go, waits for
   the person's backup to end and names its file as its own result, which
@@ -721,16 +727,25 @@ from the sketch above, each for a reason found while building:
   one statement a read (autocommit: the lock goes with it, since 2026-12-01),
   blocks in the server until the holder releases, an event rather than a
   poll, and a backend that dies takes the lock with it, so no stale flag
-  can ever hang a backup. A cancel aborts a blocked wait by cancelling the
-  statement. pg_dump keeps its snapshot across the pause.
+  can ever hang a backup. A Cancel ends that wait whenever it comes, before
+  the wait too (next item). pg_dump keeps its snapshot across the pause.
 - **A Cancel ends the backup whatever it waits for** (since 2026-12-25,
   B-645). `node_backup.CancelToken` holds the flag the writer reads between
   blocks and the calls that end the step under way: `pg_dump` is killed, and
   the job's sessions in the database — the snapshot's and `pg_dump`'s, which
   carry a name of that one job — are ended there, for a client killed while
-  its session waits for a lock leaves the session waiting. The node's stop is
-  the same Cancel, and waits for the job's end (`backup_job`), as the
-  launcher's does for the jobs it runs.
+  its session waits for a lock leaves the session waiting. The hold's waits
+  (`PlaybackHold`: for the music, for the other maker) hear the Cancel
+  themselves: `load_meter.LockSession` waits for the server's answer and for
+  a word that stays said (`StopWord`), together, and ends its session in the
+  server afterwards. Until then a Cancel said between "paused" and the wait
+  found no statement to end, and the backup stood until the music ended
+  (B-650). The playback signal and the launcher's follower of it wait the
+  same way for their own stop. The node's stop is the same Cancel, and waits
+  for the job's end (`backup_job`), as the launcher's does for the jobs it
+  runs. A Ctrl-C in a backup made by hand ends its sessions the same way
+  (DUMP-ROOM-1): one that came in the wait for the music left the making's
+  lock held until the music ended, and every backup of the node refused.
 - **Launcher and CLI only — no Web UI (2026-09-14; a Web UI "Back up now"
   again since 2026-11-19, below).** A browser cannot
   receive a 3 GB file and the password that then keyed it belonged where
@@ -766,7 +781,9 @@ from the sketch above, each for a reason found while building:
   embedded Windows interpreter (`python312/`) ignores the current directory
   and PYTHONPATH (`python312._pth`), so the launcher provisions
   `Lib/site-packages/sautium-project.pth` with `backend/` and the project
-  root (`python_env.ensure_project_pth`, every start) — which is also what
+  root (`python_env.ensure_project_pth`, every start; since 2026-12-26 on a
+  Mac too, in its own `runtime`, where a command typed by hand had no
+  PYTHONPATH and ended on "No module named 'desktop'") — which is also what
   makes the backend's own `desktop.*` imports explicit there instead of a
   side effect of `routers/sync.py`.
 - **The weekly task's contract** (the maintainer's own scheduled script):
@@ -798,7 +815,8 @@ create|inspect|restore|selftest` in the container (`docker compose run
 --rm --no-deps backend python -m backup restore /app/data/backup/<file>
 [--db music_ai_test] [--replace]` — `--identity` went with v2: the identity
 folder is completed always, from its own key's backup alone) or on the launcher's
-interpreter (`python312\python.exe -m backup …` from `backend/`).
+interpreter (`python312\python.exe -m backup …` from `backend/`, a Mac's
+`~/.local/share/Sautium/runtime/bin/python3 -m backup …` since 2026-12-26).
 Tests: `tests/test_node_backup.py` (the seed's HKDF key, round trip,
 manifest-first, another identity's backup refused before any unwrap, a
 retired seed, a v1 file refused with its words, edited header, flipped

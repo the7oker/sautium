@@ -16,16 +16,20 @@ signed release off HEAD's history — a rewritten one — is refused, and only a
 reinstall moves to it; two signed releases that continue the same one apart
 are a fork, and nothing above their common release is taken. Nothing is
 purged. The bootstraps' first clone walks the chain from the installer's own
-release and list (`install-release`, below).
+release and list (`install-release`, below); the bundled copy a bootstrap
+laid where that clone could not be made becomes a checkout at the first check
+that reaches origin (`_adopt_copy`).
 
 scripts/release.py, the maintainer's tool, walks the chain with the same
 `walk_chain` from its recorded floor, so it can never accept a release
 launchers refuse, nor refuse one they take.
 
-After update: run pending DB migrations, restart backend+tracker. Dependency
+After update: run pending DB migrations, restart the backend. Dependency
 installs are not done here — see perform_update.
 """
 
+import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -37,6 +41,8 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
+import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,7 +53,8 @@ try:
 except ImportError:         # Windows
     fcntl = None
 
-from desktop import release_verify
+from desktop import proxies, release_verify
+from desktop.build_common import PAYLOAD_ROOTS
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +63,9 @@ logger = logging.getLogger(__name__)
 # before it fetches, so an installed node follows the move on its own — the
 # last commit on the old repository carries this very code. Any other origin
 # (a fork, a mirror) is left alone.
+REPOSITORY = "https://github.com/the7oker/sautium.git"
 ORIGIN_MOVES = {
-    "github.com/the7oker/ai.djai": "https://github.com/the7oker/sautium.git",
+    "github.com/the7oker/ai.djai": REPOSITORY,
 }
 
 # A release is fetched only once its tag has verified. Origin's tag names are
@@ -86,6 +94,19 @@ FLOOR = (0, 1, 1)
 
 class UpdateError(RuntimeError):
     """git failed on the way to origin's releases (no network, no origin)."""
+
+
+class ToldAsItIs(UpdateError):
+    """One whose text is the window's."""
+
+
+class NotARelease(ToldAsItIs):
+    """The bundled copy this tree is states a version origin holds no signed
+    release of: a build of somebody's own, or a release taken back."""
+
+
+class DiskFull(ToldAsItIs):
+    """git had no room for what it fetched or wrote."""
 
 
 class TreeCut(UpdateError):
@@ -186,6 +207,10 @@ def survey_button(survey: Survey) -> Optional[str]:
 
 
 NOTHING_SIGNED_YET = "No signed release has been published yet."
+CHECK_FAILED = "Couldn't look for a new release. Check the internet connection, then press Check for Updates."
+DISK_FULL = "Couldn't look for a new release: the disk is full. Free some space, then press Check for Updates."
+NOT_A_RELEASE = ("This copy is not a signed release, so it can't update itself. "
+                 "A newer installer from sautium.net replaces it.")
 
 
 def _git() -> str:
@@ -213,28 +238,82 @@ def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30,
     return result
 
 
-def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"",
-               timeout: int = 60, flushed: bool = False) -> subprocess.CompletedProcess:
+def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"", timeout: int = 60,
+               flushed: bool = False, road: Optional[dict] = None) -> subprocess.CompletedProcess:
     """A git command whose output stays the bytes git wrote: a signature
     covers a tag object byte for byte, and a text decode may alter it.
     `flushed`: what it wrote under .git — objects, index, refs — is on the
-    disk when it ends, which git does not see to by itself."""
+    disk when it ends, which git does not see to by itself. `road`: it goes
+    to origin, by this of proxies.for_child's (_ask_origin)."""
     if cwd is None:
         from desktop.utils import get_project_root
         cwd = str(get_project_root())
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
     own = ["-c", "core.fsync=all"] if flushed else []
+    if road is not None:
+        # In the environment, never on the command line, which every account
+        # of the machine can read: a proxy's address may hold a password
+        kwargs["env"] = dict(os.environ, **road)
+        if sys.platform == "win32":
+            # The bundled git verifies through Windows (schannel is its only
+            # TLS), and by itself refuses a certificate whose revocation
+            # nobody answers for, which the node's other clients never ask:
+            # what an antivirus or an office that reads TLS signs
+            own += ["-c", "http.schannelCheckRevoke=best-effort"]
     with subprocess.Popen([_git(), *own, *args], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, **kwargs) as proc:
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             _end(proc)
-            raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
+            raise UpdateError(f"git {args[0]} gave no answer in {timeout:.0f} s") from exc
         except BaseException:
             _end(proc)
             raise
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+# The road to origin that answered last. A check asks origin several times: one
+# whose proxy refuses git, or is gone, goes round it once, not at each.
+_answered: Optional[dict] = None
+
+
+def _ask_origin(args: List[str], cwd: Optional[str], stdin: bytes = b"", *, timeout: int,
+                patience: Optional[int] = None, flushed: bool = False) -> subprocess.CompletedProcess:
+    """A git command that goes to origin: by the system's proxy, and where
+    that fails once more without it, as every launcher before 0.3.22 asked. A
+    proxy that takes no git, or one a program that is gone left in the
+    settings, must not end the updates that arrive past it. Both within
+    `timeout`, the first road within `patience` of it: a fetch, which may be
+    long, has none, for it goes by a road that has just answered. Where
+    neither does, the first one's word is the one told."""
+    global _answered
+    roads = proxies.for_child(_origin(cwd))
+    if _answered == roads[-1]:
+        roads.reverse()
+    over = time.monotonic() + timeout
+    said = None
+    for road in roads:
+        left = over - time.monotonic()
+        if left <= 0:
+            break
+        if patience and road is not roads[-1]:
+            left = min(left, patience)
+        try:
+            answer = _git_bytes(args, cwd, stdin, left, flushed=flushed, road=road)
+        except UpdateError as exc:
+            answer = exc
+        if isinstance(answer, subprocess.CompletedProcess) and answer.returncode == 0:
+            if said is not None:
+                logger.info(f"git goes to origin {'by' if road else 'without'} the system's proxy: "
+                            "the other road failed")
+            _answered = road
+            return answer
+        said = said or answer
+    _answered = None
+    if isinstance(said, UpdateError):
+        raise said
+    return said
 
 
 def _end(proc: subprocess.Popen) -> None:
@@ -321,11 +400,35 @@ def _move_tree(args: List[str], release: Release, cwd: Optional[str] = None) -> 
 def _strike_off(mark: Path, cwd: Optional[str]) -> None:
     """The move is whole, or undone. Its files go onto the disk before the
     mark goes: git leaves them in the system's cache, and a power cut in the
-    next seconds would leave them empty with nothing to say so."""
+    next seconds would leave them empty with nothing to say so. Before it, too,
+    a first checkout clears what is left of the copy it was laid over."""
     move = json.loads(mark.read_text(encoding="utf-8"))
     tree = _top(cwd)
     names = _files_between(move["from"], move["to"], cwd) if move["from"] else _listed(
         ["ls-tree", "-r", "-z", "--name-only", move["to"]], cwd)
+    _flush(tree, names)
+    if not move["from"] and not move.get("edits"):
+        _clear_the_copy(tree)
+    mark.unlink()
+
+
+def _clear_the_copy(tree: Path) -> None:
+    """What the bundled copy under a first checkout has and the release has
+    not goes: git never knew it, and it would run beside the release (a
+    migration taken back, say). Under the folders an installer carries alone,
+    and nothing git ignores there, which is the node's own."""
+    left = _listed(["ls-files", "--others", "--exclude-standard", "-z", "--", *PAYLOAD_ROOTS], str(tree))
+    if not left:
+        return
+    logger.info("\n".join([f"{len(left)} file(s) of the copy that this release does not have are removed:", *left]))
+    for name in left:
+        try:
+            (tree / name).unlink()
+        except OSError as exc:
+            logger.warning(f"{name} stays: {exc}")
+
+
+def _flush(tree: Path, names: List[str]) -> None:
     for name in names:
         try:
             with open(tree / name, "r+b") as laid:      # Windows flushes only a file open for writing
@@ -337,7 +440,6 @@ def _strike_off(mark: Path, cwd: Optional[str]) -> None:
             continue            # the version laid has it no more
         except OSError as exc:
             logger.warning(f"{name} was not flushed to the disk: {exc}")
-    mark.unlink()
 
 
 def _files_between(old: str, new: str, cwd: Optional[str], *only: str) -> List[str]:
@@ -527,6 +629,13 @@ def _migrate_origin(cwd: Optional[str] = None) -> None:
             return
 
 
+def _origin(cwd: Optional[str]) -> str:
+    result = _git_cmd(["remote", "get-url", "origin"], cwd)
+    if result.returncode != 0:
+        raise UpdateError(f"not a repository with an origin: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
 def installed_signers(cwd: Optional[str] = None) -> List[release_verify.Signer]:
     """The allowed signers HEAD was committed with — not the working copy's
     file, not a fetched tree's: the keys that may move this checkout are the
@@ -583,7 +692,7 @@ def _remote_releases(cwd: Optional[str]) -> List[Tuple[Tuple[int, int, int], str
     with whether it is annotated (ls-remote prints its peeled `^{}` line):
     a lightweight tag is no release and is never fetched. Names are matched
     as bytes: nothing else a pusher names is ever decoded."""
-    result = _git_bytes(["ls-remote", "origin", "refs/tags/v*"], cwd, timeout=120)
+    result = _ask_origin(["ls-remote", "origin", "refs/tags/v*"], cwd, timeout=120, patience=60)
     if result.returncode != 0:
         raise UpdateError(f"git ls-remote failed: {result.stderr.decode(errors='replace').strip()}")
     names, annotated = [], set()
@@ -609,29 +718,34 @@ def _probe_repository(cwd: Optional[str]) -> List[str]:
     """The git options that address the probe, created (or made again) when
     it is not a repository — every probe command names it by --git-dir, so
     none can ever fall through to the launcher's own repository."""
-    git_dir = _git_cmd(["rev-parse", "--absolute-git-dir"], cwd)
-    url = _git_cmd(["remote", "get-url", "origin"], cwd)
-    if git_dir.returncode != 0 or url.returncode != 0:
-        raise UpdateError(f"not a repository with an origin: {git_dir.stderr.strip() or url.stderr.strip()}")
-    probe = Path(git_dir.stdout.strip()) / PROBE_DIR
+    url = _origin(cwd)
+    probe = _git_dir(cwd) / PROBE_DIR
     git = ["--git-dir", str(probe)]
     if _git_cmd(git + ["rev-parse", "--is-bare-repository"], cwd).stdout.strip() != "true":
         if probe.exists():
             # It holds nothing but tag objects, fetched again below.
-            # git writes its objects read-only, which Windows will not delete.
-            for item in probe.rglob("*"):
-                if item.is_file():
-                    os.chmod(item, stat.S_IREAD | stat.S_IWRITE)
-            shutil.rmtree(probe)
+            _remove_repository(probe)
         made = _git_cmd(["init", "--quiet", "--bare", str(probe)], cwd)
         if made.returncode != 0:
             raise UpdateError(f"git init of the release probe failed: {made.stderr.strip()}")
     # A partial-clone remote, so the server may leave trees and history out.
     for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
-                       ("remote.origin.url", url.stdout.strip()), ("remote.origin.promisor", "true"),
+                       ("remote.origin.url", url), ("remote.origin.promisor", "true"),
                        ("remote.origin.partialclonefilter", "tree:0")):
         _git_cmd(git + ["config", key, value], cwd)
     return git
+
+
+def _remove_repository(git_dir: Path) -> None:
+    """git writes its objects read-only, which Windows will not delete. A
+    file or a link in its place names a repository elsewhere, left as it is."""
+    if git_dir.is_symlink() or git_dir.is_file():
+        git_dir.unlink()
+        return
+    for item in git_dir.rglob("*"):
+        if item.is_file():
+            os.chmod(item, stat.S_IREAD | stat.S_IWRITE)
+    shutil.rmtree(git_dir)
 
 
 def _probe(names: List[str], cwd: Optional[str]) -> dict:
@@ -642,8 +756,8 @@ def _probe(names: List[str], cwd: Optional[str]) -> dict:
     the long timeout lets a slow line finish it rather than fail every check."""
     git = _probe_repository(cwd)
     refspecs = "".join(f"+refs/tags/{name}:refs/tags/{name}\n" for name in names).encode()
-    fetched = _git_bytes(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
-                                "origin"], cwd, refspecs, timeout=1800)
+    fetched = _ask_origin(git + ["fetch", "--quiet", "--no-tags", "--depth=1", "--filter=tree:0", "--stdin",
+                                 "origin"], cwd, refspecs, timeout=1800)
     if fetched.returncode != 0:
         raise UpdateError(f"git fetch of the release tags failed: {fetched.stderr.decode(errors='replace').strip()}")
     objects = _objects([f"refs/tags/{name}" for name in names], git, cwd)
@@ -653,16 +767,16 @@ def _probe(names: List[str], cwd: Optional[str]) -> dict:
 def _fetch_release(name: str, oid: str, cwd: Optional[str]) -> bool:
     """Fetch a release that verified in the probe, history and all; False
     when origin's tag is no longer the object that verified."""
-    result = _git_cmd(["fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{name}:{RELEASE_REFS}{name}"],
-                      cwd, timeout=1800, flushed=True)
+    result = _ask_origin(["fetch", "--quiet", "--no-tags", "origin", f"+refs/tags/{name}:{RELEASE_REFS}{name}"],
+                         cwd, timeout=1800, flushed=True)
     if result.returncode != 0:
-        raise UpdateError(f"git fetch of {name} failed: {result.stderr.strip()}")
+        raise UpdateError(f"git fetch of {name} failed: {result.stderr.decode(errors='replace').strip()}")
     return _rev(f"{RELEASE_REFS}{name}", cwd) == oid
 
 
 def _forget_releases_but(kept: set, cwd: Optional[str]) -> None:
-    """Drop our refs of releases this survey did not fetch (gone from origin,
-    no longer verifying, below the installed one): HEAD keeps what it needs."""
+    """Drop our refs of releases that are none here: gone from origin, no
+    longer verifying, below the installed one."""
     listing = _git_cmd(["for-each-ref", "--format=%(refname)", RELEASE_REFS], cwd)
     stale = [ref for ref in listing.stdout.split() if ref[len(RELEASE_REFS):] not in kept]
     if stale:
@@ -894,8 +1008,10 @@ def _judge(signers: List[release_verify.Signer], head: Optional[str], cwd: Optio
     if forks:
         found.fork = forks[-1][1:]
     if forget:
+        # The installed one's says what this node runs (head_release)
         _forget_releases_but({link.release.name for link in chain.links[1:]} |
-                             {release.name for release in chain.rewrites}, cwd)
+                             {release.name for release in chain.rewrites} |
+                             ({found.installed.name} if found.installed else set()), cwd)
     for _, name, _, other, _ in chain.forks:
         logger.warning(f"release tags {name} and {other} fork: nothing above what both continue is taken "
                        "until one of them is gone from origin")
@@ -924,8 +1040,8 @@ def installed_build() -> Optional[str]:
     """The build id of a packaged install (a bootstrap that could not clone
     writes it beside the copy it unpacks — desktop/macos/bootstrap.py,
     desktop/windows/bootstrap.py), or None for a git checkout. A packaged
-    tree has no remote to compare against; it stays as it is until another
-    installer runs, whose bootstrap tries the clone again."""
+    tree is one until the first check for updates that reaches origin
+    (_adopt_copy)."""
     return _small(get_project_root() / ".sautium_build") or None
 
 
@@ -1312,18 +1428,104 @@ def is_git_repo() -> bool:
     return Path(result.stdout.strip()).resolve() == get_project_root().resolve()
 
 
+def _adopt_copy() -> None:
+    """The bundled copy this tree is becomes a checkout of the release it was
+    made of, and updates reach it as they reach any other (until 2026-12-26 a
+    first start that could not reach origin left a node with none for good).
+
+    The files an installer carries (PAYLOAD_ROOTS) are that release's own and
+    stay as they lie, in use as they are; so does everything beside them that
+    is none of the release's (the tools, the models, the node's data). A
+    repository is made beside them, the release fetched and verified as a
+    first clone's is — along the chain, from the copy's own list and version —
+    and what an installer does not carry (docs, tests) is written, over
+    whatever a try that was cut, or had no room, left of it. HEAD is named
+    last and the stamp goes after it: cut anywhere, this is a copy still, and
+    the next check begins again. NotARelease where origin holds no signed
+    release of the copy's version."""
+    root = get_project_root()
+    repository = root / ".git"
+    if repository.is_symlink() or repository.is_file():     # init would take the one it names for this one
+        _remove_repository(repository)
+    if _git_cmd(["init", "--quiet"]).returncode != 0:       # one cut half-way
+        _remove_repository(repository)
+        _done(["init", "--quiet"])
+    _free_locks()
+    _done(["symbolic-ref", "HEAD", "refs/heads/main"])
+    _done(["config", "remote.origin.url", REPOSITORY])
+    signers = release_verify.parse_allowed_signers(
+        (root / SIGNERS_PATH).read_text(encoding="utf-8"), SIGNERS_PATH)
+    version = _stated_version((root / "desktop" / "build_common.py").read_text(encoding="utf-8"))
+    survey(signers, None, min_version=version)
+    name = "v%d.%d.%d" % version
+    commit = _rev(f"{RELEASE_REFS}{name}^{{commit}}")       # the survey keeps the chain's own refs alone
+    if commit is None:
+        raise NotARelease(NOT_A_RELEASE)
+    _done(["read-tree", commit])
+    _git_cmd(["update-index", "-q", "--refresh"], timeout=300)      # fails where a file differs, as an edit does
+    beside = [".", *(f":(exclude){folder}" for folder in PAYLOAD_ROOTS)]
+    wanting = sorted({*_listed(["ls-files", "-z", "--deleted"], None),
+                      *_listed(["diff-files", "-z", "--name-only", "--", *beside], None)})
+    _done(["checkout-index", "-f", "-u", "-z", "--stdin"], "\0".join(wanting).encode())
+    # Not the ones just written alone: a try cut before this may have left
+    # others in the system's cache, whole to read
+    _flush(root, sorted({*wanting, *_listed(["ls-files", "-z", "--", *beside], None)}))
+    _done(["update-ref", "HEAD", commit])
+    (root / ".sautium_build").unlink(missing_ok=True)
+    logger.info(f"the bundled copy is a checkout of {name} ({commit[:12]}) now")
+
+
+def _done(args: List[str], stdin: bytes = b"") -> None:
+    result = _git_bytes(args, stdin=stdin, timeout=_MOVE_SECONDS, flushed=True)
+    if result.returncode != 0:
+        raise UpdateError(f"git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+
+
+# The launcher looks for updates at its start and by the button, on a thread
+# each, and the tree takes one at a time: a look that lagged went on with the
+# version it had read, over the update the person had taken meanwhile, and put
+# the old release back (until 2026-12-26). The second waits, then judges the
+# tree as it is.
+_turn = threading.Lock()
+
+
+def _in_turn(step):
+    @functools.wraps(step)
+    def taken(*args, **how):
+        with _turn:
+            return step(*args, **how)
+    return taken
+
+
+def _disk_full(exc: UpdateError) -> bool:
+    """git says it of a fetch; of a file it could not fill, only that."""
+    return ("No space left" in str(exc) or getattr(exc.__cause__, "errno", None) == errno.ENOSPC
+            or shutil.disk_usage(get_project_root()).free < 16 * 2 ** 20)
+
+
+@_in_turn
 def check_for_updates() -> Optional[Survey]:
     """Fetch the releases and judge them against this checkout; None when
     there is nothing to judge (not a checkout of ours, or the fetch failed —
-    logged)."""
-    if not is_git_repo():
-        return None
+    logged). A bundled copy becomes a checkout first; NotARelease where it
+    cannot, DiskFull where there was no room."""
     try:
+        if installed_build() and is_managed_install():
+            try:
+                _adopt_copy()
+            except OSError as exc:
+                raise UpdateError(f"the bundled copy could not be made a checkout: {exc}") from exc
+        if not is_git_repo():
+            return None
         _free_locks()
         _migrate_origin()
         return survey(installed_signers(), _rev("HEAD"))
+    except ToldAsItIs:
+        raise
     except UpdateError as exc:
         logger.warning(str(exc))
+        if _disk_full(exc):
+            raise DiskFull(DISK_FULL) from exc
         return None
 
 
@@ -1472,6 +1674,7 @@ def install_release(app_dir: str, signers_file: str) -> Optional[Release]:
     return release
 
 
+@_in_turn
 def perform_update(
     service_manager,
     config: dict,
@@ -1480,14 +1683,14 @@ def perform_update(
     """
     Full update sequence, with P2P already stopped by the caller (it owns the
     manager, and the slot it empties is what the restart's "up" refills):
-    1. Stop backend + tracker (keep PostgreSQL). On a tree an earlier move
+    1. Stop the backend (keep PostgreSQL). On a tree an earlier move
        left cut that one is settled then, and the launcher comes back
     2. Move the checkout to the offered release (fetch, verify, reset --hard
        to its commit; a managed tree's own edits are set aside as a patch
        first)
     3. Run migrations if new ones exist
-    4. Restart backend + tracker — UNLESS the launcher itself has to come
-       back as a new process, which starts them on its own
+    4. Restart the backend — UNLESS the launcher itself has to come
+       back as a new process, which starts it on its own
 
     Dependencies are not installed here: each interpreter's owner does that
     from the hash it keeps. The backend start lays the core of the
@@ -1506,7 +1709,6 @@ def perform_update(
         always False with a relaunch, whose successor starts them.
         UpdateStopped where the node is to stay down.
     """
-    service_manager.stop_tracker()
     service_manager.stop_backend()
 
     if progress_cb:
@@ -1536,8 +1738,7 @@ def perform_update(
     if error:
         logger.error(f"update failed: {error}")
         _update_failed(config, "checkout", error)
-        services_up = (service_manager.start_backend(progress_cb)
-                       and service_manager.start_tracker(progress_cb))
+        services_up = service_manager.start_backend(progress_cb)
         return False, [], False, services_up
 
     if set_aside:
@@ -1571,8 +1772,7 @@ def perform_update(
     if progress_cb:
         progress_cb("Restarting services...")
 
-    services_up = (service_manager.start_backend(progress_cb)
-                   and service_manager.start_tracker(progress_cb))
+    services_up = service_manager.start_backend(progress_cb)
 
     if progress_cb and services_up:
         progress_cb("Update complete!")
@@ -1588,6 +1788,7 @@ if __name__ == "__main__":
     #   python -B -m desktop.updater settle <app dir>
     # Exit 0 with the release checked out (the tree whole), 3 with none to
     # take, 1 when origin could not be read or the tree could not be moved.
+    sys.stdout.reconfigure(encoding="utf-8")        # as the bootstrap reads it: a path may hold any letter
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     if (sys.argv[1:2], len(sys.argv)) not in ((["install-release"], 4), (["settle"], 3)):
         sys.exit("usage: python -m desktop.updater install-release <app dir> <signers file> | settle <app dir>")

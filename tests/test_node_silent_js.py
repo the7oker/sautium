@@ -97,8 +97,7 @@ function node(path, init) {
     boxed: await how(g.Sautium.auth.boxed('/api/settings/ai/key', { key: 'k' })),
     status: await how(g.Sautium.auth.status()),
   };
-  process.stdout.write(JSON.stringify({ ...out, asked }));
-  process.exit(0);
+  process.stdout.write(JSON.stringify({ ...out, asked }), () => process.exit(0));
 })();
 """
 
@@ -153,8 +152,7 @@ const ask = async (method, path = '/api/settings/sync') => {
   apart = 0; out.right = await ask();
   hold = 300; out.heldChange = await ask('PUT');
   hold = 300; out.heldRead = await ask();
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 
@@ -247,8 +245,7 @@ const openings = () => asked.filter(r => r.path === '/api/events').map(r => [r.a
 (async () => {
   const out = {};
   await SCENARIO(out);
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 
@@ -425,7 +422,7 @@ const fetch = (url, opts = {}) => {
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d); return d; };
 const said = async () => { await settle(); return toasts.splice(0); };
-eval(input.code + '\n;(' + input.run + ')()').then(out => { process.stdout.write(JSON.stringify(out)); process.exit(0); },
+eval(input.code + '\n;(' + input.run + ')()').then(out => process.stdout.write(JSON.stringify(out), () => process.exit(0)),
                                                  e => { globalThis.console.error(e); process.exit(1); });
 """
 
@@ -583,7 +580,7 @@ DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _fun
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
-              " fmtNum = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
+              " fmtNum = String, fmtCompact = String, fmtBytes = String, fmtRelative = String, parseHash = () => 'more/databases';"
               " let wake = null; const libraryWake = { on: f => { wake = f; return { abort() {} }; } };"
               " let dumps = null; const _fetchDumps = async () => dumps;"]
 
@@ -594,7 +591,7 @@ def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(ord
     sends the Library's word and answers 507 (dump_job.start). The page drew
     its button again and said nothing."""
     out = _page(r"""async () => {
-      const block = u => ({ loaded: false, auto_update: false, update: u });
+      const block = u => ({ loaded: false, auto_update: false, update: u, size: { catalogue: {} } });
       const state = u => ({ musicbrainz: block(u), window: {} });
       dumps = state({ running: false, progress: '', error: null });
       const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);

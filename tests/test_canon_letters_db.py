@@ -308,8 +308,15 @@ def test_nothing_it_mistook_stays(node, monkeypatch, library):
     right = node.make_right(**library)
     names = _artists(node.dsn)
     with monkeypatch.context() as m:
-        # the matcher of those nodes took a one-track album's lone hit for anyone's
+        # the matcher of those nodes took a one-track album's lone hit for anyone's,
+        # whoever the search found for the artist, and a title at any length,
+        # for the recording and for the group
         m.setattr(content, "_his_mbids", lambda _name, resolved: Anyone())
+        m.setattr(content, "bearers", lambda _name, of: set(of))
+        m.setattr(content, "_STAMP_TOL", content._NO_DUR)
+        m.setattr(content, "_STAMP_FTOL", content._NO_DUR)
+        assert content._RG_BY_LENGTHS in content._RG_SQL
+        m.setattr(content, "_RG_SQL", content._RG_SQL.replace(content._RG_BY_LENGTHS, "TRUE"))
         assert node.make(EARLIER, **library) != right
     node.give_letters()
     letters.run()
@@ -610,7 +617,11 @@ def test_what_blindness_does_not_explain_is_not_weighed(node, library, said, sta
     now = _decided(node.dsn)
     if stays == "recording":
         assert sum(v[1] is not None for v in before.values()) >= len(before) - 2
-        assert now == before and _artists(node.dsn) == names
+        # of two files of one recording the one whose track does not hold its
+        # binding is spoken for by its copy alone
+        said_of = {f for f, v in before.items() if v[2] or "album_variants" in said}
+        assert {f: v for f, v in now.items() if f in said_of} == {f: before[f] for f in said_of}
+        assert len(said_of) >= len(before) - 1 and _artists(node.dsn) == names
     elif stays == "group":
         assert {f: v[3:] for f, v in now.items()} == {f: v[3:] for f, v in before.items()}
         assert all(v[3] for v in before.values())
@@ -666,9 +677,12 @@ NO_LENGTH = "UPDATE mb_track SET length = NULL WHERE name = 'Полночный 
           last="UPDATE albums SET loose = TRUE"), 1),
 ], ids=["library", "by-recordings-alone", "bonus-disc", "no-track-length", "no-length", "long", "contained", "title-alone",
         "found-by-search", "found-by-a-probe", "mix"])
-def test_what_a_canon_with_letters_decided_stands_untouched_and_signed(node, library, bound):
+def test_what_a_canon_with_letters_decided_stands_untouched_and_signed(node, monkeypatch, library, bound):
     """Nothing right waits for a pass, or for MusicBrainz, to be said again."""
-    from canon import letters
+    from canon import content, letters
+    # a title was enough at any length until 2026-12-25
+    monkeypatch.setattr(content, "_STAMP_TOL", content._NO_DUR)
+    monkeypatch.setattr(content, "_STAMP_FTOL", content._NO_DUR)
     whole = library.get("last", "") is None
     node.make_right(**{k: v for k, v in library.items() if v is not None})
     if whole:
@@ -709,6 +723,29 @@ def test_the_copy_the_album_is_right_for_keeps_it(node, title):
     now = _decided(node.dsn)
     assert {now[path][3:] for path in good} == {("Завод (live)",) * 2}
     assert now["/music/Кино/Дача (live)/01.flac"][3:] == (None, "Дача (live)")
+
+
+@pytest.mark.parametrize("how", ("the group's copy beside", "alone", "two discs of one folder"))
+def test_an_album_whose_title_another_card_has_stays_where_it_is(node, how):
+    """What MusicBrainz lists under that title is another record of his. Two
+    discs of one folder are one copy, tagged by the first: the title is the one
+    the two share."""
+    from canon import letters
+    mine = album_uuid("Дача (live)", "Кино")
+    node.make(EARLIER, albums=[ALBUMS[1], ("Дача (live)", UNKNOWN)] + [("Завод (live)", KNOWN)] * (how == "the group's copy beside"))
+    if how == "two discs of one folder":
+        _write(node.dsn, """UPDATE media_files SET disc_number = least(track_number, 2),
+                                   raw_album = 'Дача (live) CD' || least(track_number, 2) WHERE file_path LIKE '%/Дача (live)/%';
+                            UPDATE album_variants SET raw_title = 'Дача (live) CD1' WHERE directory_path LIKE '%/Дача (live)'""")
+    _write(node.dsn, f"INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) "
+                     f"VALUES ('{mine}', 'Дача (live)', gen_random_uuid(), 'phantom')")
+    node.give_letters()
+    assert letters.run()["albums_renamed"] == 0
+    assert _decided(node.dsn)["/music/Кино/Дача (live)/01.flac"] == ("Кино", None, None, "Завод (live)", "Завод (live)")
+    assert _write(node.dsn, f"SELECT 1 FROM album_variants WHERE album_id = '{mine}'") == 0
+    _write(node.dsn, f"DELETE FROM albums WHERE id = '{mine}'")
+    assert letters.run()["albums_renamed"] == 1
+    assert _decided(node.dsn)["/music/Кино/Дача (live)/01.flac"][3:] == (None, "Дача (live)")
 
 
 def test_an_album_one_right_recording_vouches_for_keeps_its_group(node):

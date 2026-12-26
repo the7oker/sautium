@@ -7,7 +7,8 @@ imports nothing from the other canon modules (it is the base of the DAG).
 """
 import logging
 from collections import defaultdict
-from typing import List, Tuple, Optional, Dict
+from typing import Dict, List, Optional, Set, Tuple
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -765,6 +766,30 @@ def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> s
                             f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": left})
 
     return new_str
+
+
+def rename_albums(db: Session, to: Dict[str, Tuple[str, str]], retagged: bool = False) -> Set[str]:
+    """Albums each to a name of its own ({album: (its new id, its title)}), as
+    one answer: an id one of them takes and another gives up is free, however
+    the two sort — a swap and a chain ("1" to "2", "2" to "3") are what they
+    say, and what hangs on an album goes with it. One that stands in another's
+    way waits under an id nobody asks for. A card that stands and gives up
+    nothing is met as _update_album_uuid meets one and keeps its title, one of
+    these that came first among them. Returns the ids a card was met at."""
+    from transliterate import latinize
+    taken = {new for new, _title in to.values()}
+    now = {album: str(uuid4()) if new != album and album in taken else album for album, (new, _title) in to.items()}
+    for album, aside in now.items():
+        _update_album_uuid(db, album, aside)
+    met = set()
+    for album, (new, title) in to.items():
+        if new != album and db.execute(text("SELECT 1 FROM albums WHERE id = :id"), {"id": new}).scalar():
+            met.add(new)
+        _update_album_uuid(db, now[album], new, retagged)
+        if new not in met:
+            db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :id"),
+                       {"t": title, "tl": latinize(title), "id": new})
+    return met
 
 
 # The one definition of an orphan track, formatted with the alias of the

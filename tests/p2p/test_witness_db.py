@@ -308,6 +308,15 @@ def test_a_probe_does_not_suppress_the_introduction_of_the_same_certificate(reco
 # The ceilings
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def one_day(monkeypatch):
+    """The recorder's day is the one the test began in: a UTC midnight that
+    falls inside it empties no ceiling the test counted up to."""
+    began = witness._utc_today()
+    monkeypatch.setattr(witness, "_utc_today", lambda: began)
+    return began
+
+
 def _counting_today(conn, channel) -> int:
     with conn.cursor() as cur:
         cur.execute(witness._TODAY_SQL, {"channel": channel, "since": datetime.combine(
@@ -315,7 +324,7 @@ def _counting_today(conn, channel) -> int:
         return cur.fetchone()[0]
 
 
-def test_the_first_sighting_past_a_ceiling_is_refused_and_said(recorder, conn, monkeypatch, caplog):
+def test_the_first_sighting_past_a_ceiling_is_refused_and_said(recorder, conn, one_day, monkeypatch, caplog):
     monkeypatch.setattr(witness, "CEILINGS", {"probe": _counting_today(conn, "probe") + 2})
     total = _total(conn)
     subjects = [_key_hex() for _ in range(4)]
@@ -335,7 +344,7 @@ def test_the_first_sighting_past_a_ceiling_is_refused_and_said(recorder, conn, m
     assert _total(conn) == total + 3
 
 
-def test_a_re_sign_of_a_known_subject_does_not_count(recorder, conn, monkeypatch):
+def test_a_re_sign_of_a_known_subject_does_not_count(recorder, conn, one_day, monkeypatch):
     known = _key_hex()
     with conn.cursor() as cur:             # recorded under the previous certificate format
         cur.execute("""INSERT INTO p2p_witness (subject, cert_payload, cert_sig, issuer, cert_v, issued_at,
@@ -351,14 +360,15 @@ def test_a_re_sign_of_a_known_subject_does_not_count(recorder, conn, monkeypatch
     assert _counting_today(conn, "probe") == full
 
 
-def test_a_sighting_past_the_ceiling_is_recorded_once_the_day_turns(recorder, conn, monkeypatch, caplog):
+def test_a_sighting_past_the_ceiling_is_recorded_once_the_day_turns(recorder, conn, one_day, monkeypatch, caplog):
     first = _key_hex()
     assert recorder.record(certificate(first), "introduced", first)
     monkeypatch.setattr(witness, "CEILINGS", {"introduced": _counting_today(conn, "introduced")})
     subject = _key_hex()
     assert recorder.record(certificate(subject), "introduced", subject) is False
-    tomorrow = witness._utc_today() + timedelta(days=1)
-    monkeypatch.setattr(witness, "_utc_today", lambda: tomorrow)
+    # Two days on, no row of the test is that day's, one a midnight fell before included
+    later = one_day + timedelta(days=2)
+    monkeypatch.setattr(witness, "_utc_today", lambda: later)
     with caplog.at_level(logging.WARNING, logger="desktop.p2p.witness"):
         assert recorder.record(certificate(subject), "introduced", subject)
     assert [r[0] for r in _rows(conn, subject)] == ["introduced"]
@@ -385,7 +395,7 @@ def test_one_certificate_is_one_row_however_its_signature_is_spelled(recorder, p
                     (subject, cert["sig"].upper(), ISSUER))
 
 
-def test_a_second_certificate_under_a_new_format_counts(recorder, conn, monkeypatch):
+def test_a_second_certificate_under_a_new_format_counts(recorder, conn, one_day, monkeypatch):
     """A re-sign — a subject recorded under an older format, met on a channel
     that holds nothing of it under the new one yet — does not count: a bump
     re-presents every known subject once per channel. A second certificate
@@ -403,7 +413,7 @@ def test_a_second_certificate_under_a_new_format_counts(recorder, conn, monkeypa
     assert len(_rows(conn, subject)) == 2
 
 
-def test_a_format_bump_re_presents_each_known_subject_once_per_channel(recorder, conn, monkeypatch):
+def test_a_format_bump_re_presents_each_known_subject_once_per_channel(recorder, conn, one_day, monkeypatch):
     """The bump-day wave: a subject known under the old format re-presented on
     each channel it is met on does not count; one known only under the new
     format is no re-sign anywhere."""

@@ -636,8 +636,10 @@ and mints the artist locally, returning artist_id/album_id UUIDs for your SAUTIU
 seconds — resolve at most ~3 artists per reply, after the phantom SQL found nothing). On \
 status="no_dump": state as FACT that the catalog is not installed, name the artists in prose (no \
 blocks — no UUIDs exist), quote the numbers from the same response (download_gb to download, \
-required_gb of free disk needed, free_gb available — kept_gb, where not 0, is already taken off it for the \
-AI models still being installed: say so), and ask ONE clear question — start the \
+required_gb of free disk needed, free_gb available — null: the disk did not say, never 0; kept_gb, where not 0, \
+is already taken off it for what kept_for names, the AI models still being installed or the other database being \
+loaded: say so; where: null, or the disk the two numbers \
+are of, "archive" the download's and "database" the database's), and ask ONE clear question — start the \
 download or not. On "peer_search_in_progress" (the node is still discovering MusicBrainz peers — \
 the pulsing MusicBrainz chip in Discovery) or "rate_limited" (peers cooling down, retry_in_s): \
 say the network catalog lookup is warming up / cooling down and offer to retry in a minute — \

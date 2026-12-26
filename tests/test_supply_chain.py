@@ -293,7 +293,7 @@ def test_stage_one_lays_in_the_cores_missing_wheels_from_the_lock_and_no_more(tm
     assert stand.manager._ensure_backend_deps() is None
     [first] = stand.installs()
     assert first[first.index("install") + 1:first.index("--quiet")] == [
-        "--no-index", "--no-deps", "--no-compile", "--no-warn-script-location"]
+        "--isolated", "--no-index", "--no-deps", "--no-compile", "--no-warn-script-location"]
     assert [Path(f).name for f in first[first.index("--quiet") + 1:]] == [a.filename]
     assert not (tmp_path / "ml" / "core-wheels").exists()      # the wheels go once laid in
     assert stand.manager._ensure_backend_deps() is None
@@ -628,6 +628,24 @@ def test_the_launcher_installs_no_package_while_it_runs():
                 if {"pip", "install"} <= words:
                     offenders.append(f"{name}:{node.lineno}")
     assert offenders == []
+
+
+def test_no_pip_of_the_nodes_hears_what_the_person_set_for_their_own():
+    """PIP_REQUIRE_VIRTUALENV, PIP_USER, PIP_TARGET, PIP_NO_DEPS: a node's
+    child has its person's environment, and each of these stops or misplaces
+    an install."""
+    runs, deaf = [], []
+    for path in [*(REPO / "backend").rglob("*.py"), *(REPO / "desktop").rglob("*.py")]:
+        if path == REPO / "desktop" / "lock_split.py":       # the maintainer's own, at a release
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            words = ([e.value for e in node.elts if isinstance(e, ast.Constant)] if isinstance(node, ast.List)
+                     else node.value.split("'") if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                     and "pip._internal" in node.value else [])
+            if ("pip" in words and {"install", "uninstall"} & set(words)) or "install" in words:
+                runs.append(f"{path.relative_to(REPO)}:{node.lineno}")
+                deaf += [runs[-1]] if "--isolated" in words else []
+    assert len(runs) == 6 and deaf == runs
 
 
 # -- first-run downloads -----------------------------------------------------------------

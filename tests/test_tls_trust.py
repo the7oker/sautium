@@ -274,6 +274,7 @@ _OWN_CONTEXTS = {
         "pinned to the peer's key when remote, else " + _LOOPBACK,
     ("desktop/api_client.py", "BackendAPIClient.stream"):
         "pinned to the peer's key when remote, else " + _LOOPBACK,
+    ("desktop/proxies.py", "opener"): "makes the openers of the clients named here, each with its own context",
     ("backend/cli.py", "_backend"): _LOOPBACK,
     ("backend/pairing.py", "main"): _LOOPBACK,
     ("desktop/p2p/sync_server.py", "SyncServer._wake_backend_sse"): _LOOPBACK,
@@ -345,10 +346,11 @@ def _dotted(node, aliases) -> str:
 
 def _client_kind(name: str) -> str:
     # _peer_opener: the opener whose connections the stop's watch ends
-    # (api_client._Exchange), taken by a module beside api_client's own client
+    # (api_client._Exchange), taken by a module beside api_client's own client;
+    # proxies.opener, .BACKEND: urllib's own for a near address (tests/test_proxies.py)
     if name in ("urllib.request.urlopen", "urllib.request.build_opener",
                 "urllib.request.HTTPSHandler", "http.client.HTTPSConnection",
-                "desktop.api_client._peer_opener"):
+                "desktop.api_client._peer_opener", "desktop.proxies.opener", "desktop.proxies.BACKEND.open"):
         return "urllib"
     head, _, last = name.rpartition(".")
     if head == "httpx" and last in _HTTPX | {"HTTPTransport", "AsyncHTTPTransport"}:

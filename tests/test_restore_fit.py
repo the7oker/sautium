@@ -158,6 +158,8 @@ def _dump_node(admin) -> None:
                         # an update of it under way as the backup is made
                         ("musicbrainz.load_under_way", '{"version": "20261108-001001", "sha256": {}}'),
                         ("listenbrainz.db_version", '"20261101-000000"'),
+                        ("listenbrainz.load_under_way", '{"version": "20261115-000000", "sha256": ""}'),
+                        ("musicbrainz.refused", '"20261104-001001"'), ("listenbrainz.refused", '"20261104-000000"'),
                         ("musicbrainz.auto_update", "true"),
                         ("compute.models", "true"), ("enrichment.reanalyze_imported", "true"),
                         ("output.type", '"hqplayer"'), ("hqplayer.host", '"host.docker.internal"'),
@@ -338,6 +340,8 @@ def test_a_dump_nodes_backup_on_an_empty_node_says_the_dumps_are_not_here(admin,
     assert _setting(TARGET, "musicbrainz.db_version") == "absent"
     assert _setting(TARGET, "musicbrainz.load_under_way") == "absent"      # else the next start would load it
     assert _setting(TARGET, "listenbrainz.db_version") == "absent"
+    assert _setting(TARGET, "listenbrainz.load_under_way") == "absent"
+    assert {_setting(TARGET, f"{family}.refused") for family in ("musicbrainz", "listenbrainz")} == {"absent"}
     # the node's own verdict rides; the dump's rows and the slices' ledger do not
     assert _one(TARGET, "SELECT a.name, r.mbid::text FROM mb_refuted_bindings r "
                         "JOIN artists a ON a.id = r.artist_id") == [REFUTED]

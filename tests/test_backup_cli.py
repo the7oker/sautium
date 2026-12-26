@@ -410,7 +410,7 @@ def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
     nb = backup_mod.nb
     ns = type("Makers", (), {})()
     ns.person_reads, ns.person_fails, ns.said, ns.ended = threading.Event(), [], [], {}
-    ns.paused = threading.Event()
+    ns.paused, ns.as_it_pauses = threading.Event(), None
 
     def made(out, *, wait_ok, cancel, **_kw):
         who = threading.current_thread().name
@@ -437,6 +437,8 @@ def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
         def progress(phase, **_f):
             ns.said.append((who, phase))
             if phase == "paused":
+                if ns.as_it_pauses is not None:
+                    ns.as_it_pauses()
                 ns.paused.set()
 
         def run():
@@ -454,9 +456,21 @@ def two_makers(backup_mod, scratch_dsn, tmp_path, monkeypatch):
     ns.playing = psycopg2.connect(scratch_dsn)
     ns.playing.autocommit = True
     ns.playing.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+
+    ns.sessions = lambda **having: _sessions(ns.playing, **having)
     yield ns
     ns.person_reads.set()
     ns.playing.close()
+
+
+def _sessions(conn, *, asks=None, holds=None) -> list:
+    """The sessions that ask for the advisory lock `asks` and have not got it,
+    or that hold `holds`."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted = %s AND classid = 0 "
+                    "AND objid = %s AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                    (asks is None, holds if asks is None else asks))
+        return [pid for (pid,) in cur.fetchall()]
 
 
 def test_a_persons_backup_takes_the_place_of_the_weekly_one_waiting_for_the_music(
@@ -514,6 +528,118 @@ def test_a_second_persons_backup_is_refused_while_one_takes_the_weekly_ones_plac
         backup_mod.create(out_dir=m.dir, beside_music=True)
 
 
+def test_a_persons_backup_takes_the_place_of_a_weekly_one_as_that_one_says_it_pauses(backup_mod, two_makers):
+    """B-650: a weekly one said "paused" and only then asked for the lock it
+    waits on. A person's backup in between found nobody waiting and was
+    refused; its signal, had it sent one, would have found no statement to
+    end. Here all of it falls between the word and the wait."""
+    m = two_makers
+    person = []
+
+    def in_between():
+        person.append(m.start("person", beside_music=True))
+        # Refused, or its signal sent: it asks for the making's lock after that
+        _wait_for(lambda: "person" in m.ended or m.sessions(asks=backup_mod.MAKING_LOCK_KEY))
+    m.as_it_pauses = in_between
+    weekly = m.start("weekly")
+    assert m.paused.wait(15)
+    _wait_for(lambda: "person" in m.ended or m.files() == ["person.sbk.part"])
+    m.person_reads.set()
+    person[0].join(15)
+    weekly.join(15)
+    assert m.ended["person"]["took_place"] is True
+    assert m.ended["weekly"] == {"path": m.ended["person"]["path"], "size": 4, "made_by_person": True}
+
+
+def test_a_cancel_said_as_a_backup_pauses_ends_it_while_the_music_plays(backup_mod, two_makers, scratch_dsn,
+                                                                         monkeypatch):
+    """B-650: such a Cancel found no statement to end, and the wait began
+    after it, for as long as the music played. It ends the maker, and in the
+    server its session, so the next backup is made beside the same music."""
+    m = two_makers
+    listen = psycopg2.connect(scratch_dsn)
+    listen.autocommit = True
+    listen.cursor().execute(f"LISTEN {backup_mod.MAKING_CHANNEL}")
+    held = []                           # who holds the making as each word of it is about to be said
+
+    class Watched(psycopg2.extensions.cursor):
+        def execute(self, statement, params=None):
+            if "pg_notify" in statement:
+                held.append(m.sessions(holds=backup_mod.MAKING_LOCK_KEY))
+            return super().execute(statement, params)
+    connect = psycopg2.connect
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **kw: connect(*a, cursor_factory=Watched, **kw))
+    token = backup_mod.nb.CancelToken()
+    m.as_it_pauses = token.request
+    weekly = m.start("weekly", cancel=token)
+    weekly.join(15)
+    assert isinstance(m.ended.get("weekly"), backup_mod.nb.Cancelled)
+    assert m.files() == [] and m.sessions(asks=backup_mod.PLAYBACK_LOCK_KEY) == []
+    _wait_for(lambda: listen.poll() or len(listen.notifies) == 2)
+    assert [n.payload for n in listen.notifies] == ["made", "ended"]
+    assert len(held) == 2 and len(held[0]) == 1 and held[1] == []        # let go before it is said
+    listen.close()
+    m.person_reads.set()
+    m.start("person", beside_music=True).join(15)
+    assert m.ended["person"]["path"].name == "person.sbk" and "took_place" not in m.ended["person"]
+
+
+def test_a_cancel_ends_the_wait_where_the_server_takes_no_more_connections(backup_mod, two_makers, monkeypatch,
+                                                                           caplog):
+    m = two_makers
+
+    def refused(self, last):
+        raise psycopg2.OperationalError("sorry, too many clients already")
+    monkeypatch.setattr(backup_mod.LockSession, "_end_in_server", refused)
+    token = backup_mod.nb.CancelToken()
+    m.as_it_pauses = token.request
+    m.start("weekly", cancel=token).join(15)
+    assert isinstance(m.ended.get("weekly"), backup_mod.nb.Cancelled) and m.files() == []
+    assert "was not ended in the server: sorry, too many clients already" in caplog.text
+    # What stayed there holds the making's lock, and shows itself paused still
+    m.person_reads.set()
+    m.start("person", beside_music=True).join(15)
+    assert m.ended["person"]["took_place"] is True
+
+
+def test_a_signal_of_nobody_that_takes_the_place_leaves_the_weekly_one_waiting(backup_mod, two_makers):
+    """A person's backup that signalled the weekly one and was cancelled
+    itself before that one looked: the place is its own still. It took the
+    signal for a Cancel of its own and ended with no backup."""
+    m = two_makers
+    weekly = m.start("weekly")
+    _wait_for(lambda: m.sessions(asks=backup_mod.PLAYBACK_LOCK_KEY))
+    (pid,) = m.sessions(asks=backup_mod.PLAYBACK_LOCK_KEY)
+    m.playing.cursor().execute("SELECT pg_cancel_backend(%s)", (pid,))
+    m.playing.cursor().execute("SELECT pg_advisory_unlock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+    weekly.join(15)
+    assert m.ended["weekly"]["path"].name == "weekly.sbk" and "made_by_person" not in m.ended["weekly"]
+
+
+def test_a_persons_backup_is_refused_beside_a_weekly_one_that_goes_on_after_the_music(backup_mod, scratch_dsn):
+    playing = psycopg2.connect(scratch_dsn)
+    playing.autocommit = True
+    playing.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.PLAYBACK_LOCK_KEY,))
+    weekly, person = backup_mod.PlaybackHold(scratch_dsn), backup_mod.PlaybackHold(scratch_dsn)
+    said = []
+
+    def asks():
+        try:
+            said.append(person.sole_maker(person=True))
+        except backup_mod.nb.Refused as e:
+            said.append(str(e))
+    try:
+        weekly.sole_maker()
+        weekly.wait(on_pause=playing.close)                    # the music stops: it goes on
+        t = threading.Thread(target=asks, daemon=True)
+        t.start()
+        t.join(15)
+        assert said == ["another backup of this node is being made — wait for it to end"]
+    finally:
+        weekly.close()
+        person.close()
+
+
 def test_a_weekly_maker_the_music_let_go_gives_way_at_its_next_read(backup_mod, scratch_dsn):
     """A person's backup decided on a weekly one waiting for the music, whose
     wait ended meanwhile (the music stopped): its cancel lands nowhere, and
@@ -543,28 +669,25 @@ def test_a_maker_giving_way_takes_the_persons_late_signal_for_none_and_its_own_c
     person.autocommit = True
     person.cursor().execute("SELECT pg_advisory_lock(%s)", (backup_mod.SUPERSEDE_LOCK_KEY,))
     hold = backup_mod.PlaybackHold(scratch_dsn)
-    own = threading.Event()
     ended = {}
     try:
         hold.sole_maker()
-        pid = hold._conn.get_backend_pid()
+        pid = hold._session.pid
 
         def give():
             try:
-                hold.give_place(own.is_set)
+                hold.give_place()
                 ended["r"] = "its making's lock again"
             except BaseException as e:
                 ended["r"] = e
         t = threading.Thread(target=give, daemon=True)
         t.start()
-        waits = ("SELECT count(*) FROM pg_locks WHERE pid = %s AND NOT granted "
-                 "AND locktype = 'advisory'")
+        _wait_for(lambda: _sessions(person, asks=backup_mod.SUPERSEDE_LOCK_KEY) == [pid])
         cur = person.cursor()
-        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
         cur.execute("SELECT pg_cancel_backend(%s)", (pid,))      # the person's late signal
-        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
         t.join(0.3)
         assert t.is_alive() and ended == {}
+        _wait_for(lambda: _sessions(person, asks=backup_mod.SUPERSEDE_LOCK_KEY) == [pid])
         person.close()                                         # the person's backup ends
         t.join(15)
         assert ended == {"r": "its making's lock again"}
@@ -576,9 +699,7 @@ def test_a_maker_giving_way_takes_the_persons_late_signal_for_none_and_its_own_c
         ended.clear()
         t = threading.Thread(target=give, daemon=True)
         t.start()
-        cur = person.cursor()
-        _wait_for(lambda: cur.execute(waits, (pid,)) or cur.fetchone()[0] == 1)
-        own.set()
+        _wait_for(lambda: _sessions(person, asks=backup_mod.SUPERSEDE_LOCK_KEY) == [pid])
         hold.cancel()
         t.join(15)
         assert isinstance(ended["r"], backup_mod.nb.Cancelled)

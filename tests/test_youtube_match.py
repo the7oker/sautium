@@ -673,10 +673,17 @@ def test_the_searches_under_way_are_the_processs_not_an_albums(monkeypatch):
 def test_a_hundred_rows_that_match_nothing_are_read_in_seconds():
     """The dearest albums: every listing as long as every row, on the artist's
     own page, and none the track — words apart, or a number apart. Two seconds
-    of this thread each where nothing traces it, three times that under the
-    suite's coverage; 26 where every pair of titles was read to the end."""
+    of this thread each, 26 where every pair of titles was read to the end. The
+    seconds are the machine's (a traced run, a quiet power mode), so they are
+    held against a piece of the same work done beside them: 14 of it, and 180."""
     rnd = random.Random(5)
     words = ["".join(rnd.choice("bdfglmnprst") + rnd.choice("aeiou") for _ in range(rnd.randint(1, 3))) for _ in range(600)]
+
+    def a_piece_of_reading():
+        start = time.thread_time()
+        for n in range(20000):
+            vt.words.__wrapped__(sonata.format(n, n + 20, n % 3))
+        return time.thread_time() - start
 
     def some(n, among):
         return " ".join(rnd.sample(among, n))
@@ -686,6 +693,8 @@ def test_a_hundred_rows_that_match_nothing_are_read_in_seconds():
                              lambda: "Violin " + sonata.format(rnd.randrange(200, 300), rnd.randrange(20, 120), 1))):
         searches = {f"Band {t}": [(f"{n}-{k}", listing(), 198 + k % 6, "Band - Topic") for k in range(20)]
                     for n, t in enumerate(titles)}
+        yard = a_piece_of_reading()
         start = time.thread_time()
         got, _ = _resolve(searches, *(_q(t, 200) for t in titles))
-        assert not any(got) and time.thread_time() - start < 15
+        took = time.thread_time() - start
+        assert not any(got) and took < 30 * (yard + a_piece_of_reading())

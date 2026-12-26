@@ -1270,16 +1270,6 @@ import dump_common
 from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
 
 
-def _mb_pre_load(job: DumpJob) -> bool:
-    """What a load that was cut left undone of its tables' indexes, built
-    before the job waits for anything (mb_dump_load.mend_indexes); whether
-    there is such a load to finish."""
-    cut = job.loader.cut_short()
-    if cut:
-        job.loader.mend_indexes(job.progress)
-    return cut
-
-
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
     """The loaded dump made every owned artist canon-pending (the marker's
     transaction clears their watermark — mb_dump_load._full_load; a refresh
@@ -1325,7 +1315,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
 # mb_load_active is already False so it is not blocked by its own op.
 mb_job = DumpJob("musicbrainz", "mb_dump_load", "musicbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers,
-                 pre_load=_mb_pre_load, post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
+                 post_load=_mb_post_load, passive_phases=frozenset({"canonicalizing"}))
 lb_job = DumpJob("listenbrainz", "lb_dump_load", "listenbrainz",
                  read=_read, write=_write, notify=notify_library_subscribers)
 
@@ -4935,7 +4925,10 @@ def _dump_status(job: DumpJob) -> Dict[str, Any]:
     """Dump state + disk budget in one read — what the assistant's
     *_dump_status tool quotes before offering (or declining) a download —
     and what in the machine stands against it, if anything."""
-    return {**job.section(), "disk": {**job.loader.disk_budget(), "obstacle": dump_common.obstacle()}}
+    try:
+        return {**job.section(), "disk": {**job.disk_budget(), "obstacle": dump_common.obstacle()}}
+    except dump_common.NoDatabase as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
@@ -4947,6 +4940,8 @@ def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
         job.start(force)
     except InsufficientDisk as e:
         raise HTTPException(status_code=507, detail=str(e))
+    except dump_common.NoDatabase as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except DumpBusy:
         notify_library_subscribers()
         return {"success": True, "running": True}

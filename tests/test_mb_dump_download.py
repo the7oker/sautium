@@ -104,6 +104,13 @@ def test_an_older_dumps_partial_is_never_resumed_with_a_newer_dumps_bytes(mirror
         [*kept, f"mbdump-{NEW}.tar.bz2"])
 
 
+def test_the_download_makes_its_folder_and_those_above_it(mirror, monkeypatch, tmp_path):
+    """An installed launcher has no data folder."""
+    _publish(mirror, NEW, CORE_NEW)
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path / "app" / "data" / "mbdump"))
+    assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+
+
 def test_an_interrupted_download_of_the_same_version_resumes(mirror):
     _publish(mirror, NEW, CORE_NEW)
     (mirror.data / f"mbdump-{NEW}.tar.bz2").write_bytes(CORE_NEW[:123_456])
@@ -150,8 +157,7 @@ def test_no_checksum_no_download(mirror):
 @pytest.fixture
 def pool(scratch_dsn, monkeypatch):
     import db_pool
-    import psycopg2.pool
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    pool = db_pool.WaitedPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     yield scratch_dsn
     pool.closeall()
@@ -182,7 +188,7 @@ def test_a_failed_copy_keeps_the_old_rows_and_their_indexes(pool, tmp_path, monk
     # Three fields of mb_area's fourteen: the COPY fails on the first row.
     _archive(tmp_path, [("area", b"3\t\\N\tFrance\n")])
 
-    with pytest.raises(psycopg2.Error):
+    with pytest.raises(mb.BadArchive, match="missing data for column"):
         mb.stream_load("mbdump", NEW, tables=[("mb_area", "area")])
 
     cur.execute("SELECT id, name FROM mb_area ORDER BY id")
@@ -223,10 +229,9 @@ def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_
     import db_pool
     import mb_local
     import psycopg2
-    import psycopg2.pool
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     # a wait for a lock is an error here, never a test that hangs
-    impatient = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=pool, options="-c lock_timeout=5s")
+    impatient = db_pool.WaitedPool(1, 4, dsn=pool, options="-c lock_timeout=5s")
     monkeypatch.setattr(db_pool, "_pool", impatient)
     conn = psycopg2.connect(pool)
     conn.autocommit = True
@@ -268,7 +273,6 @@ def test_an_artists_other_names_are_read_while_the_artists_are_copied(pool, tmp_
 
 
 def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
-    import psycopg2
     monkeypatch.setattr(mb, "_DATA", str(tmp_path))
     # The link member precedes url, as in the real core archive, so it is
     # spooled; the url row is a field short, so the url COPY fails after it.
@@ -277,10 +281,10 @@ def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
         ("url", b"1\t\\N\thttps://jonhopkins.bandcamp.com/\t0\n"),
     ])
 
-    with pytest.raises(psycopg2.Error):
+    with pytest.raises(mb.BadArchive, match="missing data for column"):
         mb.stream_load("mbdump", NEW,
                        tables=[("mb_url", "url"), ("mb_l_artist_url", "l_artist_url")])
-    assert not (tmp_path / "spool_mb_l_artist_url.tsv").exists()
+    assert not list(tmp_path.glob("spool_*"))
 
 
 def test_the_voice_tables_load_from_an_archive_that_streams_them_before_link(pool, tmp_path, monkeypatch):

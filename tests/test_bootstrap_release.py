@@ -73,8 +73,9 @@ def payload(tmp_path, key) -> Path:
     and the list of release keys."""
     root = tmp_path / "payload"
     (root / "desktop").mkdir(parents=True)
-    for name in ("__init__.py", "config_manager.py", "one_launcher.py", "updater.py", "utils.py",
-                 "release_verify.py", "requirements.txt"):
+    (root / "desktop" / "p2p").mkdir()
+    for name in ("__init__.py", "config_manager.py", "one_launcher.py", "p2p/__init__.py", "p2p/addrs.py",
+                 "proxies.py", "updater.py", "utils.py", "release_verify.py", "requirements.txt"):
         shutil.copy2(DESKTOP / name, root / "desktop" / name)
     _locks(root)
     (root / "desktop" / "release_signers").write_text(key.line() + "\n")
@@ -84,7 +85,8 @@ def payload(tmp_path, key) -> Path:
 
 def installer(root: Path, version: str) -> None:
     """Make the payload another installer's: its stated version and its build id."""
-    (root / "desktop" / "build_common.py").write_text(f'VERSION = "{version}"\n')
+    (root / "desktop" / "build_common.py").write_text(
+        f'VERSION = "{version}"\nPAYLOAD_ROOTS = ("backend", "desktop", "mcp")\n')
     (root / ".sautium_build").write_text(f"{version}+bundle\n")
 
 
@@ -296,14 +298,73 @@ def test_no_signed_release_falls_back_to_the_bundled_copy(bootstrap, origin):
     assert not (bootstrap.APP_DIR / ".git").exists()
 
 
-def test_the_windows_checkout_leaves_the_launchers_downloads_beside_it(windows, origin):
+def test_a_set_up_leaves_the_launchers_downloads_beside_the_tree(bootstrap, origin):
+    """A Mac's threw them away with the tree, a try that failed as well
+    (until 2026-12-26)."""
+    for beside in ("pgsql", "node"):
+        (bootstrap.APP_DIR / beside).mkdir(parents=True)
+    old = bootstrap.APP_DIR / "backend" / "old.py"
+    old.parent.mkdir()
+    old.write_text("the copy's before this one\n")
+    (bootstrap.APP_DIR / ".sautium_build").write_text("0.1.1+bundle\n")
+
+    def beside():
+        return (bootstrap.APP_DIR / "pgsql").is_dir() and (bootstrap.APP_DIR / "node").is_dir()
+    bootstrap.sync_payload(lambda _: None)          # nothing signed yet: the copy
+    assert beside() and bootstrap.installed_build_id() == bootstrap.bundle_build_id()
+    assert not old.exists() and not (bootstrap.APP_DIR / ".git").exists()
     publish(origin, "v0.2.0")
-    windows.APP_DIR.mkdir(parents=True)
-    (windows.APP_DIR / "pgsql").mkdir()
-    (windows.APP_DIR / ".sautium_build").write_text("0.1.1+bundle\n")
-    assert windows.clone_tree(lambda _: None) is True
-    assert (windows.APP_DIR / "pgsql").is_dir()
-    assert not (windows.APP_DIR / ".sautium_build").exists()
+    bootstrap.sync_payload(lambda _: None)
+    assert beside() and bootstrap.tree_is_clone() and bootstrap.clone_reconciled()
+    assert not (bootstrap.APP_DIR / ".sautium_build").exists()
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_what_the_release_has_no_more_of_the_copy_goes(bootstrap, origin, monkeypatch, cut):
+    """The copy an older installer laid under the first checkout. Its files
+    stayed beside the release's, on a Mac since 2026-12-26: a migration taken
+    back would have been run on the person's database."""
+    (origin.seed / ".gitignore").write_text("__pycache__/\nbackend/data/\n")
+    _new_release(origin, "v0.2.0")
+    app = bootstrap.APP_DIR
+    gone = ["backend/old/part.py", "desktop/migrations/150_taken_back.sql"]
+    kept = ["backend/data/node.key", "backend/old/__pycache__/part.pyc", "pgsql/bin/pg_ctl", "notes.txt"]
+
+    def lay():
+        for name in gone + kept:
+            (app / name).parent.mkdir(parents=True, exist_ok=True)
+            (app / name).write_text("the copy's, or the node's\n")
+    lay()
+    assert bootstrap.clone_tree(lambda _: None) is True
+    if cut:                                             # before the mark was struck off: the next start's
+        lay()
+        (app / ".git" / "sautium-move").write_text(
+            f'{{"from": null, "to": "{origin.tip}", "name": "v0.2.0", "edits": false}}')
+        monkeypatch.setattr(bootstrap, "install_deps", lambda report, tree: None)
+        bootstrap.settle_tree(lambda _: None, lambda _: None)
+    assert not bootstrap.tree_cut() and git(app, "rev-parse", "HEAD") == origin.tip
+    assert [name for name in gone + kept if (app / name).exists()] == kept
+    assert "\n".join(["2 file(s) of the copy that this release does not have are removed:", *gone]) \
+        in bootstrap.LOG_PATH.read_text()
+
+
+def test_a_copy_the_launcher_made_a_checkout_starts_again_with_no_network(bootstrap, origin, monkeypatch):
+    """No bundle has looked at it yet, so the next start runs the set-up once
+    more: it needs no origin, and leaves the tree as it is."""
+    from desktop import config_manager, updater, utils
+    (origin.seed / "desktop" / "release_signers").write_text(origin.key.line() + "\n")
+    _new_release(origin, "v0.2.0")
+    with monkeypatch.context() as offline:
+        offline.setattr(bootstrap, "install_release", lambda report: False)
+        bootstrap.sync_payload(lambda _: None)
+    monkeypatch.setattr(utils, "get_project_root", lambda: bootstrap.APP_DIR)
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: bootstrap.ROOT)
+    monkeypatch.setattr(updater, "REPOSITORY", origin.url)
+    assert updater.check_for_updates().installed.name == "v0.2.0"
+    assert bootstrap.tree_is_clone() and not bootstrap.clone_reconciled()
+    git(bootstrap.APP_DIR, "remote", "set-url", "origin", "/nowhere.git")
+    bootstrap.sync_payload(lambda _: None)
+    assert bootstrap.clone_reconciled() and git(bootstrap.APP_DIR, "rev-parse", "HEAD") == origin.tip
 
 
 class _Window:
@@ -342,11 +403,13 @@ def test_a_set_up_with_no_network_says_so(bootstrap, monkeypatch):
     window said (until 2026-12-23). The real pip, on an index nobody answers."""
     pytest.importorskip("pip")
     monkeypatch.setattr(bootstrap, "RUNTIME_PYTHON", Path(sys.executable))
-    monkeypatch.setenv("PIP_INDEX_URL", "http://127.0.0.1:9/simple")
-    monkeypatch.setenv("PIP_RETRIES", "1")
+    # What a developer set for their own pip is not ours: this one alone ended
+    # the first start on "Could not find an activated virtualenv"
+    monkeypatch.setenv("PIP_REQUIRE_VIRTUALENV", "1")
     heard = []
     with pytest.raises(RuntimeError) as failed:
-        bootstrap.pip_install(["sautium-no-such-package"], heard.append)
+        bootstrap.pip_install(["--index-url", "http://127.0.0.1:9/simple", "--retries", "1",
+                               "sautium-no-such-package"], heard.append)
     assert str(failed.value) == ("Sautium could not download what it runs on. Check the internet connection, then "
                                  "start Sautium again.")
     assert any("No matching distribution found" in line for line in heard)

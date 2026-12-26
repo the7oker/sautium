@@ -14,15 +14,20 @@ where to verify it, and names the provider picked.
 
 Needs customtkinter and a display (Xvfb on Linux): the lab image has neither,
 so it runs where the launcher's own requirements are installed — the record
-says where it ran.
+says where it ran. Another customtkinter than theirs is refused by name:
+customtkinter 6 presses a button as the mouse lets go, 5 as it goes down, and
+the double-click's test was red under a 6 that a plain `pip install` had
+brought, on every tree.
 """
 
 import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
+from packaging.requirements import Requirement
 
 # The lab image has neither Tk nor customtkinter: skipped there, by name
 tkinter = pytest.importorskip("tkinter")
@@ -30,6 +35,12 @@ ctk = pytest.importorskip("customtkinter")
 
 if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
     pytest.skip("no display", allow_module_level=True)
+
+[PINNED] = [Requirement(line) for line in (Path(__file__).resolve().parent.parent / "desktop" / "requirements.txt")
+            .read_text(encoding="utf-8").splitlines() if line.startswith("customtkinter")]
+if ctk.__version__ not in PINNED.specifier:
+    pytest.fail(f"customtkinter {ctk.__version__} here, the launcher's is {PINNED} (desktop/requirements.txt): "
+                "what these tests say of the window would be another toolkit's", pytrace=False)
 
 from desktop import setup_words  # noqa: E402
 
@@ -161,8 +172,8 @@ def test_the_account_page_typed_scrolls_and_keeps_its_buttons(wizard):
 
 
 def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wizard, monkeypatch):
-    """B-556: 38 GB free took the catalogue's 33 beforehand, and the model
-    stack its own beside it — one of the two met a full disk. The step still
+    """B-556: 38 GB free took the catalogue's 33 beforehand (42 now), and the
+    model stack its own beside it — one of the two met a full disk. The step still
     offers what fits alone; the tick is the person's. A machine too small for
     such a database has none ticked."""
     from desktop import locks
@@ -175,7 +186,7 @@ def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wiz
         monkeypatch.setattr(w, "_fitted_gib", fitted)
         _goto(w, "_step_catalog")
         return bool(w._mb_dump_var.get()), bool(w._lb_dump_var.get())
-    assert [ticked(free) for free in (20, 38, 46.9, 47.1, 78, 80)] == [
+    assert [ticked(free) for free in (20, 38, 55.9, 56.1, 92, 94)] == [
         (False, False), (False, False), (False, False), (True, False), (True, False), (True, True)]
     assert ticked(500, fitted=6, usable=5.9) == (False, False)
     # An 8 GB laptop is one, whatever Windows has of it

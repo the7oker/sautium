@@ -26,7 +26,6 @@ for p in (REPO, REPO / "backend"):
         sys.path.insert(0, str(p))
 
 psycopg2 = pytest.importorskip("psycopg2")
-import psycopg2.pool  # noqa: E402
 
 lt = pytest.importorskip("libtorrent")
 
@@ -84,7 +83,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     import db_pool
     import mb_dump_load
     from canon import genres
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 8, dsn=scratch_dsn, options="-c timezone=UTC")
+    pool = db_pool.WaitedPool(1, 8, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(db_pool, "_lane_pools", {"chat": pool, "peer": pool})
     conn = psycopg2.connect(scratch_dsn)
@@ -95,7 +94,8 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(mb_dump_load, "latest_version", lambda: VERSION)
     monkeypatch.setattr(mb_dump_load, "loaded_version", lambda: None)
     monkeypatch.setattr(mb_dump_load, "expected_sha256", lambda version, archive: "")
-    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(tmp_path / archive))
+    monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, *a: str(
+        (tmp_path / archive).touch() or tmp_path / archive))
     archives = mb_dump_load._archives()
 
     def stream_load(archive, version, cb, **kw):

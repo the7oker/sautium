@@ -137,8 +137,8 @@ def console_place() -> Place:
     """What this node is, as its console steps are said
     (desktop/console_command.py, B-318), from what it knows of itself: no
     container — a launcher's node, a packaged copy where its tree carries
-    the build stamp (updater.installed_build: no code update reaches it but
-    the next installer); a container — the host agent's node with the folder
+    the build stamp (updater.installed_build: no code update has reached
+    origin's releases from it yet); a container — the host agent's node with the folder
     it said, else the Linux file's node (the host's network, which only
     that file gives) or one set up by hand elsewhere. Told to a paired page
     as the Library's word `console`, never before pairing."""

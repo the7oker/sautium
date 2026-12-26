@@ -61,21 +61,22 @@ def main() -> int:
     import device_links
     from auth_hmac import sign
     from config import settings
+    from desktop import proxies
+    from desktop.config_manager import in_container
     try:
         secret = (Path(settings.p2p_identity_dir) / ".api_secret").read_bytes().strip()
     except FileNotFoundError:
-        print("This node has no API secret yet: start it first (docker compose up -d).", file=sys.stderr)
+        print("This node has no API secret yet: start it first.", file=sys.stderr)
         return 1
-    path = "/api/auth/pin"
+    path, port = "/api/auth/pin", os.getenv("UVICORN_PORT", "8000")
     ts, nonce, digest = str(int(time.time())), secrets.token_hex(16), hashlib.sha256(b"").hexdigest()
     signature = sign(secret, "GET", path, ts, b"", nonce)
     request = urllib.request.Request(
-        f"http://127.0.0.1:{os.getenv('UVICORN_PORT', '8000')}{path}",
+        f"http://127.0.0.1:{port}{path}",
         headers={"X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce, "X-Sautium-Body-Sha256": digest,
                  "X-Sautium-Sig": signature})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=10) as response:
+        with proxies.BACKEND.open(request, timeout=10) as response:
             code = json.loads(response.read(65536))["code"]
     except urllib.error.HTTPError as e:
         print(f"The node gave no pairing code ({e.code}): {e.read(400).decode('utf-8', 'replace')}",
@@ -87,10 +88,14 @@ def main() -> int:
     addresses = device_links._own_addresses()
     host = addresses[0]["address"] if addresses else "127.0.0.1"
     print("Open on the other device within a few minutes:\n")
-    print(present(f"http://{host}:{PUBLISHED_WEB_PORT}/#pair={code}"))
+    # A launcher's node is reached on the port it listens on
+    published = PUBLISHED_WEB_PORT if in_container() else port
+    print(present(f"http://{host}:{published}/#pair={code}"))
     print(PAIRED_DEVICE)
     return 0
 
 
 if __name__ == "__main__":
+    from desktop.config_manager import bootstrap_launcher_env
+    bootstrap_launcher_env("pairing")
     raise SystemExit(main())

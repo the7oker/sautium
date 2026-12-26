@@ -61,6 +61,8 @@ import errno
 import json
 import logging
 import os
+import selectors
+import socket
 import sys
 import threading
 import time
@@ -1010,6 +1012,129 @@ class LoadMeter:
                 logger.debug("load subscriber failed: %s", e)
 
 
+class StopWord:
+    """A word said once, on any thread, and heard by a wait on sockets beside
+    whatever else it waits for. It is kept: the other end of a closed socket
+    stays readable, so a wait that begins after the word ends as it begins."""
+
+    def __init__(self) -> None:
+        self._heard, self._said = socket.socketpair()
+
+    def say(self) -> None:
+        self._said.close()
+
+    def said(self) -> bool:
+        return self._said.fileno() < 0
+
+    def fileno(self) -> int:
+        return self._heard.fileno()
+
+    def close(self) -> None:
+        self._said.close()
+        self._heard.close()
+
+
+class Stopped(Exception):
+    """The wait's StopWord was said."""
+
+
+class LockSession:
+    """A session of its own for advisory locks, whose every wait a StopWord
+    ends: the server's answer and the word are waited for together. A cancel
+    of the statement (PQcancel) cannot be that word: the server drops one that
+    reaches it before the statement does, and the wait begins after it, for as
+    long as the lock is held (B-650). Each statement is its own transaction."""
+
+    # How long a session ended in the server may take to be gone
+    END_MS = 5000
+
+    def __init__(self, dsn: str, word: StopWord, **connect) -> None:
+        import psycopg2
+        self._dsn, self._word = dsn, word
+        self._left_waiting = False
+        self._conn = psycopg2.connect(dsn, async_=True, **connect)
+        try:
+            self._settle(word)
+        except BaseException:
+            self._conn.close()
+            raise
+        self.pid = self._conn.info.backend_pid
+
+    def ask(self, statement: str, params=None) -> Optional[tuple]:
+        """The statement's first row, or None; Stopped at the word."""
+        import psycopg2
+        try:
+            return self._ask(statement, params, self._word)
+        except BaseException as e:
+            # All but the server's own answer leaves the statement there: the
+            # word, and a Ctrl-C in a backup made by hand
+            self._left_waiting = not isinstance(e, psycopg2.Error)
+            raise
+
+    def _ask(self, statement: str, params, word: Optional[StopWord]) -> Optional[tuple]:
+        cur = self._conn.cursor()
+        cur.execute(statement, params)
+        self._settle(word)
+        return cur.fetchone()
+
+    def _settle(self, word: Optional[StopWord]) -> None:
+        """Until what was asked of the server is answered, or `word` said."""
+        from psycopg2.extensions import POLL_OK, POLL_READ
+        with selectors.DefaultSelector() as sel:
+            if word is not None:
+                sel.register(word, selectors.EVENT_READ)
+            while (state := self._conn.poll()) != POLL_OK:
+                # Read anew at each turn: a connect goes from one address to the next
+                fd = self._conn.fileno()
+                sel.register(fd, selectors.EVENT_READ if state == POLL_READ else selectors.EVENT_WRITE)
+                try:
+                    ready = sel.select()
+                finally:
+                    sel.unregister(fd)
+                if any(key.fileobj is word for key, _ in ready):
+                    raise Stopped()
+
+    def fileno(self) -> int:
+        return self._conn.fileno()
+
+    def look(self) -> None:
+        """Its socket has something to read while nothing is asked: raises
+        psycopg2.Error where that is the session's end."""
+        self._conn.poll()
+
+    def close(self, *last: Tuple[str, tuple]) -> None:
+        """The session's end, `last` (a statement and its parameters, each)
+        said on it before it goes. A session left waiting (ask) is ended in
+        the server by another, which says them in its place: a client that
+        only goes leaves it waiting there, its locks with it."""
+        import psycopg2
+        try:
+            if self._left_waiting:
+                self._end_in_server(last)
+            else:
+                for statement, params in last:
+                    self._ask(statement, params, None)
+        except psycopg2.Error as e:
+            if self._left_waiting:
+                logger.warning("a session that waits for a lock was not ended in the server: %s", str(e).strip())
+            else:
+                logger.debug("a lock's session went before its last word: %s", str(e).strip())
+        finally:
+            self._conn.close()
+
+    def _end_in_server(self, last: Tuple[Tuple[str, tuple], ...]) -> None:
+        import psycopg2
+        conn = psycopg2.connect(self._dsn)
+        try:
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s, %s)", (self.pid, self.END_MS))
+                for statement, params in last:
+                    cur.execute(statement, params)
+        finally:
+            conn.close()
+
+
 class PlaybackLockFollower:
     """A launcher's `listening`, read off its backend (LISTEN-YIELD-1).
 
@@ -1027,8 +1152,8 @@ class PlaybackLockFollower:
         self._dsn = dsn
         self._switch = switch if switch is not None else listening
         self._ask = threading.Event()
-        self._stop = threading.Event()
-        self._conn = None
+        self._stop = StopWord()
+        self._session: Optional[LockSession] = None
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
@@ -1041,14 +1166,8 @@ class PlaybackLockFollower:
         self._ask.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop.say()
         self._ask.set()
-        conn = self._conn
-        if conn is not None:
-            try:
-                conn.cancel()               # a wait in the server ends at once
-            except Exception as e:
-                logger.debug("playback lock follower: cancel: %s", e)
         if self._thread is not None:
             self._thread.join(2.0)
             self._thread = None
@@ -1057,42 +1176,37 @@ class PlaybackLockFollower:
         import psycopg2
         while True:
             self._ask.wait()
-            if self._stop.is_set():
+            if self._stop.said():
                 break
             self._ask.clear()
             try:
-                if self._conn is None or self._conn.closed:
-                    self._conn = psycopg2.connect(self._dsn)
-                    self._conn.autocommit = True
-                self._follow(self._conn)
+                if self._session is None:
+                    self._session = LockSession(self._dsn, self._stop)
+                self._follow(self._session)
+            except Stopped:
+                break
             except psycopg2.Error as e:
-                if self._stop.is_set():
+                if self._stop.said():
                     break
                 logger.warning("playback lock follower: %s — read again at the next notification",
                                str(e).strip())
                 self._drop()
                 self._switch.set(False)
         self._drop()
+        self._stop.close()
 
-    def _follow(self, conn) -> None:
-        with conn.cursor() as cur:
-            while not self._stop.is_set():
-                cur.execute("SELECT pg_try_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-                if cur.fetchone()[0]:
-                    cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-                    self._switch.set(False)
-                    return
-                self._switch.set(True)
-                if self._stop.is_set():
-                    return              # a stop's cancel before the wait would be lost
-                cur.execute("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-                cur.execute("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
-                # Let go — or taken again since: asked once more
+    def _follow(self, session: LockSession) -> None:
+        while True:
+            if session.ask("SELECT pg_try_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))[0]:
+                session.ask("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+                self._switch.set(False)
+                return
+            self._switch.set(True)
+            session.ask("SELECT pg_advisory_lock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+            session.ask("SELECT pg_advisory_unlock_shared(%s)", (PLAYBACK_LOCK_KEY,))
+            # Let go — or taken again since: asked once more
 
     def _drop(self) -> None:
-        conn, self._conn = self._conn, None
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception as e:
-                logger.debug("playback lock follower: close: %s", e)
+        session, self._session = self._session, None
+        if session is not None:
+            session.close()

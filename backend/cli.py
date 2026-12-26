@@ -8,13 +8,18 @@ import logging.config
 import sys
 import time
 
-import click
-from sqlalchemy import text
+# The command's own run alone, as withhold.py
+if __name__ == "__main__":
+    from desktop.config_manager import bootstrap_launcher_env
+    bootstrap_launcher_env("cli")
 
-from config import settings, LOGGING_CONFIG
-from database import get_db_context, engine
-from ensemble_instruments import present_instruments
-from track_filter import get_filtered_track_ids, describe_filters, track_filter_options
+import click  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+from config import settings, LOGGING_CONFIG  # noqa: E402
+from database import get_db_context, engine  # noqa: E402
+from ensemble_instruments import present_instruments  # noqa: E402
+from track_filter import get_filtered_track_ids, describe_filters, track_filter_options  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +93,7 @@ def _backend(method: str, path_and_query: str) -> dict:
     import urllib.error
     import urllib.request
     from auth_hmac import secret_path, sign
+    from desktop import proxies
     secret = secret_path().read_text(encoding="ascii").strip().encode("ascii")
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     headers = {"X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce,
@@ -95,8 +101,8 @@ def _backend(method: str, path_and_query: str) -> dict:
                "X-Sautium-Sig": sign(secret, method, path_and_query, ts, b"", nonce)}
     url = f"http://127.0.0.1:{os.getenv('UVICORN_PORT', '8000')}{path_and_query}"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers),
-                                    timeout=30) as resp:
+        with proxies.BACKEND.open(urllib.request.Request(url, method=method, headers=headers),
+                                   timeout=30) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raise click.ClickException(json.loads(e.read().decode("utf-8") or "{}").get("detail")

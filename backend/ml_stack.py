@@ -541,7 +541,7 @@ def _run_tool(args: list, timeout: float) -> subprocess.CompletedProcess:
         _proc = subprocess.Popen(
             [sys.executable, "-I", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
-            env=dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1"),
+            env=dict(os.environ, PIP_CONFIG_FILE=os.devnull),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
     try:
         out, err = _proc.communicate(timeout=timeout)
@@ -597,7 +597,7 @@ def _rest_bytes(entries: list, wheels: Path, laid: set) -> int:
 
 def to_write() -> int:
     """What this stage has still to write on the disk, for whoever else would
-    fill it (dump_common.disk_room): the first minutes of a launcher start its
+    fill it (dump_common.disk_budget): the first minutes of a launcher start its
     database's download beside it. Once the stack is attached, the models its
     pre-warm still fetches; 0 once those are in, once the stage failed, and
     where none is owed. A machine that does not answer (nvidia-smi) fails the
@@ -693,7 +693,7 @@ def _build(variant: str) -> Path:
                           "detail": f"{entry.filename} changed on the disk after its download"})
         if tmp.exists():
             shutil.rmtree(tmp)
-        result = _run_tool(["-m", "pip", "install", "--no-index", "--no-deps", "--no-compile",
+        result = _run_tool(["-m", "pip", "install", "--isolated", "--no-index", "--no-deps", "--no-compile",
                             "--no-warn-script-location", "--quiet", "--target", str(tmp), str(wheel)],
                            1800)
         if result.returncode != 0:

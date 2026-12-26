@@ -289,15 +289,29 @@ def sync_payload(report: Callable[[str], None]) -> None:
     if tree_is_clone():
         reconcile_clone(report)
         return
+    if not clone_tree(report):
+        copy_payload(report)
+        return
+    PAYLOAD_SEEN.write_text(bundle_build_id())
 
+
+def copy_payload(report: Callable[[str], None]) -> None:
+    """The bundled snapshot over the tracked roots — and only those: what the
+    launcher downloaded beside them stays. The stamp says the copy is whole:
+    it goes first and is laid last."""
     report("Installing application files…")
+    stamp = ".sautium_build"
+    (APP_DIR / stamp).unlink(missing_ok=True)
     set_data_aside()
-    shutil.rmtree(APP_DIR, ignore_errors=True)
-    if clone_tree(report):
-        PAYLOAD_SEEN.write_text(bundle_build_id())
-    else:
-        lay_whole(PAYLOAD, APP_DIR)
-        log(f"payload copied from the bundle: {bundle_build_id()}")
+    for entry in PAYLOAD.iterdir():
+        if entry.name == stamp:
+            continue
+        if entry.is_dir():
+            lay_whole(entry, APP_DIR / entry.name)
+        else:
+            shutil.copy2(entry, APP_DIR / entry.name)
+    shutil.copy2(PAYLOAD / stamp, APP_DIR / stamp)
+    log(f"payload copied from the bundle: {bundle_build_id()}")
 
 
 def lay_whole(source: Path, place: Path) -> None:
@@ -345,10 +359,20 @@ def install_tools(report: Callable[[str], None]) -> None:
 
 
 def clone_tree(report: Callable[[str], None]) -> bool:
-    """Check out the newest signed release into APP_DIR, or say why not.
+    """Turn APP_DIR into a checkout of the newest signed release, in place:
+    an earlier start that could not reach GitHub left the bundled copy there,
+    and the launcher then filled it with what it downloads beside the tree
+    (PostgreSQL, Node), which a fresh clone into an empty folder threw away
+    (until 2026-12-26). init + fetch + checkout overwrites the tracked files;
+    what the copy has under its own folders and the release has not goes
+    (updater._clear_the_copy), and nothing else is touched.
 
     Not fatal: an install with no network, or none signed, still runs from
     the bundled copy."""
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    # Gone first, so no cut leaves the copy's stamp in a checkout; without a
+    # checkout the copy is laid again, stamp and all.
+    (APP_DIR / ".sautium_build").unlink(missing_ok=True)
     try:
         install_tools(report)
     except Exception as exc:
@@ -367,7 +391,7 @@ def clone_tree(report: Callable[[str], None]) -> bool:
         log(f"no release checked out ({exc}) — falling back to the bundled copy")
         checked_out = False
     if not checked_out:
-        shutil.rmtree(APP_DIR, ignore_errors=True)
+        shutil.rmtree(APP_DIR / ".git", ignore_errors=True)
         return False
     log(f"cloned {REPO_URL} at its newest signed release")
     return True
@@ -417,17 +441,19 @@ def install_runtime(report: Callable[[str], None]) -> None:
 
 
 def pip_install(args: list, report: Callable[[str], None]) -> None:
-    """pip's `install`. One that could not reach the packages ends by "No
-    matching distribution found", as if there were none: that it did not
-    connect it says before, once a try, and that is what is told. A try that
-    failed once before another trouble (a full disk) is not."""
+    """pip's `install`, deaf to what the person set for their own pip
+    (PIP_REQUIRE_VIRTUALENV, an index, --user). One that could not reach the
+    packages ends by "No matching distribution found", as if there were none:
+    that it did not connect it says before, once a try, and that is what is
+    told. A try that failed once before another trouble (a full disk) is
+    not."""
     said = []
 
     def heard(line: str) -> None:
         said.append(line)
         report(line)
     try:
-        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--disable-pip-version-check", *args], heard)
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", *args], heard)
     except RuntimeError as exc:
         unanswered = any("Retrying (Retry(" in line for line in said)
         if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line

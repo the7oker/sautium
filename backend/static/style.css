@@ -286,6 +286,50 @@ body.sautium-base {
   text-overflow: ellipsis;
 }
 
+/* A name in another script and its Latin form after it (artistNameHtml): on
+   one line where both fit, else the form under the name, which gives up no
+   room for it. Of the two it is the form that is cut. */
+.name-pair {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  column-gap: calc(4 * var(--px));
+  max-width: 100%;
+}
+.latin-name {
+  min-width: 0;
+  font-size: var(--text-caption);
+  font-weight: 400;
+  text-align: center;
+  line-height: var(--lh-snug);
+  color: var(--color-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.d-artist-tile .latin-name,
+.similar-artist .latin-name { font-size: calc(10 * var(--px)); }
+/* The search's tile cuts a name at one line: not one its own form stands
+   whole under */
+.name-pair .d-artist-name {
+  white-space: normal;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+/* On his own page: a line of its own under the name, whole */
+.latin-line {
+  display: block;
+  margin-top: calc(3 * var(--px));
+  font-size: calc(15 * var(--px));
+  font-weight: 500;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+
 /* Album tile */
 .album-tile {
   display: flex;
@@ -3773,6 +3817,7 @@ a.am-kind { text-decoration: none; }
 }
 .d-artist-name {
   font-size: calc(12 * var(--px));
+  line-height: 1.3;
   font-weight: 500;
   color: var(--color-text);
   white-space: nowrap;

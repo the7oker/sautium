@@ -4,6 +4,7 @@ import json
 import logging
 import time
 from typing import Any, Iterator, Optional
+from urllib.parse import urlsplit
 
 from providers.base import (
     TOO_MANY_STEPS,
@@ -130,12 +131,15 @@ class OpenAIProvider(BaseProvider):
     def _get_client(self):
         if self._client is None:
             import openai
-            from desktop import tls_trust
+            from desktop import proxies, tls_trust
             kwargs: dict[str, Any] = {"api_key": self._api_key}
             if self._base_url:
                 kwargs["base_url"] = self._base_url
+            # a model server of the owner's own (LM Studio, Ollama) is asked past any proxy
+            beside = bool(self._base_url) and proxies.near(urlsplit(self._base_url).hostname or "")
             self._client = openai.OpenAI(
-                http_client=openai.DefaultHttpxClient(verify=tls_trust.context()), **kwargs)
+                http_client=openai.DefaultHttpxClient(verify=tls_trust.context(), trust_env=not beside),
+                **kwargs)
         return self._client
 
     def _bounds(self, tools: bool) -> dict[str, Any]:

@@ -59,8 +59,11 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
   the repository's admin, which a leaked push token does not carry.
   A first install meets the same rule from the installer's own release: an
   installer older than a rewritten history, or one that meets a fork, installs
-  none and starts from its bundled copy, which never updates until a newer
-  installer runs. Build new installers after a rewrite.
+  none and starts from its bundled copy. So does one that cannot reach GitHub.
+  The copy becomes a checkout of the installer's own release at the launcher's
+  first check that finds that release on origin (since 2026-12-26,
+  `updater._adopt_copy`); after a rewrite origin has it no more, and only a
+  newer installer moves the copy. Build new installers after a rewrite.
 - **A rewrite.** A newer signed release that does not descend from HEAD (a
   rewritten history) is refused. The dialog says that reinstalling moves to
   it, and nothing is purged.
@@ -69,7 +72,9 @@ it relies on is `desktop/release_verify.py` and `desktop/updater.py`.
   is whole. One the power, a kill or git's own time cut is finished by whoever
   comes next (the updater, the launcher's start, an installer's bootstrap), or
   undone where it cannot be finished, with what is already fetched
-  (`updater.settle`); the tree's own edits are set aside as at any update.
+  (`updater.settle`); the tree's own edits are set aside as at any update. A
+  first checkout laid over the bundled copy ends, cut or not, with the copy's
+  files the release has not removed from the folders an installer carries.
   Where neither works nothing starts, and the window says so with Try Again.
   An installed bootstrap gains this with a newer installer only: under one
   from before 0.3.20, a cut that leaves a new `launcher.py` without a module
@@ -228,6 +233,25 @@ the Linux side can reach (on WSL that needs `usbipd`):
    changed since the last release needs its package locks made again first
    (below, "The package locks"): `tests/test_locks.py` fails on a lock older
    than its files.
+
+   The offline databases' sizes are measured again when the date in
+   `desktop/dump_sizes.py` is older than three months, on a node that holds
+   both, and corrected there and in the texts `tests/test_dump_sizes.py`
+   names:
+
+       SELECT left(relname, 2) AS dump,
+              round(sum(pg_total_relation_size(oid)) / 1e9, 2) AS tables,
+              round(max(pg_table_size(oid)) / 1e9, 2) AS twice,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_release_group') AS albums,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_recording') AS recordings,
+              max(reltuples::bigint) FILTER (WHERE relname = 'mb_artist') AS artists
+         FROM pg_class
+        WHERE relkind = 'r' AND (relname LIKE 'mb\_%' OR relname LIKE 'lb\_%')
+        GROUP BY 1;
+
+   The archives' sizes are the mirrors' listings', the spool's the load's own
+   log lines ("spooled …"). ListenBrainz's two tables are both built beside
+   the old ones, so its `twice` is its `tables`.
 2. The agent CLIs the release carries (`backend/agents/`):
 
        python scripts/agent_pins.py check
@@ -1077,7 +1101,8 @@ re-downloads every asset over the public URL and verifies it.
    Run anyway**. The install is per-user, without an administrator prompt,
    into `%LOCALAPPDATA%\Programs\Sautium`.
 2. The first launch checks out the newest signed release into
-   `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback),
+   `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback, a
+   checkout as soon as a later start reaches GitHub),
    installs the launcher's packages
    into the bundled Python and starts the launcher, which then downloads
    PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, Microsoft's C++
@@ -1113,9 +1138,9 @@ re-downloads every asset over the public URL and verifies it.
    `macos-pg-<N>` (§ The macOS PostgreSQL asset). Node.js is downloaded
    from nodejs.org when an AI agent is picked.
 4. The setup wizard creates the account and the database. Its MusicBrainz
-   catalogue step is pre-ticked when the disk has room (~21 GB in the
-   background) — untick it for a quick trial. Finishing the wizard starts the
-   backend with its core packages from the release's lock; the AI models and
+   catalogue step is pre-ticked when the disk has room (~42 GB while it
+   installs in the background) — untick it for a quick trial. Finishing the
+   wizard starts the backend with its core packages from the release's lock; the AI models and
    the stack that runs them install in the background and are taken without
    a restart (HARDWARE-TIERS § 7). An Intel Mac runs as Nano: no model stack
    is built for it. macOS 14 is the floor (PyTorch's, the owner's D10 of

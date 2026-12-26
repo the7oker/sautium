@@ -63,18 +63,59 @@ subtle.digest = async (algorithm, data) => (String(algorithm?.name ?? algorithm)
 
 // The Worker's clock: the run's, plus what a scenario moved it by. A
 // scenario's run begins at noon of its UTC day, whatever the machine's hour,
-// and goes on by the monotonic clock, so a day ends in it only where the
-// scenario says so (B-566: begun in the first quarter of an hour of a UTC
-// day, a bucket patched longer than the window lent twice). --serve keeps the
-// machine's clock: the node it answers signs by that one. The pace sleeps in
-// real time; a scenario that moves days has nothing in flight.
+// so a day ends in it only where the scenario says so (B-566: begun in the
+// first quarter of an hour of a UTC day, a bucket patched longer than the
+// window lent twice). Its time stands while anything runs and, with nothing
+// left to run, is the next timer's (played): a pace, a wait and a slow answer
+// last what they say, however long the host stood still inside them (B-526:
+// on the machine's timers a stall ate a lane's two seconds of turns).
+// --serve keeps the machine's clock and timers: the node it answers signs by
+// that clock.
 const DAY = 86_400_000;
 const machineNow = Date.now.bind(Date);
-const noon = Math.floor(machineNow() / DAY) * DAY + DAY / 2;
-const begun = performance.now();
-const runNow = serveMode ? machineNow : () => noon + Math.floor(performance.now() - begun);
+const run = { now: Math.floor(machineNow() / DAY) * DAY + DAY / 2, timers: [], working: 0, begun: 0 };
+const runNow = serveMode ? machineNow : () => run.now;
 const clock = { offset: 0 };
 Date.now = () => runNow() + clock.offset;
+if (!serveMode) {
+  globalThis.setTimeout = (fn, ms = 0) => {
+    const timer = { at: run.now + Math.max(1, Math.ceil(ms)), fn };
+    run.timers.push(timer);
+    return timer;
+  };
+  globalThis.clearTimeout = (timer) => { run.timers = run.timers.filter((t) => t !== timer); };
+  // WebCrypto is all that runs off the loop here: what is at work is counted
+  for (const name of ["digest", "exportKey", "importKey", "sign", "verify"]) {
+    const works = subtle[name].bind(subtle);
+    subtle[name] = async (...given) => {
+      run.working += 1;
+      run.begun += 1;
+      try { return await works(...given); } finally { run.working -= 1; }
+    };
+  }
+}
+
+async function played(scenario) {
+  // A scenario's answer, the timers fired in their order, each once nothing
+  // else is left to run: no WebCrypto at work, and none begun in some turns
+  // of the loop.
+  let over = false;
+  const answer = scenario.finally(() => { over = true; });
+  while (!over) {
+    let seen;
+    do {
+      seen = run.begun;
+      for (let i = 0; i < 3; i++) await new Promise((turned) => setImmediate(turned));
+    } while (run.working || run.begun !== seen);
+    if (over) break;
+    if (!run.timers.length) throw new Error("the scenario waits for what will never come");
+    const next = run.timers.reduce((a, b) => (b.at < a.at ? b : a));
+    clearTimeout(next);
+    run.now = Math.max(run.now, next.at);
+    next.fn();
+  }
+  return answer;
+}
 const nowS = () => Math.floor(Date.now() / 1000);
 const WINDOW = 32;
 
@@ -222,12 +263,12 @@ function lastfmAnswer(params) {
 globalThis.fetch = async (url, init) => {
   if (String(url) !== "https://ws.audioscrobbler.com/2.0/") throw new Error(`unexpected fetch ${url}`);
   const params = Object.fromEntries(new URLSearchParams(init.body));
-  upstream.calls.push({ at: Date.now(), real: performance.now(), method: init.method, params,
+  upstream.calls.push({ at: Date.now(), method: init.method, params,
                         headers: Object.fromEntries(Object.entries(init.headers).map(([k, v]) => [k.toLowerCase(), v])) });
   if (upstream.down) throw new TypeError("fetch failed: connect ECONNREFUSED");
   const forced = upstream.next.shift();
-  // An answer Last.fm is slow to give, in real time: its call is still on
-  // its way while the next turns start
+  // An answer Last.fm is slow to give: its call is still on its way while
+  // the next turns start
   if (forced?.delayMs) await new Promise((resolve) => setTimeout(resolve, forced.delayMs));
   if (forced && (forced.body !== undefined || forced.text !== undefined)) {
     return new Response(forced.text ?? JSON.stringify(forced.body),
@@ -894,8 +935,7 @@ const scenarios = {
 
   async pace() {
     // The real 0.6 s, four calls asked at once: the starts the desk gave
-    // them, as its clock read them, and Last.fm's receipt of each — later
-    // than its start by the request's signing, unevenly.
+    // them, and Last.fm's receipt of each.
     const node = await newNode();
     const names = ["Pace 1", "Pace 2", "Pace 3", "Pace 4"];
     const starts = [];
@@ -907,7 +947,7 @@ const scenarios = {
     await Promise.all(names.map((artist) => ask(node, "/v1/artist/info", { artist })));
     globalThis.fetch = upstreamFetch;
     const gaps = (times) => times.slice(1).map((t, k) => t - times[k]);
-    return { gaps: gaps(starts), realGaps: gaps(upstream.calls.map((c) => c.real)) };
+    return { gaps: gaps(starts), receiptGaps: gaps(upstream.calls.map((c) => c.at)) };
   },
 
   async busy() {
@@ -1451,7 +1491,7 @@ const scenarios = {
     const order = upstream.calls.slice(before).map((c) => c.params.tag[0]);
     before = upstreamCount();
     const lone = await Promise.all([0, 1, 2, 3].map((i) => ask(a, "/v1/tag/info", { tag: `Lone ${i}` })));
-    const starts = upstream.calls.slice(before).map((c) => c.real);
+    const starts = upstream.calls.slice(before).map((c) => c.at);
     before = upstreamCount();
     const mixed = await Promise.all([...[0, 1, 2].map((i) => ask(a, "/v1/tag/info", { tag: `Bulk ${i}` })),
                                      ask(p, "/v1/tag/info", { tag: "Person" }, { person: true })]);
@@ -1932,5 +1972,5 @@ if (serveMode) {
   if (!scenarios[scenarioName]) throw new Error(`unknown scenario ${scenarioName}`);
   // Printed, then gone: a timer the desk armed (its sketch's write) holds no
   // run open
-  process.stdout.write(`${JSON.stringify(await scenarios[scenarioName]())}\n`, () => process.exit(0));
+  process.stdout.write(`${JSON.stringify(await played(scenarios[scenarioName]()))}\n`, () => process.exit(0));
 }

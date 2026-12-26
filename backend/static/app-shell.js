@@ -580,6 +580,23 @@
       cover: '/api/covers/own-album/' + encodeURIComponent(artistId), attrs: 'loading="lazy"' });
   }
 
+  // An artist's name under his picture, the one way everywhere. A name in
+  // another script has its Latin form after it (`latin`, the node's word:
+  // sql_queries.ARTIST_LATIN), in brackets and dimmed — on the same line where
+  // the two fit there, else under it: the name gives up no room for it. Each
+  // keeps its own direction (<bdi>). `cls` is the tile's own class for a name.
+  function artistNameHtml(cls, name, latin) {
+    if (!latin) return `<div class="${cls}">${escapeHtml(name || '')}</div>`;
+    return `<div class="name-pair"><div class="${cls}"><bdi>${escapeHtml(name)}</bdi></div>`
+      + ` <div class="latin-name">(<bdi>${escapeHtml(latin)}</bdi>)</div></div>`;
+  }
+  // On his own page the form is a line under the name, with no brackets
+  function pageNameHtml(name, latin) {
+    return latin
+      ? `<bdi>${escapeHtml(name)}</bdi><span class="latin-line"><bdi>${escapeHtml(latin)}</bdi></span>`
+      : escapeHtml(name || '');
+  }
+
   /* ---------- Lightweight markdown ----------
      Line-oriented parser sized for the prose the AI assistant emits in
      practice: headings, horizontal rules, bullet/numbered lists,
@@ -4112,7 +4129,7 @@
       <div class="artist-avatar" style="background: ${ph.bg};">${
         artistAvatarInner(item.id, initials)
       }</div>
-      <div class="artist-name">${escapeHtml(name)}</div>
+      ${artistNameHtml('artist-name', name, item.latin)}
     `;
     if (item.id) {
       tile.addEventListener('click', () => navigateToEntity('artist', item.id));
@@ -5601,7 +5618,7 @@
         <button type="button" class="genre-suggest-item"
                 data-id="${escapeHtml(a.artist_id)}"
                 data-name="${escapeHtml(a.artist)}">
-          <span>${escapeHtml(a.artist)}</span>
+          ${artistNameHtml('', a.artist, a.latin)}
         </button>`,
       item => {
         const id = item.getAttribute('data-id');
@@ -5922,7 +5939,7 @@
                   data-local-artist-id="${escapeHtml(a.local_artist_id || '')}">
             <div class="d-artist-avatar" style="background: ${ph.bg};">
               <span class="d-artist-initials">${escapeHtml(ph.initials)}</span></div>
-            <div class="d-artist-name">${escapeHtml(a.name)}</div>
+            ${artistNameHtml('d-artist-name', a.name, a.latin)}
             <div class="d-artist-sub">${escapeHtml(sub)}</div>
           </button>`;
       }).join('')
@@ -6124,7 +6141,7 @@
                   data-artist-id="${escapeHtml(a.artist_id || '')}">
             <div class="d-artist-avatar"
                  style="background: ${ph.bg};">${inner}</div>
-            <div class="d-artist-name">${escapeHtml(a.artist || a.name || '')}</div>
+            ${artistNameHtml('d-artist-name', a.artist || a.name, a.latin)}
             ${a.composer_only ? '<div class="d-artist-sub">Composer</div>' : ''}
           </button>`;
       }).join('')
@@ -7008,7 +7025,7 @@
         return `${label}
           <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
             <div class="similar-avatar">${inner}</div>
-            <div class="similar-name">${escapeHtml(s.name || '')}</div>${
+            ${artistNameHtml('similar-name', s.name, s.latin)}${
               reason ? `<div class="similar-reason">${escapeHtml(reason)}</div>` : ''}
           </button>`;
       }).join('');
@@ -7108,7 +7125,7 @@
           </button>` : ''}
         </div>
         <div class="hero-meta lean">
-          <h1 class="lean-name">${escapeHtml(d.name || '')}</h1>
+          <h1 class="lean-name">${pageNameHtml(d.name, d.latin)}</h1>
           ${ns && ns.about ? `<p class="lean-caption">${escapeHtml(ns.about)}</p>` : ''}
           ${tagsHtml ? `<div class="tag-row">${tagsHtml}</div>` : ''}
         </div>
@@ -7130,7 +7147,7 @@
             ${d.photo ? `<button class="icon-btn" type="button" data-action="photo-menu"
               aria-haspopup="dialog" aria-label="Photo of ${escapeHtml(d.name || '')}">${SVG_PICTURE}</button>` : ''}
           </div>
-          <h1 class="artist-hero-name">${escapeHtml(d.name || '')}</h1>
+          <h1 class="artist-hero-name">${pageNameHtml(d.name, d.latin)}</h1>
         </div>
         <div style="height: calc(14 * var(--px));"></div>
         <div data-artist-about>${aboutHtml(tagsHtml, bioHtml)}</div>
@@ -7467,7 +7484,7 @@
         <button class="similar-artist${a.is_owned === false ? ' is-phantom' : ''}" type="button"
                 data-artist-id="${escapeHtml(a.id)}">
           <div class="similar-avatar">${artistAvatarInner(a.id, initials)}</div>
-          <div class="similar-name">${escapeHtml(a.name || '')}</div>
+          ${artistNameHtml('similar-name', a.name, a.latin)}
         </button>`;
     }).join('');
     return `
@@ -9953,7 +9970,7 @@
           <div class="artist-avatar" style="background: ${ph.bg};">${
             artistAvatarInner(a.id, initials)
           }</div>
-          <div class="artist-name">${escapeHtml(a.name || '')}</div>
+          ${artistNameHtml('artist-name', a.name, a.latin)}
         </button>`;
     }).join('');
     // The page brings the first artists of the genre and the count of them
@@ -23037,21 +23054,19 @@
       key: 'musicbrainz',
       label: 'MusicBrainz database',
       // The pitch names what the catalogue buys. Loaded → the dump's own
-      // numbers; not loaded → MusicBrainz's order of magnitude, since the local
-      // tables are empty and cannot sell themselves.
+      // numbers; not loaded → those of a whole one, as last measured, since
+      // the local tables are empty and cannot sell themselves.
       pitch: (d) => {
-        const cat = d.catalogue || {};
+        const cat = d.loaded ? d.catalogue : d.size.catalogue;
         return d.loaded
           ? `<b>${fmtCompact(cat.albums)} albums</b> and <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> sit next to your library — every discography browsable, and streamable on tap.`
-          : `Puts <b>4M albums</b> and <b>39M recordings</b> by <b>2.9M artists</b> next to your library — every discography browsable, and streamable on tap.`;
+          : `Puts <b>${fmtCompact(cat.albums)} albums</b> and <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> next to your library — every discography browsable, and streamable on tap.`;
       },
       // The price, shown in both states: a benefit with the cost hidden is a
-      // sales pitch. Real figures, not the ~11 GB / ~4 GB this line used to
-      // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21.5 + SPOOL_GB
-      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB; an update
-      // asks for SWAP_GB 7 in the tables' place. Under-promising it invites
-      // a 7.5 GB download onto a volume that cannot finish.
-      cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards. A later update needs ~18 GB free while it runs.',
+      // sales pitch. The node's numbers (desktop/dump_sizes.py), the free
+      // room the one its own gate asks for: less said here invites a download
+      // onto a volume that cannot finish.
+      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23067,10 +23082,7 @@
           ? `Listening counts for <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> — what ranks Popular tracks and the Popularity sort. Open data (CC0), served to other nodes as they need it.`
           : `Listening counts from ListenBrainz for tens of millions of recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
       },
-      // lb_dump_load ships ARCHIVE_GB 22 + STAGING_GB 6 + TABLES_GB 2 +
-      // MARGIN_GB 2, measured on the master 2026-09-20: archive 21.8 GB,
-      // loaded tables 0.85 GB.
-      cost: 'Optional · ~1 GB in the database once loaded, plus ~22 GB of free space for the download while it installs — the archive is deleted afterwards.',
+      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23186,7 +23198,7 @@
       <div class="profile-group-label">${copy.label}</div>
       <div class="form-group">
         <div class="mb-pitch">${copy.pitch(d)}</div>
-        <div class="form-row stacked"><div class="row-stack-sub">${copy.cost}</div></div>
+        <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
         <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
@@ -23257,13 +23269,14 @@
   }
 
   // Why this machine is not offered the databases (dump_common.obstacle):
-  // its memory, or the medium under its database.
-  function dumpsObstacleWords(o) {
+  // its memory, or the medium under its database. `size`: the MusicBrainz
+  // one's (desktop/dump_sizes.py).
+  function dumpsObstacleWords(o, size) {
     const [why, what] = o.kind === 'memory'
       ? [`it has ${o.ram_gb} GB of memory`, 'a machine with under 8 GB of memory']
       : [`its database is on ${o.medium}`, o.medium];
-    return `Not offered on this machine: ${why}. The MusicBrainz catalogue alone is a 7.5 GB download that takes `
-      + `about 21 GB in the database and hours to load — more than ${what} can carry. This node settles artist and `
+    return `Not offered on this machine: ${why}. The MusicBrainz catalogue alone is ${/^8/.test(size.archive_gb) ? 'an' : 'a'} ${size.archive_gb} GB download that takes `
+      + `about ${size.kept_gb} GB in the database and hours to load — more than ${what} can carry. This node settles artist and `
       + 'album names, and listening statistics, from other Sautium nodes\' answers instead.';
   }
 
@@ -23376,7 +23389,7 @@
     if (!dumpsOffered(data)) {
       paintBody(body, `
           <div class="form-group">
-            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(dumpsObstacleWords(data.obstacle))}</div></div>
+            <div class="form-row stacked"><div class="row-stack-sub">${escapeProfileHtml(dumpsObstacleWords(data.obstacle, data.musicbrainz.size))}</div></div>
           </div>`);
       return;
     }
@@ -23651,8 +23664,8 @@
 
   // How a node with no host agent updates, by what it is (the Library's
   // word `console`, routers/host.console_place; B-318): a launcher's clone
-  // by its own Check for Updates; a launcher's packaged copy by the next
-  // installer (its code takes no update); the Linux file's node by the host
+  // by its own Check for Updates; a launcher's packaged copy by the same
+  // once GitHub answers it; the Linux file's node by the host
   // agent, which `./sautium` installs; a node set up by hand elsewhere as
   // docs/DOCKER.md says — to a signed release, never main. Nothing before
   // the word.
@@ -23663,10 +23676,11 @@
         return 'Updates: the launcher looks for a new release each time it starts, and its Check for Updates '
           + 'button looks now.';
       case 'launcher_copy':
-        return 'Updates: this copy was installed while the newest release could not be fetched, and it does not '
-          + 'update itself. A newer installer from '
+        return 'Updates: the releases on GitHub could not be fetched when Sautium was installed here, and none '
+          + 'has reached it since. The launcher tries again each time it starts, and its Check for Updates button '
+          + 'tries now. If neither helps, a newer installer from '
           + `<a class="form-value-link" href="${escapeHtml(siteLink(SITE_PATHS.download))}" rel="noreferrer">sautium.net</a>`
-          + ' brings it to the newest signed release.';
+          + ' brings the newest release.';
       case 'linux':
         return `Updates come from the host agent; install it: ${consoleCommandHtml('')}`;
       case 'by_hand':

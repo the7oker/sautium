@@ -179,8 +179,7 @@ const comeBack = () => {
     counts.push(wakes);
     fire(docEvents, 'visibilitychange'); fire(winEvents, 'pageshow');    // shown, never away: no trip
     counts.push(wakes);
-    process.stdout.write(JSON.stringify({ counts }));
-    process.exit(0);
+    return process.stdout.write(JSON.stringify({ counts }), () => process.exit(0));
   }
   const before = g.currentStatus && g.currentStatus.song;
   let backAt;
@@ -202,8 +201,7 @@ const comeBack = () => {
   process.stdout.write(JSON.stringify({
     before, song: s.song, pv: s.playlist_version, queue: (g.currentPlaylist || []).length, node,
     backAt, links, log, live: [...live].filter(c => !c.dead).map(c => c.kind),
-  }));
-  process.exit(0);
+  }), () => process.exit(0));
 })();
 """
 

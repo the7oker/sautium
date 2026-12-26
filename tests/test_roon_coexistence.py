@@ -2734,7 +2734,7 @@ def test_p1_an_add_owed_through_the_silence_sends_roons_playlist_nothing(fake, l
                              daemon=True)
         t.start()
         t.join(20)
-        assert (b._mirror, b._reconverge_due) == ("lost", True)
+        assert (b._mirror, b._reconverge_due) == ("lost", "loss")
         monkeypatch.setattr(b._link.client, "timeout", hl.COMMAND_WAIT_S)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 5, limit=40)
@@ -4136,6 +4136,15 @@ def test_p13_each_refused_track_of_roons_gets_a_row_of_its_own(fake, listens, mo
         roon.close()
 
 
+def _roons_stop_lands_on(b, fake, roon, since: int) -> None:
+    """Roon's own Stop, sent once HQPlayer has the whole of the start that
+    took it back (the commands after `since`): Roon counts seconds from its
+    Pause, and how soon the node's press gets there is the host's affair."""
+    assert _wait(lambda: b.pressing() is None and "Play" in [c for c, _ in fake.commands[since:]], timeout=30), \
+        "the take-back never started"
+    roon.stop()
+
+
 def test_p6_roons_stop_after_its_pause_on_the_nodes_take_back_is_said_as_the_other_apps(fake, listens,
                                                                                          monkeypatch):
     """P6 met live (ROON-COEX §12.1, `p6-1`; the answer in §6.2): Roon pauses;
@@ -4152,13 +4161,12 @@ def test_p6_roons_stop_after_its_pause_on_the_nodes_take_back_is_said_as_the_oth
         assert ticks is not None, "the node never said external"
         spot = mgr._latest_status.get("resume")
         fake.start_polls = 60                      # the take-back's entry builds longer than Roon's Stop takes
-        stops = roon.sent.count("Stop")
-        roon.pause(stop_after=3.0)
+        roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
         assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         assert b.play()
-        assert _wait(lambda: roon.sent.count("Stop") > stops, timeout=10), "Roon's Stop never went"
+        _roons_stop_lands_on(b, fake, roon, k)
         n = _mark(fake, roon)
         judged = _wait(lambda: (mgr._latest_status.get("diagnosis") or {}).get("code") is not None, timeout=30)
         k = len(fake.commands)
@@ -4193,15 +4201,14 @@ def test_p6_a_new_queue_played_under_roons_pause_is_said_as_the_other_apps_stop(
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
         fake.start_polls = 60                      # the new queue's entry builds longer than Roon's Stop takes
-        stops = roon.sent.count("Stop")
-        roon.pause(stop_after=3.0)
+        roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
         assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         added, _ = mgr.replace_queue([_item("E:/Music/C/01.flac", 31), _item("E:/Music/C/02.flac", 32)],
                                      play=True)
         assert added == 2
-        assert _wait(lambda: roon.sent.count("Stop") > stops, timeout=10), "Roon's Stop never went"
+        _roons_stop_lands_on(b, fake, roon, k)
         n = _mark(fake, roon)
         judged = _wait(lambda: (mgr._latest_status.get("diagnosis") or {}).get("code") is not None, timeout=30)
         k = len(fake.commands)
@@ -4435,13 +4442,14 @@ def test_p6_a_cause_in_hqplayers_log_after_a_take_back_keeps_hqplayers_verdict(f
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
         fake.start_polls = 60
-        roon.pause(stop_after=3.0)
+        roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
         assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
         seen = {a.id for a in diag.attempts()}
         assert b.play()
         _write(tmp_path / "HQPlayer6Desktop.log", "& 2026/11/10 12:53:46 No suitable output rate for 44100, stop")
+        _roons_stop_lands_on(b, fake, roon, k)
 
         def judged():
             return next((a for a in diag.attempts() if a.id not in seen and (a.facts or {}).get("taken_back")
@@ -4724,8 +4732,7 @@ def test_p6_roons_stop_during_the_take_backs_build_is_its_stop(fake, listens, mo
     try:
         _, _, ticks = _roon_takes_over(fake, mgr, roon)
         assert ticks is not None, "the node never said external"
-        stops = roon.sent.count("Stop")
-        roon.pause(stop_after=3.0)
+        roon.pause(stop_after=600)
         assert _wait(lambda: fake.state == int(PlaybackState.PAUSED), timeout=5)
         k = len(fake.commands)
         assert _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=3), "the node never read Roon's pause"
@@ -4737,7 +4744,7 @@ def test_p6_roons_stop_during_the_take_backs_build_is_its_stop(fake, listens, mo
             added, _ = mgr.replace_queue([_item("E:/Music/C/01.flac", 31), _item("E:/Music/C/02.flac", 32)],
                                          play=True)
             assert added == 2
-        assert _wait(lambda: roon.sent.count("Stop") > stops, timeout=10), "Roon's Stop never went"
+        _roons_stop_lands_on(b, fake, roon, k)
 
         def judged():
             return next((a for a in diag.attempts() if a.id not in seen and a.verdict
@@ -5467,7 +5474,7 @@ def test_c_an_earlier_attachments_uri_the_renderer_moves_to_while_the_node_plays
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1 and n.last.position >= 3,
                 what="slot 1 playing")
     wait_for(lambda: r.next_uri, timeout=5, what="slot 2 armed")
-    earlier = n.backend._url_for(q.item_at(3))
+    earlier = n.backend._url_for(q.item_at(3), "lossless")
     assert earlier not in n.backend._handed
     r.uri, r.meta, r.state = earlier, "", "PLAYING"
     r.plays_from(0.0)
@@ -6186,8 +6193,7 @@ def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_
         mgr.queue.append([_item("E:/Music/A/04.flac", 4)])
         with fake._lock:
             fake.playlist = ["file:///E:/Music/A/01.flac", "file:///E:/Music/X/09.flac",
-                             "file:///E:/Music/A/02.flac", "file:///E:/Music/X/10.flac",
-                             "file:///E:/Music/A/03.flac"]
+                             "file:///E:/Music/A/02.flac", "file:///E:/Music/A/03.flac"]
             fake.track, fake.state, fake.position = 3, PLAYING, 10.0
         b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
         assert _wait(lambda: fake.playlist == [

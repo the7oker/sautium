@@ -165,8 +165,7 @@ vm.runInContext(fs.readFileSync(playerPath, 'utf8'), g);
   await sleep(1400);
   out.lateRender = g.reads;
   out.streams = log.filter(l => l.includes('stream') || l.includes('/api/events'));
-  process.stdout.write(JSON.stringify(out));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(out), () => process.exit(0));
 })();
 """
 

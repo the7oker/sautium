@@ -309,6 +309,18 @@ move, so it is his yes for this named step (2026-12-22). `IDENTITY_RULE` stays
 2: `normalize` and `album_uuid` did not change, only which title a file's
 folder gives them.
 
+The disc-names step (`disc_names_v1`, 2026-12-25, DISC-NAME-1 B-648) gives
+once an album of several discs the title their album tags share: until then it
+was called after the disc a scan read first ("X (CD2)"), and a scan opens a
+file that changed alone, so nothing would name such an album again. The rule
+and its one writer are the scan's (scanner.name_by_discs): the album is
+re-keyed, and what names it follows. It asks the owned albums with no release
+group that no person and no other node decided anything of (_DISC_NAMED_SQL),
+and leaves as it is called one whose discs' tags share no name, and one whose
+new name a card has already, whoever's: the step moves no file to a card.
+Rows the owner sees change their name, so it is his yes for this named step.
+`IDENTITY_RULE` stays 2: only which title an album's files give it changed.
+
 The name-spellings step (`name_spellings_v1`, 2026-12-23, NAME-SPELL-1 B-540)
 reads once more the copies whose tag artist the reading cuts otherwise now
 that it looks a name up with accents, apostrophes and hyphens aside: "U2 &
@@ -379,6 +391,14 @@ artist after all. Only where the launcher's start left `letters_given` beside
 the letters (db_init._give_letters), or a restore of such a database's backup
 did: a Docker node, and a node installed since, runs nothing. An album it
 recognises may take MusicBrainz's title: the owner's yes of 2026-12-22.
+
+The misnamed-albums step (`misnamed_albums_v1`, 2026-12-25, CANON-MEND-3
+B-640) gives an album its own title back where the canon had named it after
+another by the titles of its songs alone (canon.misnamed): the group goes, the
+artists are due again, and the canon says what the album is. A group a person,
+another node, the AI canon, the positional pass or the seed gave stays. It
+touches no file, and names each album it changed in the log. Rows the owner
+sees change their name, so it is his yes for this named step (2026-12-25).
 
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
@@ -1929,6 +1949,13 @@ def apply_pending() -> dict:
                         "once: %s", out["album_titles"])
             _mark(conn, "album_titles_v1")
 
+        # After the albums' titles, whose mover puts the discs together
+        if not _marked(conn, "disc_names_v1"):
+            out["disc_names"] = _name_disc_sets(conn)
+            logger.info("albums called after one of their discs, given the name the discs share once: %s",
+                        out["disc_names"])
+            _mark(conn, "disc_names_v1")
+
         # After the albums' titles, which part the copies it settles; before
         # the seed, as every step that settles copies
         if not _marked(conn, "name_spellings_v1"):
@@ -1968,6 +1995,14 @@ def apply_pending() -> dict:
             logger.info("what the canon decided seeing no letter outside ASCII, put right once: %s",
                         out["letters"])
             _mark(conn, "trigram_letters_v1")
+
+        # After every step that names an album or parts its copies
+        if not _marked(conn, "misnamed_albums_v1"):
+            from canon import misnamed
+            out["misnamed_albums"] = misnamed.run()
+            logger.info("albums named after a record their songs are not, under their own title again, once: %s",
+                        out["misnamed_albums"])
+            _mark(conn, "misnamed_albums_v1")
 
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):
@@ -2186,6 +2221,40 @@ def _replay_name_spellings(conn) -> dict:
             out.update(settle_copies(db, sorted(variants), complete=True))
             db.commit()
     return out
+
+
+# The albums disc_names_v1 asks: of the owner's files, with no release group,
+# and with nothing a person or another node said of them — a seed's or a
+# share's row, a group the owner refused, a pick for the seed
+_DISC_NAMED_SQL = """
+    SELECT al.id::text FROM albums al
+     WHERE al.musicbrainz_id IS NULL AND al.mb_match_confidence IS NULL AND NOT al.loose AND NOT al.imported
+       AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM ai_album_refusals r WHERE r.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = al.id)
+     ORDER BY al.id"""
+
+
+def _name_disc_sets(conn) -> dict:
+    """disc_names_v1 (DISC-NAME-1, B-648): the albums called after one of
+    their discs, under the title the discs' tags share, where that name is
+    free (scanner.name_by_discs, ``shared_only``). One transaction, for the
+    names are given by what stood before any was: a run cut short leaves
+    nothing, and the next start gives the same ones. Idempotent: an album
+    called by its files' tags is not due."""
+    from credits import lock_credits
+    from database import get_db_context
+    from scanner import name_by_discs
+
+    with conn.cursor() as cur:
+        cur.execute(_DISC_NAMED_SQL)
+        albums = [r[0] for r in cur.fetchall()]
+    conn.commit()
+    with get_db_context() as db:
+        lock_credits(db)
+        named = name_by_discs(db, albums, shared_only=True)
+        db.commit()
+    return {"asked": len(albums), "named": named}
 
 
 def _replay_whole_names(conn) -> dict:
@@ -2628,8 +2697,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
     done, named when it was not — and goes at autovacuum's pace. One item's
     failure is said and the pass goes on; the database going away ends it
     with its error, and the maintenance listener (start_maintenance) runs
-    it again when the database answers. A stop cancels the statement under
-    way."""
+    it again when the database answers. A stop ends its session, whatever
+    it does then."""
     global _pass_conn
     started = time.monotonic()
     out = {"rebuilt": 0, "analyzed": 0, "vacuumed": 0}
@@ -2726,7 +2795,7 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                     else:
                         _mark(conn, built)
                     _rebuild_over()
-    except errors.QueryCanceled:
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
         if not stop():
             raise
         return out
@@ -2809,19 +2878,32 @@ def start_maintenance() -> None:
     _maintenance.start()
 
 
+def _end_in_server(pid: int) -> None:
+    """The pass's session ended in the server, and waited for there. Ended,
+    not cancelled: a cancel that comes between two statements is dropped, and
+    the next one — an hour's VACUUM — ran on after the node (B-651)."""
+    try:
+        conn = psycopg2.connect(settings.database_url, connect_timeout=5)
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,))
+        finally:
+            conn.close()
+    except psycopg2.Error as e:
+        # The server away or stopping: nothing runs there, and the next
+        # start ends what a killed one left
+        logger.warning("database maintenance: its session was not ended in the server: %s", str(e).strip())
+
+
 def stop_maintenance() -> None:
-    """The pass ends: a wait at once, a statement under way cancelled."""
+    """The pass ends: a wait at once, its session in the server whatever it
+    does there. One that has no session yet finds the stop said before its
+    first item."""
     if _maintenance_stop is None:
         return
     _maintenance_stop.set()
     load_meter.listening.interrupt()
     with _pass_lock:
         if _pass_conn is not None:
-            try:
-                _pass_conn.cancel()
-            except psycopg2.Error as e:
-                # The server away or stopping: nothing runs there to cancel,
-                # and the next start ends what a killed one left
-                logger.warning("database maintenance: the statement under way was not cancelled: %s",
-                               str(e).strip())
+            _end_in_server(_pass_conn.info.backend_pid)
     _maintenance.stop()

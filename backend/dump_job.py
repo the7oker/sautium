@@ -7,7 +7,7 @@ guard are family-agnostic; only the loader module, the settings prefix and
 the post-load hook differ.
 
 Jobs run ONE AT A TIME on a single worker thread: the wizard can tick both
-downloads, and two bulk loads on one volume (7 GB + 21 GB archives, index
+downloads, and two bulk loads on one volume (8 GB + 25 GB archives, index
 builds fighting for maintenance memory) is the failure mode, not a feature.
 The second job waits in the queue and the Library block says "Queued…".
 
@@ -32,7 +32,7 @@ import queue
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import dump_common
 from desktop.node_backup import BACKUP_WAIT
@@ -59,12 +59,28 @@ class InsufficientDisk(RuntimeError):
     """The loader's disk budget refused the job before anything was fetched."""
 
 
+# Where the archive and the database lie on two disks (dump_common.disk_budget)
+_ON_ITS_DISK = {"archive": " where it is downloaded", "database": " where the database is kept"}
+
+
+# Whose the room is that a load is not given (dump_common.disk_budget)
+_KEPT_FOR = {"models": "the AI models being installed", "musicbrainz": "the music catalogue being loaded",
+             "listenbrainz": "the listening statistics being loaded"}
+
+
 def _short_of_disk(budget: Dict[str, Any]) -> str:
-    kept = budget.get("kept_gb")
-    return (f"insufficient disk: needs ~{budget['required_gb']} GB, {budget['free_gb']} GB free"
-            + (f" beside the {kept} GB the AI models being installed still take" if kept else ""))
+    whose = budget.get("kept_for")
+    return (f"insufficient disk: needs ~{budget['required_gb']} GB{_ON_ITS_DISK.get(budget.get('where'), '')}, "
+            f"{budget['free_gb']} GB free"
+            + (f" beside the {budget['kept_gb']} GB {' and '.join(_KEPT_FOR[w] for w in whose)} still "
+               f"take{'s' if whose == ['musicbrainz'] else ''}" if whose else ""))
 
 
+# The jobs queued and the one that runs, in the order they do
+_line: List["DumpJob"] = []
+# One job at a time asks for its room and stands in the line: of two asked for
+# together the later counts the earlier
+_asks = threading.Lock()
 _queue: "queue.Queue" = queue.Queue()
 _worker_lock = threading.Lock()
 _worker: Optional[threading.Thread] = None
@@ -76,6 +92,7 @@ def _drain() -> None:
         try:
             job.run(force)
         finally:
+            _line.remove(job)
             _queue.task_done()
 
 
@@ -107,29 +124,30 @@ class Music(dump_common.Hold):
 
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
-    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget()``
-    and ``delete_dump()`` — the contract both loaders implement."""
+    ``latest_version()``, ``loaded_version()``, ``stats()``, ``disk_budget(*ahead)``,
+    ``to_write()``, ``cut_short()``, ``cut_on_disk()``, ``to_mend()``, ``mend(progress_cb)``,
+    ``delete_dump()`` and ``SIZES`` (desktop/dump_sizes.py) — the contract both
+    loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
 
     def __init__(self, family: str, loader_module: str, settings_prefix: str, *,
                  read: Callable[[str], Any], write: Callable[[str, Any], None],
                  notify: Callable[[], None],
-                 pre_load: Optional[Callable[["DumpJob"], bool]] = None,
                  post_load: Optional[Callable[["DumpJob", Dict], None]] = None,
                  passive_phases: FrozenSet[str] = frozenset()):
         self.family = family
         self.prefix = settings_prefix
         self._loader_name = loader_module
         self._read, self._write, self._notify = read, write, notify
-        # Run first of all, before the disk is asked and any wait: mends what
-        # a load that was cut left, and answers whether this job finishes one
-        self._pre_load = pre_load
         self._post_load = post_load
         self._passive = frozenset(passive_phases)
         # The end of the night's window the job in hand begins before (start);
         # none: a person asked for it. Under `lock`
         self._until: Optional[float] = None
+        # The job in hand is the start's (finish_cut), which downloads
+        # nothing, and nobody has asked for the family since. Under `lock`
+        self._from_disk = False
         self.state: Dict[str, Any] = {"running": False, "phase": "", "progress": "",
                                       "pct": None, "error": None, "waiting": False,
                                       "finishes_cut": False}
@@ -209,69 +227,118 @@ class DumpJob:
 
     def start(self, force: bool = False, until: Optional[float] = None) -> None:
         """Queue the job. Refuses synchronously — the assistant must not report
-        "started" — when the disk budget says no (in the state too, for every
-        page that shows the row) or when a job of this family is already
-        queued/running: that first, for the room the running one takes is no
-        shortage. Not on the disk's word where a load that failed left tables
-        without their indexes: the
-        job builds those first (`pre_load`), which needs little of it, and
-        asks before it loads (run). ``until``: the end of the night's window
-        a nightly check queued it in — it begins only before then (a
-        person's Update has none, and lifts that of the night's job it
-        finds waiting)."""
+        "started" — when the disk budget says no or there is no database to
+        ask (in the state too, for every page that shows the row), or when a
+        job of this family is already queued/running: that first, for the room
+        the running one takes is no shortage. Not on the disk's word where a
+        load that failed left something to mend — tables without their
+        indexes, gigabytes of working ones: the job does that first (`run`),
+        which needs little of the disk, and asks before it loads. ``until``:
+        the end of the night's window a nightly check queued it in — it begins
+        only before then (a person's Update has none, and lifts that of the
+        night's job it finds waiting). A job of the start's not come to its
+        load becomes the one asked for here, and downloads what that takes."""
         with self.lock:
             if until is None:
                 self._until = None
-            self._refuse_if_running()
-        budget = self.loader.disk_budget()
-        if not budget["can_fit"] and not (self._pre_load and self.loader.indexes_lost()):
-            msg = _short_of_disk(budget)
-            with self.lock:
+            taken = self._from_disk and not force
+            if taken:
+                # One that finishes what is on the disk does it at any hour
+                self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
+            else:
                 self._refuse_if_running()
-                self.state.update(phase="error", progress=f"Failed: {msg}", error=msg)
-            self._notify()
-            raise InsufficientDisk(msg)
-        self._enqueue(force, until)
+        if taken:
+            return self._notify()
+        with _asks:
+            refusal = None
+            try:
+                budget = self.disk_budget()
+                if not budget["can_fit"]:
+                    refusal = InsufficientDisk(_short_of_disk(budget))
+            except dump_common.NoDatabase as e:
+                refusal = e
+            if refusal is None or self.loader.to_mend():
+                return self._enqueue(force, until)
+        with self.lock:
+            self._refuse_if_running()
+            self.state.update(phase="error", progress=f"Failed: {refusal}", error=str(refusal))
+        self._notify()
+        raise refusal
+
+    def disk_budget(self) -> Dict[str, Any]:
+        """The loader's, less what the jobs that run before this one have
+        still to write: jobs run one at a time, and each asks the disk as it
+        is asked for, hours before the earlier has written its tables."""
+        line = tuple(_line)
+        before = line[:line.index(self)] if self in line else line
+        return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before
+                                         if not job._from_disk or job.loader.cut_on_disk()))
 
     def finish_cut(self) -> None:
-        """At the backend's start: a load the end of the last one cut — the
-        machine switched off, the launcher closed — is queued again, the job
-        the owner asked for then. No disk is asked for here: what the job
-        mends first (`pre_load`) needs none of it, and it asks before it
+        """At the backend's start: what a load that the last one's end cut —
+        the machine switched off, the launcher closed — left in the database is
+        put right, and the load finished where its archives are whole on the
+        disk. A start downloads nothing: any other the row says, and a person's
+        Update or the night's check finishes it. No disk is asked for here:
+        what the job mends first needs none of it, and it asks before it
         loads (run)."""
-        if self.loader.cut_short():
-            logger.warning("%s: the last load was cut before its end; it is finished now", self.family)
-            self._enqueue(False, None, finishes_cut=True)
+        on_disk = self.loader.cut_on_disk() is not None
+        if on_disk or self.loader.to_mend():
+            logger.warning("%s: the last load was cut before its end; %s now", self.family,
+                           "it is finished" if on_disk else "what it left is put right")
+            self._enqueue(False, None, from_disk=True, finishes_cut=on_disk)
 
     def _refuse_if_running(self) -> None:
         if self.state["running"]:
             raise DumpBusy(f"{self.family} update already running")
 
-    def _enqueue(self, force: bool, until: Optional[float], finishes_cut: bool = False) -> None:
+    def _enqueue(self, force: bool, until: Optional[float], from_disk: bool = False,
+                 finishes_cut: bool = False) -> None:
         with self.lock:
             self._refuse_if_running()
-            self._until = until
+            self._until, self._from_disk = until, from_disk
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
+        _line.append(self)
         _queue.put((self, bool(force)))
         _ensure_worker()
         self._notify()
 
+    def _leaves(self, loads: bool = False) -> bool:
+        """Whether the start's job ends here, nothing on the disk to finish
+        and nobody having asked for more. One step with what `start` does
+        under the lock: a request finds this job and has it download, or finds
+        none and queues its own. ``loads``: the job comes to its load, and is
+        from here on the one that runs."""
+        on_disk = self._from_disk and self.loader.cut_on_disk() is not None
+        with self.lock:
+            leaves = self._from_disk and not on_disk
+            if leaves:
+                self.state.update(running=False, phase="", progress="", pct=None, finishes_cut=False)
+            if leaves or loads:
+                self._from_disk = False
+            return leaves
+
     def run(self, force: bool) -> None:
-        """The worker's body. Re-checks the budget (a nightly check queues
-        without the endpoint's check — a full disk must fail before the
-        download, not 6 GB into it)."""
+        """The worker's body. What a load that was cut left is put right first
+        of all, before the disk is asked and any wait. Re-checks the budget (a
+        nightly check queues without the endpoint's check — a full disk must
+        fail before the download, not 6 GB into it)."""
         left = False
         try:
             with self.lock:
                 self.state.update(running=True, phase="checking", progress="Starting…",
                                   pct=None, error=None, waiting=False)
             self._notify()
-            if self._pre_load and self._pre_load(self):
+            loader = self.loader
+            if loader.cut_short():
+                loader.mend(self.progress)
+                left = self._leaves()
+                if left:
+                    return logger.info("%s: what the cut load left is put right", self.family)
                 with self.lock:
                     self.state["finishes_cut"] = True
-            loader = self.loader
-            budget = loader.disk_budget()
+            budget = loader.disk_budget()          # nothing runs before it now
             if not budget["can_fit"]:
                 raise RuntimeError(_short_of_disk(budget))
             # Held before the job while HQPlayer plays here or the quiet
@@ -293,6 +360,9 @@ class DumpJob:
                             "the next window's check queues it again", self.family)
                 self._note_check("deferred")
                 return
+            left = self._leaves(loads=True)     # hours may have passed, and another process's load with them
+            if left:
+                return
             result = loader.download_and_load(self.progress, force=force, hold=self.music)
             self._write(f"{self.prefix}.last_update_at", datetime.now(timezone.utc).isoformat())
             logger.info("%s dump loaded: %s", self.family, result)
@@ -306,7 +376,7 @@ class DumpJob:
         finally:
             if not left:
                 with self.lock:
-                    self.state["running"] = False
+                    self.state["running"] = self._from_disk = False
             self._notify()
 
     def _waiting(self, held: bool) -> None:
@@ -359,6 +429,8 @@ class DumpJob:
             update = dict(self.state)
         return {
             "loaded":          bool(st.get("loaded")),
+            # What it takes of the disk, for the words beside its button
+            "size":            self.loader.SIZES.said(),
             "catalogue":       st.get("catalogue") or {},
             # Reference tables added since this dump landed — Update fetches
             # just those (mb_dump_load.download_and_load). Empty for LB.
@@ -391,6 +463,11 @@ class DumpJob:
             if (loader.loaded_version() == version and st.get("loaded")
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
+                return False
+            if version == self._read(f"{self.prefix}.refused"):
+                # Its archive was no good (dump_common.refusing): not 25 GB of
+                # it each night. A person's Update tries it again
+                self._record_check("failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after
