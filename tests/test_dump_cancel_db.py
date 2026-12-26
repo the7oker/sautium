@@ -203,6 +203,7 @@ def test_a_cancel_behind_any_statement_leaves_every_table_whole(request, what, m
             assert not (made.said and came), at
         else:
             assert row["load_cut"] is bool(made.said and came and not added), at
+            assert row["missing_tables"] == ["mb_tag"] * bool(made.said and added), at
         seen.add("loading" if row["load_cut"] else "download" if made.said else "loaded")
         if made.said:
             made.begin()
@@ -268,6 +269,38 @@ def test_who_offers_the_catalogue_hears_that_it_is_whole_again(node, job, monkey
     node.conn.poll()
     assert [n.channel for n in node.conn.notifies] == ["sautium_mb_dump"]
     assert mb_slice_queries.local_dump_available(node.conn) == OLD
+
+
+@pytest.mark.parametrize("comes, stops", [("COPY mb_tag_loading FROM STDIN WITH (FREEZE)", True), ("DROP TABLE mb_tag", True),
+                                          ("CREATE INDEX idx_mb_tag_id ON public.mb_tag USING btree (id)", False),
+                                          ("ANALYZE mb_tag", False)],
+                         ids=["at its rows", "at its change of place", "at its index", "as it is measured"])
+@pytest.mark.parametrize("added", [True, False], ids=["an added table", "an update"])
+def test_a_load_whose_last_table_is_in_place_is_done(node, job, monkeypatch, added, comes, stops):  # noqa: F811
+    """The indexes of a table in use are built whatever is asked. Taken there, a Cancel left a whole catalogue under
+    words of a stopped download, its archive on the disk, and the peers not told."""
+    version = OLD if added else NEW
+    if added:
+        node.cur.execute("TRUNCATE mb_tag")
+        node.cur.execute("ANALYZE mb_tag")
+    _mirror(monkeypatch, version, node.publish(version))
+    if added:                                                       # it is asked for the one archive its table is in
+        Path(mb._dump_path("mbdump", version)).unlink()
+    node.cur.execute("LISTEN sautium_mb_dump")
+    made = Statements(job, monkeypatch)
+    made.begin(comes)
+    job.start()
+    assert _ended(job) and made.session and job.state["error"] is None
+    row = job.section()
+    node.conn.poll()
+    assert made.said is stops is row["stopped"] and node.indexes() == node.whole and not mb.to_mend()
+    assert row["missing_tables"] == ["mb_tag"] * (stops and added) and row["load_cut"] is (stops and not added)
+    assert bool(row["kept_bytes"]) is stops and (stops or node.conn.notifies)
+    if stops:
+        made.begin()
+        job.start()
+        assert _ended(job) and job.state["error"] is None
+    assert mb.loaded_version() == version and mb.load_cut() is None and not mb.missing_tables()
 
 
 @pytest.mark.parametrize("waits", ["a backup", "another load", "a reader of the table"])

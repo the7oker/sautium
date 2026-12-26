@@ -633,7 +633,8 @@ def _beside(table: str, name: str, statement: str) -> str:
 def stream_load(archive: str, version: str,
                 progress_cb: ProgressCb = _noop,
                 tables: Optional[list] = None, locked: bool = False,
-                hold: Hold = NO_HOLD, anew: bool = False, in_process: bool = False) -> Dict[str, int]:
+                hold: Hold = NO_HOLD, anew: bool = False, in_process: bool = False,
+                last: bool = False) -> Dict[str, int]:
     """Decompress ``{archive}.tar.bz2`` of ``version`` once and pipe each
     member belonging to that archive straight into ``COPY`` — no extracted
     files, indexes dropped for the COPY and rebuilt per table. ``tables``
@@ -655,6 +656,9 @@ def stream_load(archive: str, version: str,
     own load is in, a wait for a backup included, or for good where that never
     is; so the ledger of the slices taken from peers goes in the transaction
     that empties it, and they are asked again for what it had of them.
+    ``last``: no pass of the load comes after this one, and with its last
+    table in place nothing is left to stop: the indexes of a table in use are
+    built whatever is asked, and the load is done, not one to go on with.
     Returns ``{table: load_order}``."""
     from db_pool import get_conn
     path = _dump_path(archive, version)
@@ -758,7 +762,10 @@ def stream_load(archive: str, version: str,
                             db_init.grant_assistant_read(cur, table)
                             cur.execute("UPDATE user_settings SET value = jsonb_set(value, '{changed}', 'true') "
                                         "WHERE key = %s", (LOADING_KEY,))
-                            hold.before_commit()
+                            if last and len(counts) + 1 == expected:
+                                hold.finishing()
+                            else:
+                                hold.before_commit()
                     rebuild_indexes(conn, plain, lambda frac: _on_frac(len(keys) + frac * len(plain)))
                     cum_w += w
                     counts[table] = len(counts) + 1
@@ -876,17 +883,14 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
         # loads everything, the new tables included.)
         logger.info("MB dump %s is current but lacks %s — loading those",
                     version, missing)
-        for archive in _archives():
-            subset = [(t, m) for t, m in _archive_tables(archive) if t in missing]
-            if not subset:
-                continue
+        asked = {a: added for a in _archives() if (added := [t for t in _archive_tables(a) if t[0] in missing])}
+        for archive, added in asked.items():
             path = download(version, archive, progress_cb, hold)
-            _load_archive(archive, version, progress_cb, tables=subset, hold=hold)
+            _load_archive(archive, version, progress_cb, tables=added, hold=hold, last=archive == list(asked)[-1])
             try:
                 os.remove(path)
             except OSError:
                 pass
-        hold.finishing()
         from db_pool import db_execute
         db_execute("DELETE FROM user_settings WHERE key = %(k)s", {"k": REFUSED_KEY})
         if "mb_recording_gid_redirect" in missing:
@@ -1010,8 +1014,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
         for archive in _archives():
             # The record stays where it fails, for the tables may hold two versions by now
             _load_archive(archive, version, progress_cb, first=not held["loaded"], locked=True, hold=hold,
-                          anew=again and not held["loaded"])
-        hold.finishing()
+                          anew=again and not held["loaded"], last=archive == _archives()[-1])
     except dump_common.Cancelled:
         # No table had changed place: the version held is whole, and this node
         # serves it on, however long the person leaves the load at that. Who

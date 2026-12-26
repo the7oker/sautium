@@ -1191,9 +1191,10 @@ statement works on tables nobody reads yet. The plain indexes of a table that
 is in use already are built to the last, minutes for the largest: the last
 asking stands inside the transaction that puts it in use
 (`Hold.before_commit`), for a Cancel taken behind that COMMIT left an added
-table without them and a whole catalogue on record as cut. After the
-last table, or the statistics' swap, a Cancel is not taken and the row offers
-none (`Hold.finishing`). It belongs to one job (`dump_job._Load`): pressed as
+table without them and a whole catalogue on record as cut. From the
+last table's change of place on, or the statistics' swap, a Cancel is not taken
+and the row offers none (`Hold.finishing`): what is left is built whatever is
+asked, and that load is done. It belongs to one job (`dump_job._Load`): pressed as
 that job ends it is refused, and it never reaches the next.
 
 What it leaves is said as it is. No table is half made: MusicBrainz's change
