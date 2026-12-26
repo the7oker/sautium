@@ -5,7 +5,8 @@ ALTER TABLE media_files ADD COLUMN IF NOT EXISTS disc SMALLINT;
 ALTER TABLE hqp_library_files ADD COLUMN IF NOT EXISTS disc SMALLINT;
 
 -- What MusicBrainz tells one release group of a name from another by: a card's
--- name on a node with no dump (canon.card_names).
+-- name on a node with no dump (canon.card_names). An answer kept from before
+-- says nothing of it (NULL, not ''), and is asked nothing anew for it.
 ALTER TABLE mbws_release_groups ADD COLUMN IF NOT EXISTS comment TEXT;
 
 -- An album is found by its files' own tags too (sql_queries.TypedAlbum): their

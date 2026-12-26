@@ -1394,9 +1394,10 @@ class _Answers:
                 refuted.append(c)
             elif said is not confirm.WAIT:
                 self.target[c.group] = said[0]
-                answer = mb_answers.release_group(said[0])
-                weights.groups[c.group].called(answer["title"], answer["comment"], answer["primary_type"],
-                                               _year(answer["first_release_date"]))
+                answer, group = mb_answers.release_group(said[0]), weights.groups[c.group]
+                # NULL: an answer of before the comment was kept (delta 146)
+                comment = group.comment if answer["comment"] is None else answer["comment"]
+                group.called(answer["title"], comment, answer["primary_type"], _year(answer["first_release_date"]))
                 c.weighed = True
         if self._missing(artist, asks):
             return False
