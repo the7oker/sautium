@@ -1010,14 +1010,15 @@ comes after the control port answers again — so neither can end the wait.
     play press under way; else the words and the start of the queue mutation
     that lost the mirror, or the resume of a DSP change that stopped HQPlayer;
     else, on a stopped HQPlayer, a start on its way; else the reconverge, which
-    leaves it to any of them and is asked for at their end. A start that waits
-    for the very bytes that landed hands the queue over itself. It stays due
-    until the queue is handed over or a press takes it on: through another
-    silence, a build waited out in vain, a new queue refused whole, a read that
-    names no entry. An answer HQPlayer does not give is asked for again at the
-    poller's next read, never sooner (since 2026-11-29). HQPlayer refusing
-    the hand-over ends it — the next Play —, so does a fault of the node's own
-    (a URI it cannot make), and a detach.
+    leaves it to any of them and is asked for at their end. The poller asks
+    this of its own reading: a mirror that waits costs HQPlayer no question
+    more. A start that waits for the very bytes that landed hands the queue
+    over itself. It stays due until the queue is handed over or a press takes
+    it on: through another silence, a build waited out in vain, a new queue
+    refused whole, a read that names no entry. An answer HQPlayer does not give
+    is asked for again at the poller's next read, never sooner (since
+    2026-11-29). HQPlayer refusing the hand-over ends it — the next Play —, so
+    does a fault of the node's own (a URI it cannot make), and a detach.
 
     What a person's Play had still to repair is a Play's still when it comes
     again, on the playlist that Play found or what the repair left of it

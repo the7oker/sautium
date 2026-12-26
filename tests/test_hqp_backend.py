@@ -16237,7 +16237,8 @@ def test_a_restart_between_the_two_parts_of_a_presss_hand_over_starts_no_other_t
 def test_a_hand_back_it_is_not_the_time_for_asks_at_the_pollers_reads(fake, output, monkeypatch, why):
     """HQPlayer says a stop is under way, or a play press has begun and has
     yet to take the queue on: the hand-back stays due, and is begun once a
-    read of the poller's — never again and again by its own end."""
+    read of the poller's — never again and again by its own end — or, where
+    that read says itself that it is not the time, not begun."""
     mgr, b = output
     begun, start = [], b._start_reconverge
     monkeypatch.setattr(b, "_start_reconverge", lambda press=False: begun.append(1) or start(press))
@@ -16252,7 +16253,8 @@ def test_a_hand_back_it_is_not_the_time_for_asks_at_the_pollers_reads(fake, outp
         b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
         for _ in range(4):
             world.reads(1)
-        assert 2 <= len(begun) <= 6 and b._reconverge_due, (len(begun), b._reconverge_due)
+        assert (not begun if why == "a stop under way" else 2 <= len(begun) <= 6) and b._reconverge_due, (
+            len(begun), b._reconverge_due)
         if why == "a stop under way":
             with fake._lock:
                 fake.state = int(PlaybackState.STOPPED)
@@ -17564,6 +17566,22 @@ def test_the_target_removed_during_a_rebuild_starts_the_next_track(fake, output)
     assert _wait(lambda: b._mirror == "tail"), (b._mirror, fake.playlist)
 
 
+def _tapped_and_edited(fake, mgr, b, slot, edit=lambda mgr: mgr.remove(3)):
+    """A tap of `slot` hands HQPlayer the queue, and the queue changes as it
+    takes it. Returned: how many commands came by then."""
+    _polls(fake, 2)
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    go = fake.hold("PlaylistAdd")
+    came = len(fake.arrivals)
+    assert b.select(slot, f"track-{slot}")
+    assert _wait(lambda: "PlaylistAdd" in [c for _, c in fake.arrivals[came:]], timeout=10)
+    n = len(fake.commands)
+    edit(mgr)
+    go()
+    _settled(fake, timeout=30)
+    return n
+
+
 @pytest.mark.parametrize("edit, plays", [
     (lambda mgr: mgr.remove(3), 1),
     (lambda mgr: [mgr.remove(i) for i in (3, 2)], 1),
@@ -17578,21 +17596,29 @@ def test_an_edit_as_a_tap_hands_the_queue_over_reaches_hqplayer(fake, output, ed
     is the queue — no Play needed, nothing stopped again. Till 2026-12-26 it
     was said as an edit made elsewhere, and the removed row played (B-671)."""
     mgr, b = output
-    _polls(fake, 2)
-    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
-    go = fake.hold("PlaylistAdd")
-    came = len(fake.arrivals)
-    assert b.select(1, "track-1")
-    assert _wait(lambda: "PlaylistAdd" in [c for _, c in fake.arrivals[came:]], timeout=10)
-    n = len(fake.commands)
-    edit(mgr)
-    go()
-    _settled(fake, timeout=30)
+    n = _tapped_and_edited(fake, mgr, b, 1, edit)
     behind = [_A.format(int(it.track_id.split("-")[1])) for it in mgr.queue.snapshot()]
     assert _read_on(fake, lambda: fake.playlist[fake.track - 1:] == behind and b._mirror in ("step", "tail"),
                     limit=12), (fake.playlist, fake.track, behind, b._mirror)
     assert (fake.state, fake.playlist[fake.track - 1]) == (int(PlaybackState.PLAYING), _A.format(plays))
     assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
+
+
+def test_a_mirror_that_waits_for_a_start_asks_nothing_of_hqplayer(fake, output):
+    """While HQPlayer builds the start, a read is the poller's one Status and
+    no thread more."""
+    mgr, b = output
+    fake.cuda_polls = 12
+    _tapped_and_edited(fake, mgr, b, 1)
+    begun, start = [], b._start_reconverge
+    b._start_reconverge = lambda press=False: begun.append(1) or start(press)
+    fake.world.reads(1)
+    with fake.world.stepping():
+        n = _status_reads(fake)
+        fake.world.reads(5)
+        assert fake.state == int(PlaybackState.STOPPED) and b._reconverge_due
+        assert _status_reads(fake) - n == 5 and not begun, (_status_reads(fake) - n, begun)
+    assert _read_on(fake, lambda: b._mirror == "step", limit=20) and begun
 
 
 def test_an_entry_of_theirs_put_there_as_a_tap_hands_over_an_edited_queue_stays(fake, output, monkeypatch):
