@@ -1981,6 +1981,16 @@ def test_a_checkout_git_can_no_longer_read_is_mended_and_updated(copy, names, le
     assert git(copy.tree, "symbolic-ref", "HEAD") == "refs/heads/main"
 
 
+def test_an_origin_of_the_owners_own_outlives_a_new_head(copy):
+    copy.world.check()
+    own = copy.world.origin.with_name("own.git")
+    copy.world.origin.rename(own)
+    git(copy.tree, "remote", "set-url", "origin", str(own))
+    _ruin(copy.tree / ".git", ["HEAD"], "zeroes")
+    assert copy.world.check().installed.name == "v0.2.0"
+    assert git(copy.tree, "remote", "get-url", "origin") == str(own)
+
+
 def test_an_edit_outlives_a_new_index(copy):
     copy.world.check()
     (copy.tree / "app.txt").write_text("mine\n")
@@ -2019,7 +2029,7 @@ def test_a_working_tree_is_its_owners_to_mend(world):
 
 
 @pytest.mark.parametrize("left", ["empty", "zeroes"])
-@pytest.mark.parametrize("name", ["HEAD", "index", "config"])
+@pytest.mark.parametrize("name", ["HEAD", "index", "config", "objects"])
 def test_a_copys_repository_a_cut_damaged_is_begun_again(copy, monkeypatch, name, left):
     with monkeypatch.context() as during:
         def cut(*args):

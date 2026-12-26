@@ -589,11 +589,13 @@ def _mend_repository() -> None:
     head, config = root / ".git" / "HEAD", root / ".git" / "config"
     if not re.fullmatch(r"ref: refs/\S+|[0-9a-f]{40}", _small(head) or ""):
         head.unlink(missing_ok=True)
-    if _git_cmd(["config", "--file", str(config), "remote.origin.url"]).returncode != 0:
+    origin_lost = _git_cmd(["config", "--file", str(config), "remote.origin.url"]).returncode != 0
+    if origin_lost:
         config.unlink(missing_ok=True)
-    if not (head.exists() and config.exists()):
+    if origin_lost or not head.exists():
         logger.warning("HEAD or the config of .git was damaged: made again")
         _done(["init", "--quiet", "--initial-branch=main"])
+    if origin_lost:
         _done(["config", "remote.origin.url", REPOSITORY])
     commit = _rev("HEAD^{commit}")
     if commit is None:
@@ -1532,7 +1534,10 @@ def _adopt_copy() -> None:
     if repository.is_symlink() or repository.is_file():     # init would take the one it names for this one
         _remove_repository(repository)
     (repository / "index").unlink(missing_ok=True)          # a try's that was cut: it may be damaged
-    if _git_cmd(["init", "--quiet"]).returncode != 0 or not is_git_repo():      # one cut half-way
+    # One cut half-way, or damaged since: it holds nothing that is not fetched
+    # again. The second git reads HEAD, the config, and what each ref names.
+    if any(_git_cmd(args).returncode != 0 for args in (
+            ["init", "--quiet"], ["--git-dir", str(repository), "for-each-ref", "--format=%(objecttype)"])):
         _remove_repository(repository)
         _done(["init", "--quiet"])
     _free_locks()
