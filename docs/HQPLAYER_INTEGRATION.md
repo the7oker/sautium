@@ -985,7 +985,8 @@ comes after the control port answers again — so neither can end the wait.
       last seconds of an entry with one after it) — or the queue changed, but
       by an append, while HQPlayer took it for a play press; and so is a queue
       that moved on over a list that stands exactly as the node left it (the
-      attach, below);
+      attach, below). While HQPlayer stands on no entry so, Next and Previous
+      count from that start's slot, as from a parked start's;
     - *a refusal* of every file of a mirror, or of a person's replace after
       its Stop: no slot becomes a gap (every slot a gap would read as an empty
       queue held), and the next Play hands the queue over again.

@@ -4310,9 +4310,11 @@ class HqpBackend(PlayerBackend):
     def _moves_on_to(self, playing: Optional[tuple]) -> Optional[QueueItem]:
         """The slot after the one HQPlayer played (`playing`, as _playing says
         it), found by its item in the queue as it stands (a removal before it
-        moves the entries): only a mirror — the whole playlist, or its tail
-        from the entry read — names the entry it moves on to."""
-        if playing is None or playing[1] is None or self._mirror not in ("step", "tail"):
+        moves the entries): only a mirror — the whole playlist, its tail from
+        the entry read, or one left "behind" the queue meanwhile — names the
+        entry it moves on to."""
+        if playing is None or playing[1] is None or (
+                self._mirror not in ("step", "tail") and (self._mirror, self._lost_by) != ("lost", "behind")):
             return None
         layout = self._layout()
         index = self._queue.index_of(playing[1])
@@ -5015,10 +5017,13 @@ class HqpBackend(PlayerBackend):
         standing, in words — or None: it has one. Another controller plays
         through HQPlayer (_taken), or HQPlayer rests on a playlist not ours
         (_rests_on_another), or on an older queue the node left there
-        (_judge_mirror), with no entry of the queue read (`last`)."""
+        (_judge_mirror), with no entry of the queue read (`last`) — a mirror
+        left behind while a start is on its way has that start's
+        (_start_behind)."""
         if self._taken():
             return f"another app is playing through {self.label} — Play takes it back"
-        rests = self._rests_on_another() or (self._mirror == "lost" and self._lost_by == "behind")
+        rests = self._rests_on_another() or (
+            (self._mirror, self._lost_by) == ("lost", "behind") and self._start_behind() is None)
         if rests and (last is None or last.item is None):
             return f"{self.label} holds a playlist from elsewhere — Play replaces it with this queue"
         return None
@@ -6547,6 +6552,16 @@ class HqpBackend(PlayerBackend):
         looked for in (_stands_on)."""
         return status.track_serial, status.track_index, status.uri, self._queue.version
 
+    def _start_behind(self) -> Optional[QueueItem]:
+        """The queue item of the start a mirror lost "behind" waits for: what
+        a word has to count from while HQPlayer stands on no entry — or None:
+        none that is known, as on an older queue HQPlayer goes on with."""
+        if (self._mirror, self._lost_by) != ("lost", "behind"):
+            return None
+        att = self._attempt
+        target = att.target if att is not None else self._unheard
+        return target[0] if target is not None else None
+
     def _start_is_this_play(self, n: Optional[int]) -> bool:
         """A Play numbered `n` (None: a held one carried out), its turn come:
         is it the start under way? A start a play press or a queue mutation
@@ -6964,8 +6979,9 @@ class HqpBackend(PlayerBackend):
         HQPlayer — or its playlist rests there, an entry the node never gave
         (drift: _edited), with no entry of ours read — and no spot stands,
         nothing is sent, said in words: the queue has no place to count
-        from. Otherwise HQPlayer's own Next or
-        Previous — onto the entry beside, the slot it holds beside — a start
+        from. On a mirror left behind the queue while a start is on its way
+        they count from that start's slot (_start_behind). Otherwise
+        HQPlayer's own Next or Previous — onto the entry beside, the slot it holds beside — a start
         taken that spends a spot, judged from the entry HQPlayer's status
         names as the word's turn comes (_here); at either end of the queue
         nothing is sent — HQPlayer refuses its own Next at its last entry —
@@ -7051,7 +7067,8 @@ class HqpBackend(PlayerBackend):
                     return self._park(target, 0, _PENDING)
                 self._move_mirror("lost", by="press")
             return self._press(target, 0)
-        reading = last.item if last is not None and self._mirror != "step" else None
+        reading = ((last.item if last is not None else None) or self._start_behind()
+                   if self._mirror != "step" else None)
         index = self._queue.index_of(reading) if reading is not None else None
         if index is not None:
             target = self._queue.item_at(self.beside(layout.items, index, by))

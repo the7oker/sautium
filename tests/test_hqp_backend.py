@@ -2697,6 +2697,31 @@ def test_a_rebind_between_two_tracks_never_stops_the_music(fake, output, monkeyp
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 2)
 
 
+@pytest.mark.parametrize("word, plays", [("next", 3), ("previous", 1), ("seek", 2)])
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("read", [False, True], ids=["re-bound before the stop is read", "after it"])
+def test_a_word_between_two_tracks_after_a_rebind_counts_from_the_track_to_come(
+        fake, output, word, plays, protocol, read):
+    """HQPlayer builds track 2 and the mirror waits for it: the page says
+    track 2 loads, Next and Previous start the track beside it, and a Seek is
+    HQPlayer's as ever. Till 2026-12-26 all three were refused — "holds a
+    playlist from elsewhere", of the queue it had."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+        _polls(fake, 2)
+    _between_two_tracks(fake, b, read=read)
+    _rebound(mgr, b, 3, "E:/Music/B/03.flac", 30)
+    assert _read_on(fake, lambda: b._before[0].state == PlaybackState.STOPPED, limit=2)
+    assert b._lost_by == "behind", (b._mirror, b._lost_by)
+    assert (b.seek(5) if word == "seek" else getattr(b, word)()) is True, b.refusal()
+    _settled(fake, timeout=30)
+    held = [_A.format(1), _A.format(2), "file:///E:/Music/B/03.flac"]
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == held
+                    and b._mirror == "step", limit=20), (fake.state, fake.playlist, b._mirror)
+    assert fake.track == plays, fake.track
+
+
 @pytest.mark.parametrize("tapped", [2, 3], ids=["the track being built", "another"])
 def test_a_tap_while_a_rebind_is_due_starts_the_track_tapped(fake, output, monkeypatch, tapped):
     """Track 1's file left the library as HQPlayer builds track 2: a gap at
@@ -17746,6 +17771,28 @@ def test_a_mirror_that_waits_for_a_start_asks_nothing_of_hqplayer(fake, output):
         assert fake.state == int(PlaybackState.STOPPED) and b._reconverge_due
         assert _status_reads(fake) - n == 5 and not begun, (_status_reads(fake) - n, begun)
     assert _read_on(fake, lambda: b._mirror == "step", limit=20) and begun
+
+
+@pytest.mark.parametrize("word, slot, plays", [("next", 1, 2), ("previous", 2, 1), ("seek", 2, 2), ("next", 2, 2)],
+                         ids=["next", "previous", "seek", "next at the queue's end"])
+def test_a_word_as_hqplayer_builds_an_edited_tap_counts_from_that_tap(fake, output, word, slot, plays):
+    """Track 3 is removed right after a tap, and HQPlayer still builds that
+    start: Next and Previous start the track beside it — never the removed
+    one, which HQPlayer holds still — and stay at the queue's end. Till
+    2026-12-26 they were refused, HQPlayer "holding a playlist from
+    elsewhere"."""
+    mgr, b = output
+    fake.cuda_polls = 10 ** 6
+    _tapped_and_edited(fake, mgr, b, slot)
+    _polls(fake, 1)
+    fake.cuda_polls = 0
+    said = b.seek(5) if word == "seek" else getattr(b, word)()
+    assert said is (None if (word, slot) == ("next", 2) else True), (said, b.refusal())
+    _built(fake)
+    _settled(fake, timeout=30)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING) and b._mirror == "step", limit=15), (
+        fake.state, b._mirror)
+    assert fake.playlist == [_A.format(1), _A.format(2)] and fake.track == plays, (fake.playlist, fake.track)
 
 
 def test_an_entry_of_theirs_put_there_as_a_tap_hands_over_an_edited_queue_stays(fake, output, monkeypatch):
