@@ -1107,6 +1107,8 @@ def internet_answers() -> None:
     in flight ends first, and looks for the words that came meanwhile
     (load_again)."""
     global _words
+    import dump_job
+    dump_job.network_answers()          # a dump's download that waits for its mirror
     with _words_lock:
         _words += 1
     if _unreached:

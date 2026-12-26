@@ -281,6 +281,9 @@ class _Loader(types.ModuleType):
 
     to_mend = cut_short
 
+    def cut_on_disk(self):
+        return None
+
     def latest_version(self):
         return self.latest
 
@@ -385,7 +388,6 @@ def test_a_download_asked_for_beside_the_starts_job_is_made_once(monkeypatch, as
     monkeypatch.setattr(loader, "cut_short", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "to_mend", lambda: bool(left), raising=False)
     monkeypatch.setattr(loader, "mend", mend, raising=False)
-    monkeypatch.setattr(loader, "cut_on_disk", lambda: None, raising=False)
 
     class Lock:
         """The job's own: a request comes between all it has read and the lock it decides under."""
@@ -419,7 +421,7 @@ def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails)
     for name in ("cut_short", "to_mend"):
         monkeypatch.setattr(loader, name, lambda: True, raising=False)
     with monkeypatch.context() as m:
-        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"}, raising=False)
+        m.setattr(loader, "cut_on_disk", lambda: {"version": "v2"})
         m.setattr(loader, "mend", lambda progress: 1 / 0 if fails == "the mending" else None, raising=False)
         m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 2, "free_gb": 1})
         job.finish_cut()
@@ -429,6 +431,114 @@ def test_after_a_starts_job_that_failed_a_download_is_queued(monkeypatch, fails)
     job.start()
     assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
     assert len(loader.loads) == 1 and job.state["error"] is None
+
+
+def _next_start(job, store):
+    """The node starts anew over the settings as they stood."""
+    after = dump_job.DumpJob("test", job._loader_name, "test", read=store.get, write=store.__setitem__,
+                             notify=lambda: None)
+    after.finish_cut()
+    return after
+
+
+@pytest.mark.parametrize("asks", ["a new job", "the night's", "the start's"])
+def test_a_download_asked_for_and_not_begun_is_asked_for_again_by_the_next_start(monkeypatch, asks):
+    """The wizard's: the wish was over once the job was queued, and it waits there for the music, for hours; the
+    computer switched off meanwhile, nobody ever downloaded anything."""
+    loader = _Loader("_night_loader_wished", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    going, seen = threading.Event(), {}
+    # An archive that is whole on the disk is read again and loaded
+    phases = ("verifying", "loading") if asks == "the start's" else ("verifying", "downloading", "loading")
+
+    def load(progress, force=False, hold=None):
+        for phase in phases:
+            progress({"phase": phase})
+            seen.setdefault(phase, dict(store))
+        loader.loads.append(1)
+        return {}
+    monkeypatch.setattr(loader, "download_and_load", load, raising=False)
+    if asks == "the start's":
+        for name in ("cut_short", "to_mend"):
+            monkeypatch.setattr(loader, name, lambda: True, raising=False)
+        monkeypatch.setattr(loader, "mend", lambda progress: going.wait(WAIT), raising=False)
+    load_meter.listening.set(True)
+    try:
+        if asks == "the night's":
+            assert job.nightly_check(until=time.time() + 60)
+        elif asks == "the start's":
+            job.finish_cut()
+        assert not store.get("test.dump_wished")                    # a person's alone
+        if asks == "the night's":
+            with pytest.raises(dump_job.DumpBusy):
+                job.start()
+        else:
+            job.start()
+        going.set()
+        assert _until(lambda: job.state["waiting"])
+        cut = dict(store)
+    finally:
+        load_meter.listening.set(False)
+    assert _until(lambda: loader.loads and not job.state["running"] and not dump_job._line)
+
+    for name in ("cut_short", "to_mend"):
+        monkeypatch.setattr(loader, name, lambda: False, raising=False)
+    begun = {phase: dict(said) for phase, said in seen.items()}
+    after = _next_start(job, cut)
+    assert _until(lambda: len(loader.loads) == 2 and not after.state["running"] and not dump_job._line)
+    # Once it had begun, and once it is done, a start downloads nothing by itself
+    assert begun["verifying"]["test.dump_wished"]
+    for left in (*(begun[phase] for phase in phases[1:]), store, cut):
+        assert not left["test.dump_wished"] and not _next_start(job, left).state["running"]
+    assert len(loader.loads) == 2
+
+
+def test_a_wish_the_next_start_has_no_room_for_is_refused_in_the_row_once(monkeypatch):
+    loader = _Loader("_night_loader_wish_room", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    store["test.dump_wished"] = True
+    with monkeypatch.context() as m:
+        m.setattr(loader, "disk_budget", lambda *ahead: {"can_fit": False, "required_gb": 42, "free_gb": 3})
+        refused = _next_start(job, store)
+        assert refused.state["error"] == "insufficient disk: needs ~42 GB, 3 GB free" and not refused.state["running"]
+    assert not store["test.dump_wished"] and not _next_start(job, store).state["running"] and not loader.loads
+
+
+@pytest.mark.parametrize("ends", ["it fails", "it is up to date", "Delete"])
+def test_a_wish_is_over_with_its_job_and_with_a_delete(monkeypatch, ends):
+    loader = _Loader("_night_loader_wish_over", latest="v2", loaded=None)
+    job, store = _job(monkeypatch, loader)
+    monkeypatch.setattr(loader, "delete_dump", lambda: {}, raising=False)
+    monkeypatch.setattr(loader, "download_and_load",
+                        lambda *a, **k: 1 / 0 if ends == "it fails" else {}, raising=False)
+    if ends == "Delete":
+        store["test.dump_wished"] = True
+        job.delete()
+    else:
+        job.start()
+        assert _until(lambda: not job.state["running"] and not dump_job._line)
+        assert bool(job.state["error"]) is (ends == "it fails")
+    assert store["test.dump_wished"] is False
+
+
+def test_a_wish_the_database_cannot_end_stops_neither_its_row_nor_the_next_job(monkeypatch):
+    loader = _Loader("_night_loader_wish_lost", latest="v2", loaded=None)
+    job, _store = _job(monkeypatch, loader)
+    other = _Loader("_night_loader_wish_next", latest="v2", loaded=None)
+    beside, _ = _job(monkeypatch, other)
+
+    def gone(*a, **k):
+        job._read = lambda key: 1 / 0
+        raise RuntimeError("the database gives no connection")
+    monkeypatch.setattr(loader, "download_and_load", gone, raising=False)
+    load_meter.listening.set(True)
+    try:
+        job.start()
+        beside.start()
+    finally:
+        load_meter.listening.set(False)
+    assert _until(lambda: other.loads and not dump_job._line)
+    assert not job.state["running"] and job.state["error"] == "the database gives no connection"
 
 
 def test_a_current_dump_is_said_up_to_date_and_nothing_is_queued(monkeypatch):
@@ -679,12 +789,15 @@ BODY = os.urandom(3 << 20)
 
 @pytest.fixture
 def mirror():
-    seen = []
+    """`fails`: the status it answers with instead of the file."""
+    m = SimpleNamespace(seen=[], fails=None)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             rng = self.headers.get("Range")
-            seen.append(rng)
+            m.seen.append(rng)
+            if m.fails:
+                return self.send_error(m.fails)
             start = int(rng.removeprefix("bytes=").split("-")[0]) if rng else 0
             self.send_response(206 if rng else 200)
             self.send_header("Content-Length", str(len(BODY) - start))
@@ -696,7 +809,8 @@ def mirror():
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}/dump", seen=seen)
+    m.url = f"http://127.0.0.1:{server.server_port}/dump"
+    yield m
     server.shutdown()
     server.server_close()
 
@@ -832,6 +946,176 @@ def test_a_connection_that_trickles_is_left_for_another(tmp_path, monkeypatch):
     assert path.stat().st_size == 200 * MB
     assert len(line.starts) == 5 and line.now < 400
     path.unlink()
+
+
+def _fetching(monkeypatch, name, url, path):
+    """A job whose load is this download, and the room it is let into."""
+    import dump_common
+    loader = _Loader(name, latest="v2", loaded="v1")
+    loader.room = {"can_fit": True, "required_gb": 9, "free_gb": 10}
+    loader.disk_budget = lambda *ahead: loader.room
+    loader.download_and_load = lambda progress, force, hold: dump_common.download_resumable(
+        url, str(path), progress, label="test", hold=hold)
+    return (loader, *_job(monkeypatch, loader))
+
+
+def _waits(job) -> bool:
+    return job.state["progress"] == "Waiting for the network · resumes when the server answers"
+
+
+def test_a_mirror_that_does_not_answer_is_waited_for_until_a_word_of_the_network(tmp_path, monkeypatch, mirror):
+    """A laptop woken with no network: after 45 s, or one 503, the download of a first evening had failed, and
+    nothing went on with it."""
+    import dump_common
+    import seed_import
+    monkeypatch.setattr(dump_common, "RETRY_WAIT_S", 60.0)          # the word alone ends a wait here
+    monkeypatch.setattr(dump_job, "_word", threading.Event(), raising=False)
+    path = tmp_path / "dump.tar"
+    path.write_bytes(BODY[:1 << 20])
+    monkeypatch.setattr(dump_common, "_TAIL", 0, raising=False)
+    loader, job, _store = _fetching(monkeypatch, "_night_loader_503", mirror.url, path)
+    mirror.fails = 503
+    job.start()
+    for tries in range(1, 9):                                       # more than the five of a load by hand
+        assert _until(lambda: _waits(job) and len(mirror.seen) == tries), (tries, job.state)
+        assert job.state["running"] and job.state["waiting"] and not job.load_active()    # the canon goes on
+        assert mirror.seen[-1] == f"bytes={1 << 20}-"
+        if tries == 8:
+            mirror.fails = None
+        seed_import.internet_answers()
+    assert _until(lambda: not job.state["running"])
+    assert job.state["error"] is None and path.read_bytes() == BODY
+
+
+def test_the_wait_for_a_mirror_grows_to_minutes_and_ends_by_itself(monkeypatch):
+    import dump_common
+    httpx = pytest.importorskip("httpx")
+    waits, answers = [], [httpx.ConnectError("no name"), None, httpx.HTTPStatusError(
+        "busy", request=None, response=SimpleNamespace(status_code=502))] + [None] * 8 + ["the newest"]
+
+    class Waits(dump_common.Hold):
+        def offline(self, seconds):
+            waits.append(seconds)
+            return True
+
+    def ask():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    assert dump_common.answered(ask, Waits()) == "the newest"
+    assert waits == [3, 6, 12, 24, 48, 96, 192, 300, 300, 300, 300]
+
+
+@pytest.mark.parametrize("name", ["mb_dump_load", "lb_dump_load"])
+def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch, name):
+    """The job queued behind the other family's comes to its turn with the network gone."""
+    from contextlib import nullcontext
+    loader = pytest.importorskip(name)
+    httpx = pytest.importorskip("httpx")
+    newest = "20261215-000000" if name == "mb_dump_load" else ("20261215-000000", "http://mirror/dump")
+    asked, waits = [], []
+
+    class Waits(loader.dump_common.Hold):
+        def offline(self, seconds):
+            waits.append(asked[-1])
+            return True
+
+    def answers(what, *in_turn):
+        in_turn = list(in_turn)
+
+        def ask(*a, **k):
+            asked.append(what)
+            answer = in_turn.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return ask
+    busy = httpx.HTTPStatusError("busy", request=None, response=SimpleNamespace(status_code=503))
+    for attr, value in {
+            "latest_version": answers("version", None, None, newest), "loaded_version": lambda: None,
+            "expected_sha256": answers("checksum", busy, "5a", "5a"), "load_cut": lambda: None,
+            "cut_on_disk": lambda: None, "stats": lambda: {"loaded": False},
+            "load_lock": lambda *a: nullcontext(lambda: None),
+            "download": answers("archive", RuntimeError("here the download begins"))}.items():
+        monkeypatch.setattr(loader, attr, value)
+    with pytest.raises(RuntimeError, match="here the download begins"):
+        loader.download_and_load(hold=Waits())
+    assert waits == ["version", "version", "checksum"]
+
+
+@pytest.mark.parametrize("name", ["mb_dump_load", "lb_dump_load"])
+@pytest.mark.parametrize("fails, tries", [(404, 1), (503, 3)])
+def test_only_a_mirror_that_does_not_answer_has_no_version(monkeypatch, mirror, name, fails, tries):
+    """A 404 is an answer: waited for, it would be waited for for good."""
+    httpx = pytest.importorskip("httpx")
+    loader = pytest.importorskip(name)
+    monkeypatch.setattr(loader, "_MIRROR" if name == "mb_dump_load" else "_FULLEXPORT", mirror.url)
+    monkeypatch.setattr(loader, "time", SimpleNamespace(sleep=lambda s: None))
+    mirror.fails = fails
+    if fails == 404:
+        with pytest.raises(httpx.HTTPStatusError, match="404"):
+            loader.latest_version()
+    else:
+        assert loader.latest_version() is None
+    assert len(mirror.seen) == tries
+
+
+def _a_certificate_of_another():
+    import ssl
+    httpx = pytest.importorskip("httpx")
+    e = httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]")
+    e.__cause__ = OSError()
+    e.__cause__.__cause__ = ssl.SSLCertVerificationError("self-signed certificate")
+    return e
+
+
+@pytest.mark.parametrize("fails", [404, "a full disk", "a certificate of another"])
+def test_what_is_no_silence_of_the_mirror_fails_at_once_with_its_reason(tmp_path, monkeypatch, mirror, fails):
+    import errno
+    httpx = pytest.importorskip("httpx")
+    _loader, job, _store = _fetching(monkeypatch, "_night_loader_404", mirror.url, tmp_path / "dump.tar")
+    if fails == 404:
+        mirror.fails = 404
+    else:
+        e = OSError(errno.ENOSPC, "No space left on device") if fails == "a full disk" else _a_certificate_of_another()
+        monkeypatch.setattr(httpx, "stream", lambda *a, **k: (mirror.seen.append(None), (_ for _ in ()).throw(e)))
+    job.start()
+    assert _until(lambda: not job.state["running"]), job.state
+    assert len(mirror.seen) == 1
+    assert {404: "404", "a full disk": "No space left"}.get(fails, "CERTIFICATE") in job.state["error"]
+
+
+def test_the_room_is_asked_again_after_the_wait(tmp_path, monkeypatch, mirror):
+    loader, job, _store = _fetching(monkeypatch, "_night_loader_room", mirror.url, tmp_path / "dump.tar")
+    mirror.fails = 503
+    job.start()
+    assert _until(lambda: _waits(job))
+    loader.room, mirror.fails = {"can_fit": False, "required_gb": 9, "free_gb": 2}, None
+    dump_job.network_answers()
+    assert _until(lambda: not job.state["running"])
+    assert "insufficient disk" in job.state["error"] and not (tmp_path / "dump.tar").exists()
+
+
+@pytest.mark.parametrize("asked", [False, True], ids=["the night's", "a person asks for it too"])
+def test_a_nights_download_waits_for_its_mirror_to_the_windows_end(tmp_path, monkeypatch, mirror, asked):
+    import dump_common
+    monkeypatch.setattr(dump_common, "RETRY_WAIT_S", 0.1)
+    loader, job, store = _fetching(monkeypatch, "_night_loader_late", mirror.url, tmp_path / "dump.tar")
+    mirror.fails = 503
+    end = time.time() + 1.0
+    assert job.nightly_check(until=end)
+    assert _until(lambda: _waits(job))
+    if asked:
+        with pytest.raises(dump_job.DumpBusy):
+            job.start()
+        assert not _until(lambda: not job.state["running"], 2.5) and store["test.last_check"]["outcome"] == "newer"
+        mirror.fails = None
+        dump_job.network_answers()
+    assert _until(lambda: not job.state["running"], 10)
+    assert job.state["error"] is None and time.time() >= end
+    assert store["test.last_check"]["outcome"] == ("newer" if asked else "unreachable")
+    assert (tmp_path / "dump.tar").exists() == asked
 
 
 def test_a_checksum_is_held_between_its_blocks(tmp_path):

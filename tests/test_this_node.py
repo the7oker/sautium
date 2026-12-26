@@ -1104,14 +1104,15 @@ def test_a_databases_row_says_a_load_that_was_cut():
     cases = [{"loaded": True, "cut": False, "update": {}},
              {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},
              {"loaded": True, "cut": True, "update": {"error": "insufficient disk"}},
-             {"loaded": False, "cut": True, "update": {"error": "insufficient disk"}}]
+             {"loaded": False, "cut": True, "update": {"error": "insufficient disk"}},
+             {"loaded": True, "cut": True, "needs_newer": True, "update": {"error": "The newest one needs a newer Sautium"}}]
     cases = [{"size": DUMP_SIZE, "catalogue": {}, **d} for d in cases]
     stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, fmtCompact = String,"
              "fmtRelative = String, _dumpCheckHTML = () => '';\n")
     out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(d => _dumpBlockHTML('mb', d))));"
                           % json.dumps(cases)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
-    whole, going, stopped, first = json.loads(out.stdout)
+    whole, going, stopped, first, newer = json.loads(out.stdout)
     assert "cut short" not in whole
     assert "The last load was cut short; this finishes it." in going and "data-action=\"mb-update\"" not in going
     assert ("The last update was cut short: part of the catalogue is still the older version. Update finishes it."
@@ -1119,6 +1120,9 @@ def test_a_databases_row_says_a_load_that_was_cut():
     assert "The last load was cut short. Download finishes it." in first
     # its rows take the disk it lacks: they can be deleted
     assert 'data-action="mb-delete"' in first
+    # MusicBrainz changed its schema: nothing failed, and no Update would finish it
+    assert newer.count("The newest one needs a newer Sautium.") == 1
+    assert "Failed" not in newer and "cut short" not in newer
 
 
 # -- the trail's three new marks (§4.1) ---------------------------------------------------------

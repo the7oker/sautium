@@ -55,10 +55,10 @@ from desktop import db_init, dump_sizes, tls_trust
 from desktop.config_manager import write_whole
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 import dump_common
-from dump_common import (BadArchive, ProgressCb, ProgressReader, change_place, collect_index_ddl, copy_rows,
+from dump_common import (BadArchive, ProgressCb, ProgressReader, answered, change_place, collect_index_ddl, copy_rows,
                          discard_other_versions, NO_HOLD, Hold, download_resumable, empty_tables, is_key,
                          live_index_ddl, load_lock, noop as _noop, reading, rebuild_indexes, record_load,
-                         refusing, saved_index_ddl, standing, table_stats, unlock_all, verified)
+                         refusing, saved_index_ddl, silent, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -282,8 +282,9 @@ def _decompressor() -> Optional[list]:
 
 def latest_version() -> Optional[str]:
     """The newest fullexport version string (e.g. '20260530-001914'), or None
-    if the mirror is unreachable. Retried — the mirror intermittently times out
-    the TLS handshake, and one blip shouldn't fail the whole update."""
+    if the mirror does not answer (`silent`); an answer that names none raises.
+    Retried — the mirror intermittently times out the TLS handshake, and one
+    blip shouldn't fail the whole update."""
     import httpx
     for attempt in range(3):
         try:
@@ -291,8 +292,12 @@ def latest_version() -> Optional[str]:
                           timeout=httpx.Timeout(30.0, connect=30.0),
                           verify=tls_trust.context())
             r.raise_for_status()
-            return r.text.strip() or None
+            if not r.text.strip():
+                raise RuntimeError("the MusicBrainz mirror names no version")
+            return r.text.strip()
         except Exception as e:
+            if not silent(e):
+                raise
             logger.warning(f"MB latest-version check failed (try {attempt + 1}/3): {e}")
             if attempt < 2:
                 time.sleep(2)
@@ -346,7 +351,8 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     dump's bytes, and the spliced archive failed mid-load (2026-10-20).
     ``expected``: that checksum, where the caller asked for it already."""
     path = _dump_path(archive, version)
-    expected = expected or expected_sha256(version, archive)   # before the 8 GB, not after
+    # Before the 8 GB, not after
+    expected = expected or answered(lambda: expected_sha256(version, archive), hold)
     discard_other_versions(_DATA, _any_version(archive), path)
     resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the mirror
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
@@ -369,7 +375,7 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
 MB_LOAD_LOCK_KEY = 0x6D626C64  # "mbld"
 # The version one of whose archives was no good (dump_common.refusing), until a
 # load ends well. A restore takes it away too (node_backup.DUMP_REFUSED)
-REFUSED_KEY = "musicbrainz.refused"
+REFUSED_KEY = "musicbrainz.dump_refused"
 
 
 def _ensure_schema(cur, tables) -> None:
@@ -515,6 +521,24 @@ def mend(progress_cb: ProgressCb = _noop) -> None:
         Path(_saved_ddl_path(archive)).unlink(missing_ok=True)
 
 
+class _UnpackerEnded(RuntimeError):
+    """The process that unpacks an archive ended before its end: the system
+    stopped it, or gave it no memory or thread."""
+
+
+def _load_archive(archive: str, version: str, progress_cb: ProgressCb, *, first: bool = False, **kw) -> None:
+    """stream_load of an archive whose bytes are the mirror's; where its
+    unpacker, on every core and in gigabytes of memory, ended, once more by
+    Python's own. ``first``: the node holds no dump, so what the pass that
+    ended brought gives its room to the next (stream_load's `anew`)."""
+    with refusing(REFUSED_KEY, version, _dump_path(archive, version), checked=True):
+        try:
+            stream_load(archive, version, progress_cb, **kw)
+        except _UnpackerEnded as e:
+            logger.warning("%s: unpacked anew by Python's own bz2", e)
+            stream_load(archive, version, progress_cb, **{**kw, "anew": first}, in_process=True)
+
+
 def _beside(table: str, name: str, statement: str) -> str:
     """A key's DDL for `{table}_loading`, under a name that is free while the
     table it replaces holds the key's own."""
@@ -524,7 +548,7 @@ def _beside(table: str, name: str, statement: str) -> str:
 def stream_load(archive: str, version: str,
                 progress_cb: ProgressCb = _noop,
                 tables: Optional[list] = None, locked: bool = False,
-                hold: Hold = NO_HOLD, anew: bool = False) -> Dict[str, int]:
+                hold: Hold = NO_HOLD, anew: bool = False, in_process: bool = False) -> Dict[str, int]:
     """Decompress ``{archive}.tar.bz2`` of ``version`` once and pipe each
     member belonging to that archive straight into ``COPY`` — no extracted
     files, indexes dropped for the COPY and rebuilt per table. ``tables``
@@ -562,7 +586,7 @@ def stream_load(archive: str, version: str,
     total_w = sum(_LOAD_WEIGHT.get(t, 0.01) for t, _ in tables) or 1.0
 
     park = _spool_names()[0]
-    decomp = _decompressor()
+    decomp = None if in_process else _decompressor()
     proc = tar = None
     counts: Dict[str, int] = {}
     spooled: list = []   # (table, path, size) parked until their dependency lands
@@ -622,7 +646,9 @@ def stream_load(archive: str, version: str,
                         cur.execute("BEGIN")
                         cur.execute(f"CREATE TABLE {table}_loading "
                                     f"(LIKE {table} INCLUDING ALL EXCLUDING INDEXES)")
-                        copy_rows(cur, f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader, path)
+                        cur.execute(f"SELECT * FROM {table}_loading LIMIT 0")
+                        copy_rows(cur, f"COPY {table}_loading FROM STDIN WITH (FREEZE)", reader, path,
+                                  len(cur.description))
                         cur.execute("COMMIT")
                     if keep:
                         logger.info("%s: kept %d of %d rows", table,
@@ -691,12 +717,11 @@ def stream_load(archive: str, version: str,
         if len(counts) != expected:
             raise BadArchive(f"loaded only {len(counts)}/{expected} tables from {archive}")
     except BadArchive as e:
-        # A stream that ends early because the system ended who unpacked it (it
-        # takes gigabytes of memory to do it on many cores) says nothing of
-        # the archive
-        if proc and not proc.stdout.read(1) and proc.wait() < 0:
-            raise RuntimeError(f"{os.path.basename(decomp[0])} was stopped by the system "
-                               f"as it unpacked {os.path.basename(path)}") from e
+        # A stream that ends early because who unpacked it ended says nothing
+        # of the archive
+        if proc and not proc.stdout.read(1) and proc.wait():
+            raise _UnpackerEnded(f"{os.path.basename(decomp[0])} ended ({proc.returncode}) "
+                                 f"as it unpacked {os.path.basename(path)}") from e
         raise
     finally:
         try:
@@ -761,9 +786,9 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     Returns ``{version, loaded, skipped_download}``."""
     progress_cb({"phase": "checking"})
     cut, here = load_cut(), cut_on_disk()
-    version = here["version"] if here else latest_version()
+    version = here["version"] if here else answered(latest_version, hold)
     if not version:
-        raise RuntimeError("could not reach the MusicBrainz mirror")
+        raise ConnectionError("could not reach the MusicBrainz mirror")
 
     # "Up to date" keys on the VERSION marker + DB contents, NOT the archive —
     # which is deleted after each successful load — so a re-"Update" on the
@@ -785,8 +810,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             if not subset:
                 continue
             path = download(version, archive, progress_cb, hold)
-            with refusing(REFUSED_KEY, version, path):
-                stream_load(archive, version, progress_cb, tables=subset, hold=hold)
+            _load_archive(archive, version, progress_cb, tables=subset, hold=hold)
             try:
                 os.remove(path)
             except OSError:
@@ -895,7 +919,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
                  for archive in _archives()]
         sums = on_disk
     else:
-        sums = {archive: expected_sha256(version, archive) for archive in _archives()}
+        sums = {archive: answered(lambda: expected_sha256(version, archive), hold) for archive in _archives()}
         paths = [download(version, archive, progress_cb, hold, sums[archive])   # resumes this version's partial
                  for archive in _archives()]
     take_lock()
@@ -906,11 +930,10 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     from db_pool import db_execute
     held, again = stats(), load_cut() is not None
     record_load(LOADING_KEY, version, sums, held["begun_bytes"], paths)
-    for archive, path in zip(_archives(), paths):
-        # The record stays, for the tables may hold two versions by now
-        with refusing(REFUSED_KEY, version, path):
-            stream_load(archive, version, progress_cb, locked=True, hold=hold,
-                        anew=again and not held["loaded"])
+    for archive in _archives():
+        # The record stays where it fails, for the tables may hold two versions by now
+        _load_archive(archive, version, progress_cb, first=not held["loaded"], locked=True, hold=hold,
+                      anew=again and not held["loaded"])
     # Album genres (source='mb') derive from release_group_tag ∩ genre — rebuild
     # so a dump reload keeps them in sync, under the vocabulary held (asked
     # again below). Non-fatal.

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import ssl
 import tarfile
 import threading
 import time
@@ -19,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
+from config import running_version
 from desktop import machine_tier, node_backup, tls_trust
 from desktop.config_manager import write_whole
 from desktop.dump_sizes import GROWTH, Dump, gb_asked, gb_free
@@ -222,6 +224,12 @@ class Hold:
     def __call__(self) -> bool:
         return False
 
+    def offline(self, seconds: float) -> bool:
+        """The mirror does not answer (`silent`): wait for it, `seconds` or
+        until a word that the network is there, then True: it is asked again.
+        False where it is waited for no longer, as nobody does here."""
+        return False
+
 
 NO_HOLD = Hold()
 
@@ -267,25 +275,66 @@ class ProgressReader:
 PACE_WINDOW_S = 45.0
 PACE_AT_FIRST = 1_200_000
 # The wait before the first try after one that brought nothing; doubled at
-# each such try in a row
-RETRY_WAIT_S = 3.0
+# each such try in a row, up to the most
+RETRY_WAIT_S, RETRY_MOST_S = 3.0, 300.0
 # What reaches the disk at once: a connection that drops loses what it brought
 # since the last of these
 _CHUNK = 1 << 18
+# What a power cut may leave as zeros at a partial's end, whose size reaches
+# the disk before its bytes do: cut back where another process wrote it
+_TAIL = 64 << 20
+_written_here: set = set()
+
+
+def silent(e: Optional[BaseException]) -> bool:
+    """Whether `e` is a mirror that does not answer: the line or the name
+    service gone, a 5xx of the server's own. A certificate that is not the
+    mirror's is an answer, and not from it."""
+    import httpx
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code >= 500
+    silence = isinstance(e, (httpx.TransportError, ConnectionError))
+    while e is not None and not isinstance(e, ssl.SSLCertVerificationError):
+        e = e.__cause__ or e.__context__
+    return silence and e is None
+
+
+def _pause(tries: int) -> float:
+    return min(RETRY_WAIT_S * 2 ** min(tries, 10), RETRY_MOST_S)
+
+
+def answered(ask: Callable, hold: Hold):
+    """What the mirror answers to `ask`, waited for while it does not
+    (Hold.offline): `ask` raises then, or has no answer to give."""
+    import httpx
+    tries = 0
+    while True:
+        try:
+            got, silence = ask(), None
+        except httpx.HTTPError as e:
+            if not silent(e):
+                raise
+            got, silence = None, e
+        if got or not hold.offline(_pause(tries)):
+            if silence:
+                raise silence
+            return got
+        tries += 1
 
 
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                        label: str, attempts: int = 5,
                        headers: Optional[Dict[str, str]] = None,
                        hold: Hold = NO_HOLD) -> None:
-    """Resumable streaming download of ``url`` into ``path``. Retries on
-    transport/timeout errors, RESUMING from the bytes already on disk (Range)
+    """Resumable streaming download of ``url`` into ``path``. Retries while
+    the mirror is `silent`, RESUMING from the bytes already on disk (Range)
     — the MetaBrainz mirror intermittently drops the TLS handshake or stalls
     mid-stream, and a multi-GB transfer must survive a blip instead of
-    restarting. ``attempts`` bounds the tries in a row that brought nothing:
-    one that took the file further than it ever was starts the count anew, so
-    a line that drops every hour still ends with the whole file. A 416 means
-    the file on disk is already complete.
+    restarting. ``attempts`` bounds the tries in a row that brought nothing,
+    where ``hold`` does not wait the silence out (Hold.offline): one that took
+    the file further than it ever was starts the count anew, so a line that
+    drops every hour still ends with the whole file. A 416 means the file on
+    disk is already complete.
 
     A connection whose data trickles never meets the read timeout, and a
     fresh one is often fast (mirror throughput is variable), so one under
@@ -302,6 +351,10 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
     fruitless = 0
+    if path not in _written_here:
+        _written_here.add(path)
+        if os.path.exists(path):
+            os.truncate(path, max(0, os.path.getsize(path) - _TAIL))
     furthest = os.path.getsize(path) if os.path.exists(path) else 0
     expected = float(PACE_AT_FIRST)
     while True:
@@ -353,16 +406,20 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
             logger.info("%s download done in %.0fs (%.2f GB)", label,
                         time.monotonic() - t0, os.path.getsize(path) / 1e9)
             return
-        except (httpx.TransportError, httpx.TimeoutException) as e:
+        except httpx.HTTPError as e:
+            if not silent(e):
+                raise
             if done > furthest:
                 furthest, fruitless = done, 0
             else:
                 fruitless += 1
             logger.warning("%s download interrupted at %d bytes (%d of %d tries in a row brought "
                            "nothing): %s", label, done, fruitless, attempts, e)
-            if fruitless == attempts:
-                raise
-            time.sleep(RETRY_WAIT_S * 2 ** max(0, fruitless - 1))
+            pause = _pause(max(0, fruitless - 1))
+            if not hold.offline(pause):
+                if fruitless >= attempts:
+                    raise
+                time.sleep(pause)
 
 
 # ── checksums ────────────────────────────────────────────────────────────────
@@ -423,22 +480,48 @@ class BadArchive(RuntimeError):
     away are no fault of its."""
 
 
+# The Sautium in memory: asked later, the checkout names the one an update has
+# put there and nobody has started yet
+SAUTIUM = running_version()
+
+
+class NewerFormat(RuntimeError):
+    """The archive's rows have not the columns of ours: MusicBrainz changed
+    its schema, and this Sautium is of before it. Every version from now on
+    has them so."""
+
+    def __init__(self):
+        super().__init__("The newest one needs a newer Sautium")
+
+
 @contextmanager
-def refusing(refused_key: str, version: str, path: str, *gone: str):
+def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False):
     """A bad archive of `version` is removed, for the next load to take the
     mirror's newest: kept, it would fail each load to come, and nothing but
-    Delete would end that. `refused_key` keeps which version it was, so that a
-    night's check does not fetch it anew each night (DumpJob.nightly_check);
-    the settings `gone` go with it."""
+    Delete would end that. `checked`: its bytes were the mirror's a moment
+    ago, and what broke may be this machine — memory it had none of and a
+    disk it could not read are said by the libraries as a broken archive — so
+    the version's first failure keeps it, for a later try with nothing to
+    fetch. `refused_key` keeps which version failed, when, and whether its
+    archive is `kept`, for the night's check (DumpJob.nightly_check); the
+    settings `gone` go with the archive. One of a NewerFormat is no bad one:
+    it waits for a Sautium that is not the one `newer_than` names."""
     from db_pool import transaction
     try:
         yield
-    except BadArchive:
-        Path(path).unlink(missing_ok=True)
+    except (BadArchive, NewerFormat) as e:
+        newer = isinstance(e, NewerFormat)
         with transaction() as cur:
+            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s", (refused_key, version))
+            kept = newer or checked and cur.fetchone() is None
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (refused_key, json.dumps(version)))
-            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept,
+                                                  "newer_than": SAUTIUM if newer else None})))
+            if not kept:
+                cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
+        if not kept:
+            Path(path).unlink(missing_ok=True)
         raise
 
 
@@ -457,24 +540,31 @@ def reading(path: str, *broken: type):
 
 class _Rows:
     """A COPY's source that keeps its own error: psycopg2 makes one of the
-    server's of it."""
+    server's of it. `columns`: how many the first row must have."""
 
-    def __init__(self, fh):
-        self._fh, self.failed = fh, None
+    def __init__(self, fh, columns: Optional[int]):
+        self._fh, self._columns, self.failed = fh, columns, None
 
     def read(self, size: int = -1) -> bytes:
         try:
-            return self._fh.read(size)
+            chunk = self._fh.read(size)
+            row, whole, _ = chunk.partition(b"\n")
+            if self._columns and whole and row.count(b"\t") + 1 != self._columns:
+                raise NewerFormat()
         except Exception as e:
             self.failed = e
             raise
+        self._columns = None
+        return chunk
 
 
-def copy_rows(cur, statement: str, rows, path: str) -> None:
+def copy_rows(cur, statement: str, rows, path: str, columns: Optional[int] = None) -> None:
     """COPY from the archive at `path`, under `reading`. Rows the parser or
-    the server cannot take are the archive's fault."""
+    the server cannot take are the archive's fault, but where the first has
+    not the table's `columns` (NewerFormat): one line may be broken, and a
+    schema that changed is every line's."""
     import psycopg2
-    source = _Rows(rows)
+    source = _Rows(rows, columns)
     try:
         cur.copy_expert(statement, source)
     except psycopg2.Error as e:

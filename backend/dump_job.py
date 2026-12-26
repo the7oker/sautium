@@ -49,6 +49,9 @@ WINDOW_HOURS = "dumps.window_hours"
 WINDOW_ZONE = "dumps.window_zone"
 # Where the person never set the window and the node keeps no quiet hours
 WINDOW_DEFAULT_START = 3
+# The longest a window is (routers/settings.DumpWindow): what failed less than
+# this before one's end failed in it, or just before
+_ONE_NIGHT_S = 12 * 3600.0
 
 
 class DumpBusy(RuntimeError):
@@ -57,6 +60,18 @@ class DumpBusy(RuntimeError):
 
 class InsufficientDisk(RuntimeError):
     """The loader's disk budget refused the job before anything was fetched."""
+
+
+# What the row says while a mirror does not answer (DumpJob._offline)
+OFFLINE_WAIT = "Waiting for the network · resumes when the server answers"
+# The network is there (network_answers): the job that waits for its mirror
+# asks it again now. Kept until the next wait, for it may come as a try is out
+_word = threading.Event()
+
+
+def network_answers() -> None:
+    """A word that the internet answers (seed_import.internet_answers)."""
+    _word.set()
 
 
 # Where the archive and the database lie on two disks (dump_common.disk_budget)
@@ -121,6 +136,9 @@ class Music(dump_common.Hold):
         return load_meter.listening.hold(on_wait=self._job._paused, on_line=self._job._said,
                                          quiet=True)
 
+    def offline(self, seconds: float) -> bool:
+        return self._job._offline(seconds)
+
 
 class DumpJob:
     """The loader module must expose ``download_and_load(progress_cb, force, hold)``,
@@ -152,6 +170,12 @@ class DumpJob:
                                       "pct": None, "error": None, "waiting": False,
                                       "finishes_cut": False}
         self.lock = threading.Lock()
+        # A person's wish for a download, stored until the job begins one
+        # (_wished): a node that restarts before that asks for it again
+        # (finish_cut). `_begun`: the job in hand has
+        self._wish_key = f"{settings_prefix}.dump_wished"
+        self._begun = True
+        self._wish_lock = threading.Lock()
         self.music = Music(self)
         self._resume_text = ""
 
@@ -185,6 +209,8 @@ class DumpJob:
                 self._said(BACKUP_WAIT)
             return
         phase = update.get("phase")
+        if phase in ("downloading", "loading") and not self._begun:
+            self._wished(False)
         pct = None
         text = None
         table = update.get("table")
@@ -230,7 +256,8 @@ class DumpJob:
         "started" — when the disk budget says no or there is no database to
         ask (in the state too, for every page that shows the row), or when a
         job of this family is already queued/running: that first, for the room
-        the running one takes is no shortage. Not on the disk's word where a
+        the running one takes is no shortage. A person's wish is stored till
+        the download begins, by whichever job. Not on the disk's word where a
         load that failed left something to mend — tables without their
         indexes, gigabytes of working ones: the job does that first (`run`),
         which needs little of the disk, and asks before it loads. ``until``:
@@ -239,16 +266,19 @@ class DumpJob:
         night's job it finds waiting). A job of the start's not come to its
         load becomes the one asked for here, and downloads what that takes."""
         with self.lock:
+            running, taken = self.state["running"], self._from_disk and not force
             if until is None:
                 self._until = None
-            taken = self._from_disk and not force
             if taken:
                 # One that finishes what is on the disk does it at any hour
                 self._from_disk, self._until = False, None if self.state["finishes_cut"] else until
-            else:
-                self._refuse_if_running()
+            wished = until is None and running and not self._from_disk
+        if wished:
+            self._wished(True)
         if taken:
             return self._notify()
+        if running:
+            raise DumpBusy(f"{self.family} update already running")
         with _asks:
             refusal = None
             try:
@@ -258,7 +288,10 @@ class DumpJob:
             except dump_common.NoDatabase as e:
                 refusal = e
             if refusal is None or self.loader.to_mend():
-                return self._enqueue(force, until)
+                self._enqueue(force, until)
+                if until is None:
+                    self._wished(True)
+                return
         with self.lock:
             self._refuse_if_running()
             self.state.update(phase="error", progress=f"Failed: {refusal}", error=str(refusal))
@@ -272,17 +305,35 @@ class DumpJob:
         line = tuple(_line)
         before = line[:line.index(self)] if self in line else line
         return self.loader.disk_budget(*((job.family, job.loader.to_write()) for job in before
-                                         if not job._from_disk or job.loader.cut_on_disk()))
+                                         if not job._from_disk or job._on_disk()))
+
+    def _needs_newer(self) -> bool:
+        """The mirror's newest has columns this Sautium does not know
+        (dump_common.NewerFormat): its archive waits on the disk for one that
+        does, and no newer version is fetched to meet the same."""
+        bad = self._read(f"{self.prefix}.dump_refused")
+        return bool(bad and bad.get("newer_than") == dump_common.SAUTIUM)
+
+    def _on_disk(self) -> bool:
+        """Whether a load that was cut can be finished with nothing fetched."""
+        return self.loader.cut_on_disk() is not None and not self._needs_newer()
 
     def finish_cut(self) -> None:
         """At the backend's start: what a load that the last one's end cut —
         the machine switched off, the launcher closed — left in the database is
         put right, and the load finished where its archives are whole on the
-        disk. A start downloads nothing: any other the row says, and a person's
-        Update or the night's check finishes it. No disk is asked for here:
-        what the job mends first needs none of it, and it asks before it
-        loads (run)."""
-        on_disk = self.loader.cut_on_disk() is not None
+        disk. A start downloads nothing but what a person asked for and no job
+        had begun (_wished), once: refused, the row says why. Any other the row
+        says, and a person's Update or the night's check finishes it. No disk
+        is asked for the start's own: what the job mends first needs none of
+        it, and it asks before it loads (run)."""
+        if self._read(self._wish_key):
+            try:
+                return self.start()
+            except InsufficientDisk as e:
+                logger.warning("%s: the download asked for before this start is not begun: %s", self.family, e)
+                return self._write(self._wish_key, False)
+        on_disk = self._on_disk()
         if on_disk or self.loader.to_mend():
             logger.warning("%s: the last load was cut before its end; %s now", self.family,
                            "it is finished" if on_disk else "what it left is put right")
@@ -296,7 +347,7 @@ class DumpJob:
                  finishes_cut: bool = False) -> None:
         with self.lock:
             self._refuse_if_running()
-            self._until, self._from_disk = until, from_disk
+            self._until, self._from_disk, self._begun = until, from_disk, False
             self.state.update(running=True, phase="queued", progress="Queued…",
                               pct=None, error=None, waiting=False, finishes_cut=finishes_cut)
         _line.append(self)
@@ -310,7 +361,7 @@ class DumpJob:
         under the lock: a request finds this job and has it download, or finds
         none and queues its own. ``loads``: the job comes to its load, and is
         from here on the one that runs."""
-        on_disk = self._from_disk and self.loader.cut_on_disk() is not None
+        on_disk = self._from_disk and self._on_disk()
         with self.lock:
             leaves = self._from_disk and not on_disk
             if leaves:
@@ -338,9 +389,9 @@ class DumpJob:
                     return logger.info("%s: what the cut load left is put right", self.family)
                 with self.lock:
                     self.state["finishes_cut"] = True
-            budget = loader.disk_budget()          # nothing runs before it now
-            if not budget["can_fit"]:
-                raise RuntimeError(_short_of_disk(budget))
+            if self._needs_newer() and not force:
+                raise dump_common.NewerFormat()
+            self._ask_room()
             # Held before the job while HQPlayer plays here or the quiet
             # hours are on, as "queued": the scan and the canon go on
             # meanwhile. The window's end ends the wait of a job a nightly
@@ -370,14 +421,37 @@ class DumpJob:
                 self._post_load(self, result)
             self.progress({"phase": "done"})
         except Exception as e:
+            # Another night's: its check says it, and the row has not failed
+            left = _past(self._until) and dump_common.silent(e)
             with self.lock:
-                self.state.update(error=str(e), progress=f"Failed: {e}")
-            logger.error("%s update failed: %s", self.family, e, exc_info=True)
+                self.state.update({"running": False, "phase": "", "progress": "", "pct": None} if left
+                                  else {"error": str(e), "progress": f"Failed: {e}"})
+            if left:
+                self._note_check("unreachable")
+            else:
+                logger.error("%s update failed: %s", self.family, e, exc_info=True)
         finally:
             if not left:
+                try:
+                    self._wished(False)
+                except Exception as e:      # the database went away: the other family's job goes on
+                    logger.error("%s: the download asked for could not be marked as over, the next start "
+                                 "asks for it again: %s", self.family, e)
                 with self.lock:
                     self.state["running"] = self._from_disk = False
             self._notify()
+
+    def _wished(self, wished: bool) -> None:
+        """A person's wish is stored while the job in hand has not begun to
+        download or load, and is over once it has, or has ended: from there on
+        a cut is the row's to say, and no start downloads gigabytes by
+        itself."""
+        with self._wish_lock:
+            if self._begun:
+                return
+            self._begun = not wished
+            if bool(self._read(self._wish_key)) != wished:
+                self._write(self._wish_key, wished)
 
     def _waiting(self, held: bool) -> None:
         """Waiting for the music or the hours' end is queued, not loading:
@@ -404,6 +478,31 @@ class DumpJob:
                 self.state.update(progress=self._resume_text, waiting=False)
         self._notify()
 
+    def _ask_room(self) -> None:
+        budget = self.loader.disk_budget()          # nothing runs before it now
+        if not budget["can_fit"]:
+            raise RuntimeError(_short_of_disk(budget))
+
+    def _offline(self, seconds: float) -> bool:
+        """The mirror does not answer the job in hand (dump_common.Hold): it
+        waits as long as the node runs, or to the end of the night's window it
+        was queued in. Idle meanwhile (load_active), days as they may be: it
+        has touched no table yet, and the scan and the canon go on. The room
+        is asked again after it: days fill a disk."""
+        with self.lock:
+            until, now = self._until, time.time()
+            if _past(until):
+                return False
+            phase, progress = self.state["phase"], self.state["progress"]
+            self.state.update(phase="queued", progress=OFFLINE_WAIT, waiting=True)
+        self._notify()
+        _word.wait(seconds if until is None else min(seconds, until - now))
+        _word.clear()
+        with self.lock:
+            self.state.update(phase=phase, progress=progress, waiting=False)
+        self._ask_room()
+        return True
+
     def _said(self, line: str) -> None:
         """Why the job waits, from its start and at each change of reason."""
         with self.lock:
@@ -414,6 +513,7 @@ class DumpJob:
         with self.lock:
             if self.state["running"]:
                 raise DumpBusy(f"{self.family} update running")
+        self._write(self._wish_key, False)
         return self.loader.delete_dump()
 
     # ── reads ────────────────────────────────────────────────────────────────
@@ -437,6 +537,7 @@ class DumpJob:
             "missing_tables":  st.get("missing_tables") or [],
             # The last load was cut before its end and nothing finishes it now
             "cut":             bool(st.get("cut")) and not update["running"],
+            "needs_newer":     self._needs_newer(),
             "version":         st.get("version"),
             "total_records":   st.get("total_records", 0),
             "size_bytes":      st.get("size_bytes", 0),
@@ -453,6 +554,9 @@ class DumpJob:
         "last checked". True when it queued one. Called on the nightly
         check's thread."""
         try:
+            if self._needs_newer():
+                self._record_check("needs_newer")
+                return False
             loader = self.loader
             latest = loader.latest_version()
             if not latest:
@@ -464,9 +568,11 @@ class DumpJob:
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False
-            if version == self._read(f"{self.prefix}.refused"):
+            bad = self._read(f"{self.prefix}.dump_refused")
+            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] == version):
                 # Its archive was no good (dump_common.refusing): not 25 GB of
-                # it each night. A person's Update tries it again
+                # it each night, nor the one kept for a second try twice in a
+                # night. A person's Update tries it again
                 self._record_check("failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
