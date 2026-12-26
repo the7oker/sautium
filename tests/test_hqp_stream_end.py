@@ -659,9 +659,13 @@ def test_a_sought_pause_is_resumed_from_its_second_off_the_mirror_too(streamed, 
     said = []
     push = mgr._push_status
     mgr._push_status = lambda data: (said.append(data.get("state")), push(data))[1]
-    n = len(fake.commands)
-    assert b.play()
+    with fake.world.stepping():
+        n = len(fake.commands)
+        assert b.play()
+        asked = [c for c, _ in fake.commands[n:]]
     assert _sent(fake, n)[:2] == ["SelectTrack", "Play"]
+    # ...one Status answers for the stop and for the seek owed; the other is the start's own
+    assert asked[:asked.index("SelectTrack")].count("Status") == 2, asked
     assert proxy._begin == {_token(proxy, music, "02"): 7.0}
     # ...a start an attempt watches: the slot loads inside it, the listen is not ended
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing")

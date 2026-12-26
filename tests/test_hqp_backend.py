@@ -2741,6 +2741,25 @@ def test_a_play_just_after_a_scan_starts_a_track_of_the_queue(fake, output, monk
     assert fake.playlist == [_A.format(2), _A.format(3)] and fake.track == 1, (fake.track, fake.playlist)
 
 
+def test_a_play_in_the_second_of_a_stop_starts_the_track_it_stopped_on(fake, output):
+    """HQPlayer stopped on track 3, the node has not read that yet, and its
+    playlist is no mirror: the Play starts there, as one after the stop is
+    read does."""
+    mgr, b = output
+    assert b.select(3, "track-3")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == 3
+                    and mgr._latest_status.get("state") == "playing")
+    with fake.world.stepping():
+        fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+        b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+        assert b._last_tick.state == "playing"
+        assert b.play()
+    _settled(fake, timeout=30)
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "playing" and b._mirror == "step")
+    assert mgr._latest_status.get("track_index") == 3 and fake.playlist[fake.track - 1] == _A.format(3), (
+        fake.track, fake.playlist)
+
+
 def test_an_entry_of_theirs_put_there_while_a_rebind_is_due_is_an_edit_of_theirs(fake, output, monkeypatch):
     """The same second, and the person puts an entry of their own into
     HQPlayer's playlist: that is an edit, the re-bind due or not, and the

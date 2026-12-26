@@ -6614,7 +6614,7 @@ class HqpBackend(PlayerBackend):
         left = self._link.left_so(self._listed)
         if left:
             self._given.update(self._listed)    # an attachment's before this among them
-        self._edited = not (same or left) and bool(playlist) and (
+        self._edited = not same and bool(playlist) and (
             (self._mirror == "drift" and self._edited)
             or any(not self.gave(t.get("uri") or "", layout) for t in playlist))
         if same or not playlist:
