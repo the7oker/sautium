@@ -623,7 +623,7 @@ def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
     _run_fpcalc does."""
     sample_format = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_fmt",
-         "-of", "csv=p=0", path],
+         "-of", "default=nw=1:nk=1", path],     # csv ends the line with a comma where a build has side data to pass by
         capture_output=True, text=True, timeout=60, check=True).stdout.strip()
     if sample_format not in _PCM:
         raise ValueError(f"no audio fpcalc can read: its sample format is {sample_format!r}")
