@@ -723,7 +723,7 @@ READER = {
     "provenance.py": ("chromaprint_file", "_piped_print", "_run_piped", "_fpcalc", "_run_fpcalc",
                       "_PCM", "DECODE_MARGIN_SECONDS"),
 }
-READER_DIGEST = {1: "4b60a3d3d1c3030a"}
+READER_DIGEST = {1: "f46586f35e9e6531"}
 
 
 def _shape(node) -> str:
