@@ -14,6 +14,7 @@ import re
 from typing import NamedTuple, Optional
 
 from compare_key import fold
+from desktop.p2p.mb_asks import DUMP_HELD_SQL
 
 # ---------------------------------------------------------------------------
 # Which rip plays when a caller names the music, not a file
@@ -112,6 +113,116 @@ def loose_artist(album: str) -> str:
     first file's art: loose tracks have no sleeve of their own."""
     return (f"CASE WHEN {album}.loose THEN (SELECT lka.artist_id::text FROM album_artists lka "
             f"WHERE lka.album_id = {album}.id AND lka.role = 'primary' LIMIT 1) END")
+
+
+# ---------------------------------------------------------------------------
+# Whom an album is by: its page's header, and every tile, list and history row
+# that names it (ALBUM-CREDITS-1 §0.2-0.3, TILE-NAME-1)
+# ---------------------------------------------------------------------------
+# MusicBrainz's credit of its release group, name by name with its joins: an
+# owned album's as derived (album_credits, of its current group), a phantom's
+# where the derive reads one (credits._read_credits) — the dump, or on a node
+# fed by slices MusicBrainz's kept answer. A composer it writes before its ";"
+# whom the album's tags name as one, and who performs on none of its tracks,
+# leaves it; where he was the last, the name before him has no join. With no
+# credit: the one primary artist of its tracks, or of several the one on more
+# than half of them; else Various Artists, who is no artist row. An album is
+# owned here as its page decides it: it has a copy.
+#
+# A load of the dump puts a new mb_release_group in the old one's place and
+# builds this index after it (mb_dump_load._load_table), so for that long a
+# group's credit would cost a scan of the table for every album of a shelf not
+# owned. The table is not read then: the album's own primary artist
+# (album_artists, minted from that credit) stands for it, the first by name —
+# the credit's own line for 70 % of the albums not owned on a copy of the
+# master's library, where its tracks' rule gives 67 % and takes a sampler from
+# Various Artists. The rest the header reads by a primary key, which a load
+# builds before the change of place.
+RELEASE_GROUP_INDEX = "uq_mb_release_group_gid"
+
+
+def album_header(album: str) -> str:
+    """SELECT of that header for the albums row aliased `album`: (position,
+    name, join_phrase, artist_id), a row a name and always one at least.
+    `position` is the credit's, NULL where the name is not a credit's;
+    `artist_id` is NULL for a name that opens no artist. A phantom's is the row
+    bound to his MBID or of his name; its page reads the tracklist's spelling of
+    him too (credits.album_credit_live)."""
+    nobody = ", ".join(f"'{m}'" for m in SPECIAL_PURPOSE_MBIDS)
+
+    def his(mbid: str, name: str) -> str:
+        return (f"CASE WHEN {mbid} NOT IN ({nobody}) THEN "
+                f"COALESCE((SELECT hm.artist_id FROM artist_mbids hm WHERE hm.mbid = {mbid}), "
+                f"(SELECT hn.id FROM artists hn WHERE hn.name = {name})) END")
+    indexed = f"to_regclass('{RELEASE_GROUP_INDEX}') IS NOT NULL"
+    return f"""
+        WITH own AS MATERIALIZED (
+            SELECT EXISTS (SELECT 1 FROM album_variants hv WHERE hv.album_id = {album}.id) AS held),
+        cr AS MATERIALIZED (
+            SELECT ac.position, ac.name, ac.join_phrase, ac.artist_id
+              FROM album_credits ac
+             WHERE ac.album_id = {album}.id AND ac.release_group = {album}.musicbrainz_id
+               AND (SELECT held FROM own)
+            UNION ALL
+            SELECT cn.position, cn.name, COALESCE(cn.join_phrase, ''), {his('cm.gid', 'cm.name')}
+              FROM mb_release_group cg
+              JOIN mb_artist_credit_name cn ON cn.artist_credit = cg.artist_credit
+              JOIN mb_artist cm ON cm.id = cn.artist
+             WHERE cg.gid = {album}.musicbrainz_id AND NOT (SELECT held FROM own) AND EXISTS ({DUMP_HELD_SQL})
+               AND {indexed}
+            UNION ALL
+            SELECT wc.position, wc.credited_as, wc.join_phrase, {his('wc.artist', 'wc.artist_name')}
+              FROM mbws_answers wa
+              JOIN mbws_credits wc ON wc.owner_kind = 'release_group' AND wc.owner = wa.target
+             WHERE wa.kind = 'release_group' AND wa.mbid = {album}.musicbrainz_id AND wa.status <> 'unknown'
+               AND NOT (SELECT held FROM own) AND NOT EXISTS ({DUMP_HELD_SQL})),
+        ht AS MATERIALIZED (
+            SELECT hf.track_id FROM album_variants hv JOIN owned_files hf ON hf.album_variant_id = hv.id
+             WHERE hv.album_id = {album}.id
+            UNION
+            SELECT hr.track_id FROM album_tracks hr
+             WHERE hr.album_id = {album}.id AND NOT (SELECT held FROM own)),
+        hd AS MATERIALIZED (
+            SELECT cr.position, cr.name, cr.artist_id,
+                   CASE WHEN cr.position = max(cr.position) OVER ()
+                        THEN (SELECT z.join_phrase FROM cr z ORDER BY z.position DESC LIMIT 1)
+                        ELSE cr.join_phrase END AS join_phrase
+              FROM cr
+             WHERE NOT (cr.position <= COALESCE((SELECT min(z.position) FROM cr z WHERE z.join_phrase ~ ';'), -1)
+                        AND EXISTS (SELECT 1 FROM track_credits hc JOIN ht ON ht.track_id = hc.track_id
+                                     WHERE hc.artist_id = cr.artist_id AND hc.role = 'composer')
+                        AND NOT EXISTS (SELECT 1 FROM track_artists hp JOIN ht ON ht.track_id = hp.track_id
+                                         WHERE hp.artist_id = cr.artist_id)))
+        SELECT hd.position, hd.name, hd.join_phrase, hd.artist_id FROM hd
+        UNION ALL
+        SELECT NULL, COALESCE(minted.name, most.name, 'Various Artists'), '',
+               CASE WHEN minted.name IS NULL THEN most.id ELSE minted.id END
+          FROM (VALUES (1)) one
+          LEFT JOIN LATERAL (
+               SELECT ha.name, CASE WHEN hk.mbid NOT IN ({nobody}) THEN ha.id END AS id
+                 FROM album_artists hk JOIN artists ha ON ha.id = hk.artist_id
+                WHERE hk.album_id = {album}.id AND hk.role = 'primary' AND NOT (SELECT held FROM own)
+                  AND EXISTS ({DUMP_HELD_SQL}) AND NOT ({indexed})
+                ORDER BY ha.name
+                LIMIT 1) minted ON TRUE
+          LEFT JOIN LATERAL (
+               SELECT ha.id, ha.name
+                 FROM (SELECT hp.artist_id, count(*) AS n, count(*) OVER () AS several
+                         FROM track_artists hp JOIN ht ON ht.track_id = hp.track_id
+                        WHERE hp.role = 'primary' GROUP BY hp.artist_id) p
+                 JOIN artists ha ON ha.id = p.artist_id
+                WHERE p.several = 1 OR p.n * 2 > (SELECT count(*) FROM ht)
+                ORDER BY p.n DESC, ha.name
+                LIMIT 1) most ON TRUE
+         WHERE NOT EXISTS (SELECT 1 FROM hd)"""
+
+
+def album_artist(album: str) -> str:
+    """SQL expression: album_header of the albums row aliased `album` as the
+    one line its page's header reads as — what a tile, a list or a history row
+    says the album is by."""
+    return (f"(SELECT btrim(string_agg(hh.name || hh.join_phrase, '' ORDER BY hh.position)) "
+            f"FROM ({album_header(album)}) hh)")
 
 
 # The cover id of a file whose disk has no picture for it (covers.py)
@@ -758,6 +869,18 @@ ARTIST_ENGAGED_SET = """\
 # phantom shelf is read or synced for it and Last.fm is never asked of it
 # (B-410). Known by its MBID, never its name.
 VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+# All of them, whom a credit names and who are nobody: canon.match
+# .SPECIAL_PURPOSE_ARTISTS, which imports this module's importers
+# (tests/test_tile_names_db.py holds the two lists equal).
+SPECIAL_PURPOSE_MBIDS = (
+    VARIOUS_ARTISTS_MBID,                      # and in brackets:
+    "f731ccc4-e22a-43af-a747-64213329e088",    # anonymous
+    "33cf029c-63b0-41a0-9855-be2a3665fb3b",    # data
+    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",    # dialogue
+    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",    # no artist
+    "9be7f096-97ec-4615-8957-8d40b5dcbc41",    # traditional
+    "125ec42a-7229-4250-afc5-e057484327fe",    # unknown
+)
 ARTIST_VARIOUS = f"""EXISTS (SELECT 1 FROM artist_mbids vam
                  WHERE vam.artist_id = a.id AND vam.mbid = '{VARIOUS_ARTISTS_MBID}'::uuid)"""
 

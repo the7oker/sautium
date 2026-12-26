@@ -7968,8 +7968,6 @@
       : `<div class="album-hero-fallback"
             style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
 
-    const artistName = d.artist ? d.artist.name : '';
-    const artistId = d.artist ? d.artist.id : '';
     const editions = d.editions || [];
     // Reuse the artist discography's album-tile (104×104) so the Editions shelf
     // matches that screen exactly — both render under .detail-screen .h-scroll.
@@ -7999,9 +7997,7 @@
       </div>
       <div class="album-meta-block">
         <h1 class="album-title-line">${escapeHtml(d.name || '')}</h1>
-        ${artistName ? `<button class="album-artist-line"
-                                style="background:none;border:0;padding:0;cursor:pointer;text-align:left;"
-                                data-artist-id="${escapeHtml(artistId)}">${escapeHtml(artistName)}</button>` : ''}
+        ${albumCreditHtml(d.credit)}
         <div class="album-meta-row">
           <span class="am-dur" style="margin-left: 0;">${editions.length} editions</span>
         </div>
@@ -8015,9 +8011,8 @@
 
     screen.querySelector('[data-action="back"]')
       .addEventListener('click', () => goBack());
-    const artistBtn = screen.querySelector('[data-artist-id]');
-    if (artistBtn) artistBtn.addEventListener('click', () =>
-      navigateToEntity('artist', artistBtn.getAttribute('data-artist-id')));
+    screen.querySelectorAll('[data-artist-id]').forEach(el =>
+      el.addEventListener('click', () => navigateToEntity('artist', el.dataset.artistId)));
     screen.querySelectorAll('.h-scroll [data-album-id]').forEach(el =>
       el.addEventListener('click', () =>
         navigateToEntity('album', el.getAttribute('data-album-id'))));
@@ -8109,6 +8104,18 @@
       </div>`;
   }
 
+  // The artist a run of a session's rows need not name, its album's header
+  // (`credit`) having said it: the header's one name, or one of several where
+  // he is behind every row of the run (the album page's rule for its own rows,
+  // albums._PEOPLE_SQL; one row is no repetition). Null: every row names its
+  // artist — under "Various Artists" too, so no list of titles stands bare.
+  function headerArtist(credit, tracks) {
+    if (credit.length === 1) return credit[0].id;
+    const id = tracks[0].artist_id;
+    return tracks.length > 1 && tracks.every(t => t.artist_id === id)
+      && credit.some(c => c.id === id) ? id : null;
+  }
+
   // Listening-history session detail. Modelled on renderAlbum's
   // .detail-screen — the same hero / title / artist / meta / actions /
   // tracklist anatomy — but the context comes from the snapshot's CONTENT,
@@ -8152,10 +8159,8 @@
                             && anyPhantom && !anyOwned) ? d.origin_album_id : null;
     if (phantomAlbumId) screen.dataset.phantomAlbumId = phantomAlbumId;
 
-    // Album groups = consecutive runs of slots queued from one album. A
-    // group's artist is whoever is behind at least half its rows; a row by
-    // anyone else (a guest, one name on a compilation) says so under its
-    // title, so a many-artist session never shows a bare list of titles.
+    // Album groups = consecutive runs of slots queued from one album, each
+    // under whom the album is by, as its own page says (`credits`).
     const groups = [];
     for (const t of tracksList) {
       const albumId = t.album_id || null;
@@ -8164,15 +8169,8 @@
       else groups.push({ albumId, title: t.album_title || '', tracks: [t] });
     }
     for (const g of groups) {
-      const tally = new Map();
-      for (const t of g.tracks) {
-        if (!t.artist_id) continue;
-        const e = tally.get(t.artist_id) || { id: t.artist_id, name: t.artist, n: 0 };
-        e.n += 1;
-        tally.set(t.artist_id, e);
-      }
-      const top = [...tally.values()].sort((a, b) => b.n - a.n)[0];
-      g.artist = (top && top.n * 2 >= g.tracks.length) ? top : null;
+      g.credit = d.credits[g.albumId] || [];
+      g.artistId = headerArtist(g.credit, g.tracks);
     }
     const albumIds = [...new Set(tracksList.map(t => t.album_id).filter(Boolean))];
     const singleAlbumId = albumIds.length === 1 ? albumIds[0] : null;
@@ -8184,8 +8182,7 @@
     // The artist a row is measured against: its run's when grouped, the
     // session's own (whoever is behind at least half the rows) when flat.
     const top = artists[0];
-    const sessionArtist = (top && top.track_count * 2 >= tracksList.length)
-      ? { id: top.id, name: top.name } : null;
+    const sessionArtist = (top && top.track_count * 2 >= tracksList.length) ? top.id : null;
 
     const out = sessionOut(d);
     const trackParts = [];
@@ -8196,15 +8193,15 @@
           <button class="disc-header session-album-header" type="button"
                   data-album-id="${escapeHtml(g.albumId)}">
             <span class="sah-title">${escapeHtml(g.title)}</span>
-            ${g.artist ? `<span class="sah-artist">${escapeHtml(g.artist.name)}</span>` : ''}
+            <span class="sah-artist">${escapeHtml(albumCreditText(g.credit))}</span>
             <span class="sah-chevron" aria-hidden="true">›</span>
           </button>`);
       }
-      const ref = grouped ? g.artist : sessionArtist;
+      const ref = grouped ? g.artistId : sessionArtist;
       for (const t of g.tracks) {
         n += 1;
         const line = [
-          (t.artist && !(ref && ref.id === t.artist_id)) ? t.artist : null,
+          (t.artist && ref !== t.artist_id) ? t.artist : null,
           (!grouped && albumIds.length > 1) ? t.album_title : null,
         ].filter(Boolean).join(' · ');
         const artistLine = line

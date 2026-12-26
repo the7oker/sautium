@@ -856,7 +856,16 @@ compilations, features and collaborations work without nullable FKs.
 **`album_credits`** (since 2026-12-07, ALBUM-CREDITS-1, B-278; delta 092):
 the credit of an OWNED album's release group, name by name — as credited,
 its join, the MusicBrainz artist (which namesake), the local artist —
-read by the album page's artist line and its "Artists on this album" row.
+read by the album page's artist line, its "Artists on this album" row and,
+since 2026-12-26, everything else that names the album: one piece of SQL,
+`sql_queries.album_header` (name by name) and `album_artist` (one line),
+says whom an album is by on its page, its editions' page, every tile, a
+Listening-history card and its page's album headers (TILE-NAME-1, B-674:
+tiles had named the artist on most tracks, so a compilation stood under
+whoever had two of them). A track keeps its own artists everywhere.
+While a load of the dump builds `uq_mb_release_group_gid` on its new
+`mb_release_group`, an album not owned is by its own primary artist
+(`album_artists`): the credit would cost a scan of the table an album.
 It is no identity: nothing it does writes `track_artists`, a track's id or
 a binding. A name resolves to the artist its MBID is bound to, else a
 performer of the album whose name it is (the credited spelling or

@@ -16,11 +16,13 @@ Output order matches the input ID order; rows for unknown IDs are
 silently dropped (logged at debug level by the caller if needed).
 """
 
+from typing import Optional
+
 from db_pool import db_query
 from playback.manager import active_hqp_endpoint
 from playback.queue import reach_params
-from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_away, best_rip_order, loose_artist,
-                         owned_rank, song_count)
+from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_artist, album_away, album_header,
+                         best_rip_order, loose_artist, owned_rank, song_count)
 
 
 def hydrate_artists(artist_ids: list[str]) -> list[dict]:
@@ -71,21 +73,7 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
                al.title AS album,
                al.release_year AS year,
                al.cover_url,
-               -- primary artist: owned credit via owned_files, else (phantom) via album_tracks
-               COALESCE(
-                 (SELECT a.name FROM artists a
-                  JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                  JOIN tracks t ON t.id = ta.track_id
-                  JOIN owned_files mf ON mf.track_id = t.id
-                  JOIN album_variants av ON av.id = mf.album_variant_id
-                  WHERE av.album_id = al.id
-                  GROUP BY a.id, a.name ORDER BY COUNT(*) DESC LIMIT 1),
-                 (SELECT a.name FROM artists a
-                  JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                  JOIN album_tracks atr ON atr.track_id = ta.track_id
-                  WHERE atr.album_id = al.id
-                  GROUP BY a.id, a.name ORDER BY COUNT(*) DESC LIMIT 1)
-               ) AS artist,
+               {album_artist('al')} AS artist,
                (SELECT mf2.cover_id::text
                 FROM media_files mf2
                 JOIN album_variants av2 ON av2.id = mf2.album_variant_id
@@ -111,6 +99,23 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
     """, {"ids": list(album_ids), **reach_params()})
     by_id = {r["album_id"]: r for r in rows}
     return [by_id[aid] for aid in album_ids if aid in by_id]
+
+
+def album_headers(album_ids: list[str], artists: Optional[dict] = None) -> dict:
+    """{album id: whom its page says it is by} (sql_queries.album_header):
+    [{id, name, join}], a name a row, `id` null where it opens no artist.
+    `artists`: {the credit's position: artist id} where the caller found them
+    itself (a phantom album's page, of the one album)."""
+    out: dict = {}
+    for r in db_query(f"""
+        SELECT al.id::text AS album_id, hh.position, hh.artist_id::text AS id, hh.name, hh.join_phrase
+          FROM albums al CROSS JOIN LATERAL ({album_header('al')}) hh
+         WHERE al.id = ANY(CAST(%(ids)s AS uuid[]))
+         ORDER BY al.id, hh.position
+    """, {"ids": list(album_ids)}):
+        artist = r["id"] if artists is None or r["position"] is None else artists.get(r["position"])
+        out.setdefault(r["album_id"], []).append({"id": artist, "name": r["name"], "join": r["join_phrase"]})
+    return out
 
 
 def hydrate_tracks(refs: list) -> list[dict]:

@@ -29,7 +29,7 @@ from db_pool import (
     get_conn as _get_conn,
 )
 from play_stats import listen_track_sql
-from sql_queries import live_spans, shown_cover, song_order, song_place
+from sql_queries import album_artist, live_spans, shown_cover, song_order, song_place
 from playback import tracker
 
 logger = logging.getLogger(__name__)
@@ -566,26 +566,10 @@ def _compute_session_card(cur, active: dict,
     first = snapshot[0] if snapshot else (None, None, None)
 
     if origin == "album" and active["origin_album_id"]:
-        # Source-agnostic primary artist: owned via owned_files, phantom via the
-        # canonical album_tracks list (COALESCE picks whichever the album has).
-        cur.execute("""
-            SELECT al.title,
-                   COALESCE(
-                     (SELECT a.name FROM artists a
-                      JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                      JOIN tracks t ON t.id = ta.track_id
-                      JOIN owned_files mf ON mf.track_id = t.id
-                      JOIN album_variants av ON av.id = mf.album_variant_id
-                      WHERE av.album_id = al.id
-                      GROUP BY a.id, a.name ORDER BY COUNT(*) DESC LIMIT 1),
-                     (SELECT a.name FROM artists a
-                      JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                      JOIN album_tracks atk ON atk.track_id = ta.track_id
-                      WHERE atk.album_id = al.id
-                      GROUP BY a.id, a.name ORDER BY COUNT(*) DESC LIMIT 1)
-                   ) AS artist
-            FROM albums al WHERE al.id = %s::uuid
-        """, (active["origin_album_id"],))
+        # The line under it is read again while the album is here
+        # (home._card_line); this one is what stays when it is gone
+        cur.execute(f"SELECT al.title, {album_artist('al')} AS artist FROM albums al WHERE al.id = %s::uuid",
+                    (active["origin_album_id"],))
         r = cur.fetchone()
         cover_id, cover_url = _cover_for_track(cur, first[0], first[1],
                                                active["origin_album_id"])
