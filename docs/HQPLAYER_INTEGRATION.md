@@ -1306,7 +1306,9 @@ comes after the control port answers again — so neither can end the wait.
   track, and a radio keeps it as its seed: a radio is a queue edit as any
   other and supersedes no start — only a new queue does
   (`CanonicalQueue.replaced_since`; the assistant's queue, an album's Play,
-  a session played again). Until then the radio was a new queue: begun right
+  a session played again). While HQPlayer still holds the list the queue has
+  left by such an edit, Next and Previous press the slot beside that track:
+  HQPlayer's own would move it in the old list. Until then the radio was a new queue: begun right
   after a tap, it dropped the start or cleared its entry, and stood complete
   and stopped at its first row till a Play; and a "play next" went behind
   the track before, to be passed over. On HQPlayer 6 a status that names the

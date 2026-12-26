@@ -17868,6 +17868,88 @@ def test_a_radio_begun_while_hqplayer_still_plays_the_track_before_the_tap(fake,
     _radio_plays_from(fake, mgr, b, _A.format(tapped))
 
 
+@pytest.mark.parametrize("under, protocol", [
+    ("a tap", 6),                               # HQPlayer 5 names no take: the track it leaves reads as the tap's
+    ("between two tracks", 6), ("between two tracks", 5),
+    ("between two, the stop read", 6), ("between two, the stop read", 5)])
+@pytest.mark.parametrize("word, plays", [("next", "file:///E:/Music/R/01.flac"), ("previous", None)])
+def test_a_step_in_a_radio_hqplayer_has_not_been_handed_counts_from_its_track(
+        fake, output, monkeypatch, word, plays, under, protocol):
+    """The radio keeps the track a start goes to, and HQPlayer still holds the
+    list the queue has left: Next starts the radio's first track, and Previous
+    leaves the track that comes as it is. Till 2026-12-26 HQPlayer's own went,
+    onto a row of the old list, and it played that list to its end."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _polls(fake, 2)
+    _moving_transport(fake, monkeypatch)
+    dispatch = fake._dispatch
+    if under == "a tap":
+        comes = _still_names(fake, 2)
+        assert b.select(2, "track-2")
+        _polls(fake, 1)
+    else:
+        _between_two_tracks(fake, b, read=under.endswith("read"))
+    n = len(fake.commands)
+    _a_radio(mgr)
+    if under == "a tap" and word == "next":
+        fake._dispatch = dispatch               # it takes the start pressed now
+    assert getattr(b, word)() is (True if plays else None), b.refusal()
+    if under == "a tap" and word == "previous":
+        comes()
+    _settled(fake)
+    assert not {"Next", "Previous"} & {c for c, _ in fake.commands[n:]}
+    if plays is None:
+        _radio_plays_from(fake, mgr, b, _A.format(2))
+    else:
+        assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING) and b._mirror in ("step", "tail"))
+        assert fake.playlist[fake.track - 1] == plays, (fake.playlist, fake.track)
+        assert _wait(lambda: mgr._latest_status.get("track_id") == "track-51"), mgr._latest_status
+
+
+@pytest.mark.parametrize("word, plays", [("next", 3), ("previous", 1)])
+def test_a_step_as_a_removed_track_plays_out_on_a_list_the_queue_has_left(fake, output, monkeypatch, word, plays):
+    """The removed track plays on, and HQPlayer holds an older list than the
+    queue: the slots around its place start, by a press."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    _removed_at_slot_2(mgr, b, fake)
+    go, n = _holding_ticks(monkeypatch), len(fake.commands)
+    try:
+        b.lose_mirror("HQPlayer holds what Sautium left there", by="behind")
+        assert getattr(b, word)() is True, b.refusal()
+    finally:
+        go.set()
+    _settled(fake)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING)
+                    and fake.playlist[fake.track - 1] == _A.format(plays)), (fake.playlist, fake.track)
+    assert not {"Next", "Previous"} & {c for c, _ in fake.commands[n:]}
+
+
+def test_a_next_that_waits_its_turn_behind_a_radios_clear_stays_out_of_the_old_list(fake, output, monkeypatch):
+    """Next is pressed as the radio's clear goes, under a tap Status does not
+    name yet: its turn come, the queue has left HQPlayer's list, and it counts
+    from the radio's track — the only one the queue holds by then."""
+    mgr, b = output
+    _moving_transport(fake, monkeypatch)
+    comes = _still_names(fake, 2)
+    assert b.select(2, "track-2")
+    _polls(fake, 1)
+    n, said = len(fake.commands), []
+    pressed = threading.Thread(target=lambda: said.append(b.next()), daemon=True)
+
+    def rotates():
+        pressed.start()
+        assert _wait(lambda: len(_link().lock._waiting) == 1, timeout=5)
+    mgr.clear_for_radio(rotates, station=lambda: None)
+    pressed.join(10)
+    mgr.append([_item(f"E:/Music/R/0{i}.flac", 50 + i) for i in (1, 2)])
+    assert said == [None] and "Next" not in [c for c, _ in fake.commands[n:]], said
+    comes()
+    _radio_plays_from(fake, mgr, b, _A.format(2))
+
+
 def test_a_radio_right_behind_a_dsp_change_leaves_it_its_resume(fake, output):
     """A filter change stops HQPlayer, which played track 1 at second 42; the
     radio waits its turn behind it and comes before the change's resume went.

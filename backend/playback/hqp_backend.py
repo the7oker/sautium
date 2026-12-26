@@ -1864,6 +1864,10 @@ class HqpBackend(PlayerBackend):
         # after it. Until HQPlayer plays or pauses again, or was restarted
         # (_start_on_its_way)
         self._unheard: Optional[tuple] = None
+        # HQPlayer's own advance a radio's clear read before any tick did
+        # (_heads_for): the item it played, which that clear took from the
+        # queue, and the one it moves on to, which the radio kept
+        self._went_on: Optional[tuple] = None
         # The entry the reconverge found HQPlayer on with no place in the
         # queue to go on from (_stands): it stays due till HQPlayer leaves it
         self._stands_on: Optional[tuple] = None
@@ -4310,9 +4314,10 @@ class HqpBackend(PlayerBackend):
     def _moves_on_to(self, playing: Optional[tuple]) -> Optional[QueueItem]:
         """The slot after the one HQPlayer played (`playing`, as _playing says
         it), found by its item in the queue as it stands (a removal before it
-        moves the entries): only a mirror — the whole playlist, its tail from
-        the entry read, or one left "behind" the queue meanwhile — names the
-        entry it moves on to."""
+        moves the entries) — or, a radio's clear having taken that one, the
+        slot it kept (_went_on): only a mirror — the whole playlist, its tail
+        from the entry read, or one left "behind" the queue meanwhile — names
+        the entry it moves on to."""
         if playing is None or playing[1] is None or (
                 self._mirror not in ("step", "tail") and (self._mirror, self._lost_by) != ("lost", "behind")):
             return None
@@ -4321,6 +4326,9 @@ class HqpBackend(PlayerBackend):
         passing = self._passing
         if index is None and passing is not None and passing.item is playing[1]:
             index = self._out_at(passing, layout.items)     # the node's own removal played out
+        went = self._went_on
+        if index is None and went is not None and went[0] is playing[1]:
+            return went[1]
         return self._queue.item_at(layout.held(index + 1)) if index is not None else None
 
     def _unexplained_take(self, status) -> bool:
@@ -5017,14 +5025,16 @@ class HqpBackend(PlayerBackend):
         standing, in words — or None: it has one. Another controller plays
         through HQPlayer (_taken), or HQPlayer rests on a playlist not ours
         (_rests_on_another), or on an older queue the node left there
-        (_judge_mirror), with no entry of the queue read (`last`) — a mirror
-        left behind while a start is on its way has that start's
-        (_start_behind)."""
+        (_judge_mirror), with no entry of the queue read (`last`) — there one
+        the queue holds no more is none, but a mirror left behind while a
+        start is on its way has that start's (_start_behind), and the node's
+        own removal playing out its place (_Passing)."""
         if self._taken():
             return f"another app is playing through {self.label} — Play takes it back"
-        rests = self._rests_on_another() or (
-            (self._mirror, self._lost_by) == ("lost", "behind") and self._start_behind() is None)
-        if rests and (last is None or last.item is None):
+        read = last.item if last is not None else None
+        if (self._rests_on_another() and read is None) or (
+                self._left_behind() and self._start_behind() is None and self._passing is None
+                and self._queue.index_of(read) is None):
             return f"{self.label} holds a playlist from elsewhere — Play replaces it with this queue"
         return None
 
@@ -6529,6 +6539,7 @@ class HqpBackend(PlayerBackend):
             before, played = self._before or (None, None)
             if at is None and now is not None and before is not None and self._goes_on(before, now):
                 at = (self._moves_on_to(played),)
+                self._went_on = (played[1], at[0]) if at[0] is not None else None
         return self._queue.index_of(at[0]) if at is not None and at[0] is not None else None
 
     def _start_under_way(self) -> bool:
@@ -6584,15 +6595,24 @@ class HqpBackend(PlayerBackend):
         looked for in (_stands_on)."""
         return status.track_serial, status.track_index, status.uri, self._queue.version
 
+    def _left_behind(self) -> bool:
+        """Is HQPlayer's playlist one the queue has left (lose_mirror,
+        "behind")?"""
+        return (self._mirror, self._lost_by) == ("lost", "behind")
+
     def _start_behind(self) -> Optional[QueueItem]:
         """The queue item of the start a mirror lost "behind" waits for: what
-        a word has to count from while HQPlayer stands on no entry — or None:
-        none that is known, as on an older queue HQPlayer goes on with."""
-        if (self._mirror, self._lost_by) != ("lost", "behind"):
+        a word has to count from while HQPlayer stands on no entry, or still
+        names the one it leaves — or None: none that is known, or that the
+        queue holds, as on an older queue HQPlayer goes on with."""
+        if not self._left_behind():
             return None
-        att = self._attempt
+        att, went, before = self._attempt, self._went_on, self._before
         target = att.target if att is not None else self._unheard
-        return target[0] if target is not None else None
+        if (target is None and went is not None and before is not None
+                and before[1] is not None and before[1][1] is went[0]):
+            target = (went[1], 0.0)     # HQPlayer's own advance no tick has read yet
+        return target[0] if target is not None and self._queue.index_of(target[0]) is not None else None
 
     def _start_is_this_play(self, n: Optional[int]) -> bool:
         """A Play numbered `n` (None: a held one carried out), its turn come:
@@ -7026,7 +7046,8 @@ class HqpBackend(PlayerBackend):
         (drift: _edited), with no entry of ours read — and no spot stands,
         nothing is sent, said in words: the queue has no place to count
         from. On a mirror left behind the queue while a start is on its way
-        they count from that start's slot (_start_behind). Otherwise
+        they count from that start's slot (_start_behind), and HQPlayer's own
+        never goes: it would move it in a list the queue has left. Otherwise
         HQPlayer's own Next or Previous — onto the entry beside, the slot it holds beside — a start
         taken that spends a spot, judged from the entry HQPlayer's status
         names as the word's turn comes (_here); at either end of the queue
@@ -7096,16 +7117,17 @@ class HqpBackend(PlayerBackend):
             # nothing sent
             self._local.refusal = theirs
             return False
-        passing = self._passing
-        if by < 0 and passing is not None:
+        passing, start = self._passing, self._start_behind()
+        if passing is not None and start is None and (by < 0 or self._left_behind()):
             # The node's own removal plays out: HQPlayer's own Previous would
             # land on the entry before it with the removed one still behind
-            # that — the slot before its place starts, as a press
+            # that — the slot before its place starts, as a press; and the one
+            # after it does, on a list the queue has left
             at = self._out_at(passing, layout.items)
-            t = self.beside(layout.items, at - by, by)
+            t = self.beside(layout.items, at + 1 if by < 0 else at, by)
             if t is None:
                 self.poke()
-                return None                     # the queue's head: nowhere to go
+                return None                     # that end of the queue: nowhere to go
             target = layout.items[t - 1]
             if layout.entry(t) is None:
                 # a slot before it HQPlayer was never handed, as `near` below
@@ -7113,7 +7135,7 @@ class HqpBackend(PlayerBackend):
                     return self._park(target, 0, _PENDING)
                 self._move_mirror("lost", by="press")
             return self._press(target, 0)
-        reading = ((last.item if last is not None else None) or self._start_behind()
+        reading = ((start or (last.item if last is not None else None))
                    if self._mirror != "step" else None)
         index = self._queue.index_of(reading) if reading is not None else None
         if index is not None:
@@ -7152,7 +7174,7 @@ class HqpBackend(PlayerBackend):
             # dropped and wait for them: the start waits here, as a tap's
             return self._park(beside, 0, token)
 
-        ended, tap = False, None
+        ended, tap, left = False, None, False
 
         def step(h: HQPlayerClient) -> Optional[str]:
             # Watched, as its turn comes, only where HQPlayer has an entry
@@ -7161,7 +7183,10 @@ class HqpBackend(PlayerBackend):
             # its last entry (B-464) — and a slot beside that HQPlayer holds
             # no entry for, or whose bytes are away, is tapped once the
             # sequence is over
-            nonlocal ended, tap
+            nonlocal ended, tap, left
+            left = self._left_behind()
+            if left:
+                return None             # as this waited its turn: decided anew
             now = self._layout()
 
             def plain(at: int) -> bool:
@@ -7196,6 +7221,8 @@ class HqpBackend(PlayerBackend):
         refusal = self._cmd(step, "transport")
         if refusal is not None:
             logger.warning("HQPlayer did not take %s: %s", name, diag.redact_text(refusal))
+        if left:
+            return self._step(by, name, send)
         at = self._queue.index_of(tap) if tap is not None else None
         if at is not None:
             return self.select(at, tap.track_id)
@@ -9604,6 +9631,9 @@ class HqpBackend(PlayerBackend):
             if reads and reads != at:
                 passing = _Passing(self._queue.item_at(reads), (), now.track_serial, Entry.read(now), asked)
             if starts is not None and reads != at:
+                # Lost before a word that waits its turn is decided: none goes
+                # into the list the queue has left
+                self.lose_mirror("a radio began with a start on its way", by="behind")
                 return True, now, None, True
             return (_hqp_safe(self._link, lambda c: c.playlist_clear(), "PlaylistClear"), now,
                     reads if passing is None else None, False)
@@ -9632,8 +9662,8 @@ class HqpBackend(PlayerBackend):
             with self._passing_lock:
                 self._passing = passing
         if behind:
-            self.lose_mirror("a radio began with a start on its way", by="behind")
-        elif cleared is None:
+            return True, at
+        if cleared is None:
             # HQPlayer clears once its silence is over: the radio goes on, and
             # HQPlayer gets the queue back once it answers again
             self.lose_mirror("HQPlayer did not answer the radio's clear")
