@@ -19675,6 +19675,31 @@ def test_a_status_from_before_a_step_does_not_say_what_the_step_did(
         assert took == [slot] and "Play" not in [c for c, _ in fake.commands[n:]], took
 
 
+@pytest.mark.parametrize("read", [False, True], ids=["at once", "a status later"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_step(fake, output, step, slot, read):
+    """Paused on track 2 the person presses Next onto a track of another
+    sample rate, starts the radio and presses Play, and HQPlayer comes out of
+    the stop between the two paused: the Play goes then, that track with the
+    radio behind it. Until it was kept on this road too it was taken for the
+    Next and lost."""
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    _paused_on(fake, mgr, b, 2)
+    _another_rate(fake, slot, polls=1000)
+    assert getattr(b, step)()
+    if read:
+        _polls(fake, 1)
+    _a_radio(mgr)
+    assert b.play()
+    with fake._lock:
+        if fake._advancing is not None:             # the build ends, on a pause
+            fake._advancing, fake.track, fake.position = None, slot, 0.0
+            fake.state = int(PlaybackState.PAUSED)
+    _settled(fake)
+    _radio_plays_from(fake, mgr, b, _A.format(slot))
+
+
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
 def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_asked_for(
         fake, output, monkeypatch, step, slot):

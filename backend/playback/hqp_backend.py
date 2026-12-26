@@ -6525,7 +6525,7 @@ class HqpBackend(PlayerBackend):
                 self._went_on = (played[1], at[0]) if at[0] is not None else None
         return self._queue.index_of(at[0]) if at is not None and at[0] is not None else None
 
-    def _start_under_way(self) -> bool:
+    def _start_under_way(self, play: Optional[int] = None) -> bool:
         """Is a start under way? One a play press or a queue mutation holds,
         and sends once it stands (pressing) — a Pause or a Stop they hold, or
         a newer word that superseded their start, leaves none; else the
@@ -6534,12 +6534,13 @@ class HqpBackend(PlayerBackend):
         (diag.Attempt.under_way) — never while another controller holds
         HQPlayer (_taken): its start superseded the node's, whose attempt
         still waits out its window, and a Play then was swallowed as that
-        start while the other app played on."""
+        start while the other app played on. `play`: the number of a Play
+        that is that start then, kept with the attempt (_plays_on)."""
         pressed = self.pressing()
         if pressed is not None:
             return bool(pressed)
         att = self._attempt
-        return att is not None and att.under_way() and not self._taken()
+        return att is not None and not self._taken() and att.under_way(play=play)
 
     def _start_on_its_way(self) -> bool:
         """Is a start on its way into an HQPlayer read stopped just now? One
@@ -7479,7 +7480,8 @@ class HqpBackend(PlayerBackend):
             # it (a removal that played out), never played as it stands
             self._local.refusal = "the queue is empty"
             return False
-        if not self._link.word_waiting() and self._start_under_way():
+        if not self._link.word_waiting() and self._start_under_way(
+                play=self._link.reserve() if word is None else word.n):
             # A press is never behind the command lock: decided as it is
             # asked, unless a word asked before it still waits its turn there
             return True
