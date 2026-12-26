@@ -2337,16 +2337,6 @@ class SyncServer:
             ssl_ctx = get_server_ssl_context()
         except Exception as e:
             raise NoListener(f"the peer surface's TLS setup failed, so it opens no listener: {e}") from e
-        try:
-            def _prep():
-                with self._db() as conn:
-                    from desktop.p2p import gate_pool, identity_registry
-                    identity_registry.ensure_schema(conn)
-                    contact_log.ensure_schema(conn)
-                    gate_pool.ensure_schema(conn)
-            await asyncio.get_event_loop().run_in_executor(None, _prep)
-        except Exception as e:
-            logger.warning(f"peer schema init failed: {e}")
         self._contact_log.start()
         try:
             await asyncio.get_event_loop().run_in_executor(None, self._price().calibrate_w)

@@ -722,6 +722,49 @@ def test_a_new_order_while_a_tap_waits_for_its_stream_leaves_the_tap(fake, lane,
         b.shutdown()
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["lands", "fails"])
+@pytest.mark.parametrize("at_hqplayer", ["playing", "stopped"])
+def test_a_radio_begun_while_a_tap_waits_for_its_stream_keeps_its_track(fake, lane, monkeypatch, at_hqplayer, fails):
+    """A tap on a streamed slot waits for its bytes ("loading") and the radio
+    begins: the tapped track is its seed. What HQPlayer plays meanwhile plays
+    out as the node's own, nothing behind it, and the tapped track starts as
+    its bytes land, the radio behind it — or the radio, where its stream
+    fails. Till 2026-12-26 the wait was taken for lost to another app, and
+    nothing ever started."""
+    prov, _proxy = lane
+    items = [_item(f"E:/Music/A/0{i}.flac", i) for i in (1, 2)] + [_streamed(3), _item("E:/Music/A/04.flac", 4)]
+    if at_hqplayer == "playing":
+        mgr, b = _playing((lane, monkeypatch), fake, monkeypatch, items)
+    else:
+        mgr = _manager(lane, monkeypatch, items)
+        with fake._lock:
+            fake.state, fake.track = int(PlaybackState.STOPPED), 1
+        b = _attach(mgr)
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped")
+    try:
+        assert b.select(3, "stream-3")
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"), mgr._latest_status
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        assert mgr.append([_item("E:/Music/R/01.flac", 51)]) == 1
+        fake.world.reads(4)
+        assert (mgr._latest_status.get("state"), mgr._latest_status.get("track_index")) == ("loading", 1), (
+            mgr._latest_status)
+        if at_hqplayer == "playing":
+            assert fake.state == int(PlaybackState.PLAYING) and fake.playlist == ["file:///E:/Music/A/01.flac"]
+        if fails:
+            prov.fails.add("stream-3")
+        prov.land("stream-3")
+        plays = "/R/01.flac" if fails else "/preview/"
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and 1 <= fake.track <= len(fake.playlist)
+                     and plays in fake.playlist[fake.track - 1] and b._mirror == "step", timeout=20), (
+            fake.state, fake.track, fake.playlist, b._mirror)
+        assert fake.playlist[-1] == "file:///E:/Music/R/01.flac"
+        assert [it.track_id for it in mgr.queue.snapshot()] == ["stream-3", "track-51"]
+    finally:
+        prov.land("stream-3")
+        b.shutdown()
+
+
 @pytest.mark.parametrize("road", ["reach_changed", "rebind_files"])
 def test_a_tap_that_waits_for_a_stream_goes_on_its_file_once_that_is_here_again(fake, lane, monkeypatch, road):
     """Track 3's folder is away: it opens as a stream still to come, and a tap

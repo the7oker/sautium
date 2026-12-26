@@ -62,6 +62,12 @@ FETCH_WINDOW_S = 5.0   # an http hand-over HQPlayer has not fetched by then neve
 # DSD256 on a laptop's CPU: 5–7 s, the port answering no Status meanwhile —
 # observed 2026-10-03; the WSL2 hop flaps for seconds while music plays on).
 START_LIMIT_S = 60.0
+# A status asked this soon after a start's first command that says paused, on
+# the take from before it, is no word of the start yet (Attempt._paused):
+# Desktop's first answers after its own Next, within a quarter second, are half
+# the entry before's (playback.hqp_backend._runs_on). The poller's next read,
+# a second on, is past it
+UNSAID_S = 1.0
 # HQPlayer's own advance onto an entry of another rate: at the end of the one
 # before it stops on no entry (track 0, its track_serial one more), plays out
 # the tail, then builds the next entry or refuses it — the tail up to 1.71 ×
@@ -93,6 +99,7 @@ LOG_LINES = 200
 
 HTTP_MODES = frozenset({"stream", "cut", "transcode", "preview"})
 TRANSPORT = frozenset({"Play", "SelectTrack", "Next", "Previous"})
+ON_AN_ENTRY = frozenset({"playing", "paused"})
 STEP_COMMANDS = TRANSPORT | {"Stop", "Pause", "Seek", "PlaylistClear", "PlaylistRemove"}
 # Sent from outside an attempt's own intent, these end it: the owner moved on
 # — a stop or a pause, a DSP change (HQPlayer may stop the transport for its
@@ -235,11 +242,11 @@ class Attempt:
     # None where HQPlayer names none (HQPlayer 5). A start HQPlayer has yet
     # to take leaves it so (_yet_to_take)
     serial_before: Optional[int] = None
-    # HQPlayer played an entry as the command was sent — the same latest
-    # status before it — as before HQPlayer's own advance: a stop with the
-    # serial moved is then the tail of that entry and the build of the next
-    # (_stopped_after_take)
-    from_playing: bool = False
+    # HQPlayer stood on an entry, playing or paused, as the command was sent
+    # — the same latest status before it — as before HQPlayer's own advance:
+    # a stop with the serial moved is then the tail of that entry and the
+    # build of the next (_stopped_after_take)
+    from_entry: bool = False
     # When its own Stop before its start went (its bytes): a status asked
     # before it says nothing of what the start goes to (_before_command)
     stop_sent: Optional[float] = None
@@ -247,6 +254,10 @@ class Attempt:
     # and the second it starts at — its start's own, or the entry HQPlayer's
     # own advance moves on to, from 0
     target: Optional[tuple] = None
+    # The number of a person's Play, or a tap, taken for this start, a Next or
+    # a Previous (under_way): kept until HQPlayer plays, and sent where it
+    # stays paused instead (play_due)
+    play: Optional[int] = None
     # A start that took HQPlayer back from another controller, which held it
     # as the start was asked for — a play press, a new queue played
     # (playback.hqp_backend._press, replace_queue): a Stop the node did not
@@ -271,7 +282,7 @@ class Attempt:
             if command == "Stop" and not o.failed and self.t0 is None:
                 # Its own Stop before its start (a new queue's, a play
                 # press's): the start goes to a stopped HQPlayer
-                self.from_playing = False
+                self.from_entry = False
                 self.stop_sent = o.sent or o.ts
             if command in TRANSPORT and self.t0 is None:
                 self.t0 = o.ts
@@ -316,14 +327,16 @@ class Attempt:
         no tick of the attempt: it says what HQPlayer held before the
         command, which another thread may send between the poller's
         questions — its track_serial is the one before (serial_before), and
-        whether it played (from_playing). The attempt's own sequence may
-        hand it the status it read before its command, too."""
+        whether it stood on an entry (from_entry). The attempt's own sequence
+        may hand it the status it read before its command, too."""
         with _lock:
             if meter is not None:
                 self.meter, self.meter_at = _since(meter, self.started), read_at
             if self._before_command(status, state, read_at):
                 return
             self.ticks.append(tick_of(status, state, read_at))
+            if state == "playing":
+                self.play = None
             follower = self.follower
         if follower is not None:
             follower.wake()
@@ -339,7 +352,7 @@ class Attempt:
     def _before_command(self, status, state: str, read_at: float) -> bool:
         """Was the status asked for at `read_at` asked before t0? Kept then
         as what HQPlayer held before the command (serial_before,
-        from_playing). The link carries one request at a time from its bytes
+        from_entry). The link carries one request at a time from its bytes
         to its answer (HqpLink._take): bytes that went before the command's
         outcome went before the command's own. Called under _lock."""
         if self.t0 is not None and read_at >= self.t0:
@@ -347,7 +360,7 @@ class Attempt:
         if status.track_serial is not None:
             self.serial_before = status.track_serial
         if self.stop_sent is None or read_at > self.stop_sent:
-            self.from_playing = state == "playing"
+            self.from_entry = state in ON_AN_ENTRY
         return True
 
     def stopped_at_start(self) -> bool:
@@ -362,7 +375,7 @@ class Attempt:
         with _lock:
             # An advance stops by its first tick: HQPlayer decides after its tail
             if (self.stop_asked or self.t0 is None or self.advance is not None or not self.ticks
-                    or started(self.ticks, None, self.meter, self.take, self.seeks)
+                    or started(self._of_its_own(), None, self.meter, self.take, self.seeks)
                     or self._yet_to_take()):
                 return False
             last = self.ticks[-1]
@@ -415,16 +428,17 @@ class Attempt:
         window — an advance's deadline — and past it a start HQPlayer is
         still making (see START_LIMIT_S) — judged before the audio leaves, a
         play that initialises for seven seconds read as nothing explaining
-        it."""
+        it. Before either, one HQPlayer never answered (_unanswered)."""
         with _lock:
             if self.end is not None:
                 return self.end
             if self.t0 is None:
                 return None
-            if now < (self.advance["deadline"] if self.advance else self.t0 + OBSERVE_S):
-                return None
-            if now < self.t0 + START_LIMIT_S and self._starting():
-                return None
+            if not self._unanswered():
+                if now < (self.advance["deadline"] if self.advance else self.t0 + OBSERVE_S):
+                    return None
+                if now < self.t0 + START_LIMIT_S and self._starting():
+                    return None
             self.end = "window"
             return self.end
 
@@ -435,10 +449,13 @@ class Attempt:
         it plays, or a state its SDK does not name (Embedded said 5 while it
         started a play), or it has yet to take the start (_yet_to_take: a
         build it answers through). Refused or closed is HQPlayer away, judged
-        at the window. Called under _lock."""
-        if started(self.ticks, self._serial(), self.meter, self.take, self.seeks):
+        at the window; an entry it left still named by then, a start it never
+        made. Called under _lock."""
+        ticks = self._of_its_own()
+        if (started(ticks, self._serial(), self.meter, self.take, self.seeks)
+                or (self.ticks and (not ticks or ticks[-1] is not self.ticks[-1]))):
             return False
-        last_tick = self.ticks[-1] if self.ticks else None
+        last_tick = ticks[-1] if ticks else None
         last_miss = self.misses[-1] if self.misses else None
         if last_miss is not None and (last_tick is None or last_miss["ts"] > last_tick["ts"]):
             return last_miss.get("silent", False)
@@ -447,6 +464,21 @@ class Attempt:
             return True
         return last_tick is not None and (last_tick["state"] in ("playing", "unknown")
                                           or self._yet_to_take())
+
+    def _unanswered(self) -> bool:
+        """HQPlayer never answered this start's last command — the wait ran
+        out, or its connection ended — and answers again: stopped, or playing
+        on what it played, nothing of the start played and its take not
+        moved. No answer is to come, so no press waits for this start any
+        more: the next one makes it anew. HQPlayer may build it all the same,
+        which is what any start whose window ran out leaves
+        (HqpBackend._unheard). Called under _lock."""
+        sent = [s for s in self.steps if s["command"] in TRANSPORT]
+        last, own = self.ticks[-1] if self.ticks else None, self._of_its_own()
+        return (bool(sent) and sent[-1]["result"] == "lost" and last is not None
+                and last["ts"] >= sent[-1]["ts"] and last["state"] in ("stopped", "playing")
+                and last.get("serial") == self.serial_before
+                and not any(t["state"] == "playing" for t in own))
 
     def _yet_to_take(self) -> bool:
         """Has HQPlayer yet to take this play's start — one it was sent as a
@@ -461,7 +493,7 @@ class Attempt:
         last = self.ticks[-1] if self.ticks else None
         return (self.advance is None and last is not None and last["state"] == "stopped"
                 and self.serial_before is not None and last.get("serial") == self.serial_before
-                and not any(t["state"] == "playing" for t in self.ticks)
+                and not any(t["state"] == "playing" for t in self._of_its_own())
                 and any(s["command"] in ("Play", "SelectTrack") for s in self.steps))
 
     def _stopped_after_take(self) -> bool:
@@ -470,18 +502,20 @@ class Attempt:
         it plays the take — a status past serial_before: the entry it played
         before the command is none of it — or, sent to a stopped HQPlayer,
         once the serial moved: it moves it as it takes a start there or
-        refuses one. From an entry it played, a stop with the serial moved
-        and nothing of the take played is HQPlayer between the two — the tail
-        of the one before, then the build of the next, as on its own advance
-        (from_playing) — and the attempt's own close ends it. Called under
-        _lock."""
+        refuses one. From an entry it played or paused on, a stop with the
+        serial moved and nothing of the take played is HQPlayer between the
+        two — the tail of the one before, then the build of the next, as on
+        its own advance (from_entry) — and the attempt's own close ends it.
+        Till 2026-12-26 one from a pause was read as its refusal: a Play
+        pressed there went to an HQPlayer on no entry, which starts its list
+        from the top. Called under _lock."""
         last = self.ticks[-1] if self.ticks else None
         if last is None or last["state"] != "stopped":
             return False
         if any(t["state"] == "playing" and (self.serial_before is None or t.get("serial") != self.serial_before)
                for t in self.ticks):
             return True
-        return (not self.from_playing and self.serial_before is not None
+        return (not self.from_entry and self.serial_before is not None
                 and last.get("serial") not in (None, self.serial_before))
 
     def snapshot(self) -> dict:
@@ -494,7 +528,7 @@ class Attempt:
                    "steps": copy.deepcopy(self.steps), "adds": copy.deepcopy(self.adds),
                    "ticks": copy.deepcopy(self.ticks), "misses": list(self.misses),
                    "seeks": list(self.seeks), "serial_before": self.serial_before,
-                   "from_playing": self.from_playing}
+                   "from_entry": self.from_entry}
             if self.advance is not None:
                 out["advance"] = dict(self.advance)
             if self.taken_back:
@@ -503,31 +537,57 @@ class Attempt:
                 out["held_paused"] = True
             return out
 
+    def play_due(self) -> Optional[int]:
+        """The Play taken for this start (under_way), once, where HQPlayer
+        stands paused instead: a paused HQPlayer may move at its own Next or
+        Previous and stay paused, or play — its Status says."""
+        with _lock:
+            n = self.play if self._paused() else None
+            if n is not None:
+                self.play = None
+            return n
+
+    def _paused(self) -> bool:
+        """Does HQPlayer, as its latest tick read it, stand paused — a Pause
+        made in its own window, a Next it took and stays paused at: no start?
+        Not said yet by a status right behind its command (UNSAID_S) that
+        names the take from before it. Called under _lock."""
+        last = self.ticks[-1] if self.ticks else None
+        return last is not None and last["state"] == "paused" and (
+            self.serial_before is None or last.get("serial") != self.serial_before
+            or last["ts"] >= self.t0 + UNSAID_S)
+
     def moved(self) -> bool:
         """HQPlayer started it: audio left (started)."""
         with _lock:
-            return started(self.ticks, self._serial(), self.meter, self.take, self.seeks)
+            return started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)
 
-    def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False) -> bool:
+    def under_way(self, of: Optional[tuple] = None, *, past_window: bool = False,
+                  play: Optional[int] = None) -> bool:
         """Its start is under way: nothing ended it, HQPlayer has not started
-        it (started), and HQPlayer, as its latest tick read it, does not
-        pause — a Pause made in HQPlayer's own window holds no start — nor
+        it (started), nor stands paused (_paused), nor
         stopped what it took (_stopped_after_take): a stop where it has yet
         to take the start is its build (_yet_to_take), one between the entry
         it played and the next its tail and build. `of`: (a queue item, a
         second), and the start is that very one (target) — the item by
         identity, a track queued twice being two. `past_window`: its window
         run out is no end here — asked by the pass whose read ran it out,
-        of what that read found (a takeover: supersede)."""
+        of what that read found (a takeover: supersede). `play`: the number
+        of a person's Play, or a tap, that is this start then: kept where
+        HQPlayer may yet stay paused (play_due) — at its own Next or
+        Previous, never at a start the node sent it a Play for: paused
+        then, somebody paused it."""
         with _lock:
             ended = self.end is not None and not (past_window and self.end == "window")
-            if (ended or (self.ticks and self.ticks[-1]["state"] == "paused")
-                    or self._stopped_after_take()):
+            if (ended or self._paused() or self._stopped_after_take()
+                    or (of is not None and (self.target is None or self.target[0] is not of[0]
+                                            or self.target[1] != float(of[1])))
+                    or started(self._of_its_own(), self._serial(), self.meter, self.take, self.seeks)):
                 return False
-            if of is not None and (self.target is None or self.target[0] is not of[0]
-                                   or self.target[1] != float(of[1])):
-                return False
-            return not started(self.ticks, self._serial(), self.meter, self.take, self.seeks)
+            if play is not None and self.advance is None and not any(
+                    s["command"] in ("Play", "SelectTrack") for s in self.steps):
+                self.play = play
+            return True
 
     def heard_at(self, serial: Optional[int]) -> Optional[float]:
         """When the meter heard the start of the take `serial` names
@@ -536,6 +596,16 @@ class Attempt:
         take of the window."""
         with _lock:
             return heard_start(self.ticks, serial, self.meter, self.take)
+
+    def _of_its_own(self) -> list:
+        """Its ticks but those of the entry it left: sent to another entry,
+        HQPlayer may say it plays that one, on the take before the command
+        (serial_before), for a status or more. Called under _lock."""
+        jumped = any(s["command"] == "SelectTrack" for s in self.steps)
+        if not jumped or self.serial_before is None:
+            return self.ticks
+        return [t for t in self.ticks if t["state"] != "playing" or t["track"] == self.slot
+                or t.get("serial") != self.serial_before]
 
     def _serial(self) -> Optional[int]:
         """An advance's take; None for a play. Called under _lock."""
@@ -677,7 +747,7 @@ def advance(entry: int, serial: int, output_delay: Optional[float], now: float, 
     attempt on the entry after it, watched from that tick to its deadline
     (ADVANCE_DELAYS)."""
     delay = output_delay or ADVANCE_DELAY_S
-    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, take_at=at, from_playing=True,
+    return Attempt(intent="advance", slot=entry + 1, t0=now, take=now, take_at=at, from_entry=True,
                    advance={"from": entry, "serial": serial, "output_delay": delay,
                             "delay_assumed": not output_delay,
                             "deadline": now + ADVANCE_DELAYS * delay + ADVANCE_BUILD_S,
@@ -1236,7 +1306,9 @@ def verdict(f: dict, log: Optional[dict] = None) -> dict:
     # next track there is HQPlayer's, said below
     if pl.get("foreign") and not pl.get("at_slot_ours"):
         return _v("external", f)
-    if owner:
+    # Paused at the end — in HQPlayer's own window, or a Next it took while
+    # paused and stayed so: nothing it could not play
+    if owner or (ticks and ticks[-1]["state"] == "paused"):
         return _v("interrupted", f)
     # Stopped at the end — or an advance closed on the refusal its log named,
     # which a filter HQPlayer builds first follows with a playing status at

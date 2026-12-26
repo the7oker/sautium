@@ -486,6 +486,12 @@ def ends_with_node(conn):
     return _get_pool().waits_in_server(conn)
 
 
+def end_session(pid: int) -> None:
+    """One session of the shared pool ended in the server, as the node's stop
+    ends those that wait there (WaitedPool.end_waits): a person's Cancel."""
+    _get_pool()._end_in_server([pid])
+
+
 def close_pool():
     """Under the pool's lock, as _get_pool makes one: a pool a thread is
     making as the close comes is waited for and closed with the rest, never

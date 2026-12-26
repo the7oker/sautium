@@ -12,11 +12,12 @@ import logging
 import os
 import re
 import shutil
+import socket
 import ssl
 import tarfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -211,19 +212,49 @@ def bytes_of(folder: str, pattern: str) -> int:
     return total
 
 
+class Cancelled(Exception):
+    """A person cancelled the load (dump_job.DumpJob.cancel). It ends as the
+    node's end would cut it, at a boundary a Hold is asked at, and what it
+    leaves is put right as the next start does it (`mend`)."""
+
+
 class Hold:
     """Where a load gives way to the music (LISTEN-YIELD-1). A loader asks at
     its item boundaries only — between a download's chunks, a checksum's
     blocks, two tables, two statistics passes — never inside a transaction,
     nor while a table others read stands without its indexes: `due()` says
     HQPlayer plays here now, and calling the hold waits until it stops. This one never waits (the command line's
-    loads, a checkpoint's download); the dump job passes its own."""
+    loads, a checkpoint's download); the dump job passes its own, and there
+    all of these raise Cancelled once a person has cancelled the load."""
 
     def due(self) -> bool:
         return False
 
     def __call__(self) -> bool:
         return False
+
+    def cancelled(self) -> None:
+        """Raises Cancelled, or returns at once: asked where a wait would keep
+        a table's COPY open and an end does no harm."""
+
+    def finishing(self) -> None:
+        """From here on the load goes to its end and a Cancel is no longer
+        taken: what is left makes true that it is loaded. Raises where one was
+        taken before."""
+
+    @contextmanager
+    def ended_by(self, end: Callable[[], None]):
+        """For the block the load may stand for minutes in what only `end`
+        gets it out of, called by another thread, and nobody reads yet what it
+        makes: a Cancel does not wait for it."""
+        yield
+
+    def before_commit(self) -> None:
+        """The last asking of an `ended_by` block that puts in use what it
+        made, inside the transaction that does: raises where a Cancel was
+        taken, and from here on none ends the block. One that comes later is
+        the next hold's to say, or it would leave a table in use without the
+        indexes the block's caller still builds."""
 
     def offline(self, seconds: float) -> bool:
         """The mirror does not answer (`silent`): wait for it, `seconds` or
@@ -233,6 +264,14 @@ class Hold:
 
 
 NO_HOLD = Hold()
+
+
+def ending(conn) -> Callable[[], None]:
+    """Hold.ended_by's `end` for what the session of `conn` does or waits for
+    in the server."""
+    from db_pool import end_session
+    pid = conn.info.backend_pid
+    return lambda: end_session(pid)
 
 
 class ProgressReader:
@@ -304,6 +343,14 @@ def _pause(tries: int) -> float:
     return min(RETRY_WAIT_S * 2 ** min(tries, 10), RETRY_MOST_S)
 
 
+def _hang_up(response) -> None:
+    """The line of a transfer another thread reads is ended: a mirror that
+    stalls keeps that thread to its timeout, two minutes. The socket's own
+    shutdown, not the TLS layer's, which takes itself away from the reader."""
+    with suppress(OSError):             # the line dropped by itself meanwhile
+        socket.socket.shutdown(response.extensions["network_stream"].get_extra_info("socket"), socket.SHUT_RDWR)
+
+
 def answered(ask: Callable, hold: Hold):
     """What the mirror answers to `ask`, waited for while it does not
     (Hold.offline): `ask` raises then, or has no answer to give."""
@@ -369,7 +416,8 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
         try:
             with httpx.stream("GET", url, headers=hdrs,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
-                              follow_redirects=True, verify=tls_trust.context()) as r:
+                              follow_redirects=True, verify=tls_trust.context()) as r, \
+                    hold.ended_by(lambda: _hang_up(r)):
                 if r.status_code == 416:  # already fully downloaded
                     return
                 resuming = r.status_code == 206
@@ -496,7 +544,8 @@ class NewerFormat(RuntimeError):
 
 
 @contextmanager
-def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False):
+def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False,
+             sums: Optional[Dict[str, str]] = None):
     """A bad archive of `version` is removed, for the next load to take the
     mirror's newest: kept, it would fail each load to come, and nothing but
     Delete would end that. `checked`: its bytes were the mirror's a moment
@@ -506,7 +555,8 @@ def refusing(refused_key: str, version: str, path: str, *gone: str, checked: boo
     fetch. `refused_key` keeps which version failed, when, and whether its
     archive is `kept`, for the night's check (DumpJob.nightly_check); the
     settings `gone` go with the archive. One of a NewerFormat is no bad one:
-    it waits for a Sautium that is not the one `newer_than` names."""
+    it waits for a Sautium that is not the one `newer_than` names, which
+    checks it against `sums`, the checksums of the version's archives."""
     from db_pool import transaction
     try:
         yield
@@ -518,7 +568,8 @@ def refusing(refused_key: str, version: str, path: str, *gone: str, checked: boo
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept,
-                                                  "newer_than": SAUTIUM if newer else None})))
+                                                  "newer_than": SAUTIUM if newer else None,
+                                                  "sha256": sums if newer else None})))
             if not kept:
                 cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
         if not kept:
@@ -539,6 +590,12 @@ def reading(path: str, *broken: type):
         raise BadArchive(f"{os.path.basename(path)} cannot be read: {e}") from e
 
 
+def known_columns(row: bytes, columns: int) -> None:
+    """NewerFormat, where a table's first row has not our `columns`."""
+    if row.count(b"\t") + 1 != columns:
+        raise NewerFormat()
+
+
 class _Rows:
     """A COPY's source that keeps its own error: psycopg2 makes one of the
     server's of it. `columns`: how many the first row must have."""
@@ -550,8 +607,8 @@ class _Rows:
         try:
             chunk = self._fh.read(size)
             row, whole, _ = chunk.partition(b"\n")
-            if self._columns and whole and row.count(b"\t") + 1 != self._columns:
-                raise NewerFormat()
+            if self._columns and whole:
+                known_columns(row, self._columns)
         except Exception as e:
             self.failed = e
             raise
@@ -783,36 +840,42 @@ def unlock_all(conn) -> None:
     """Release a session-level advisory lock held on a POOLED connection. A
     failed statement leaves an explicit transaction aborted — clear it first
     or the unlock itself would fail and the lock would outlive the load. A
-    session that ended (the node's stop) let its locks go with it."""
+    session that ended (the node's stop, a Cancel) let its locks go with it:
+    one ended between two statements is found so by the next."""
+    from psycopg2 import OperationalError
     from psycopg2.extensions import TRANSACTION_STATUS_IDLE
     if conn.closed:
         return
-    if conn.info.transaction_status != TRANSACTION_STATUS_IDLE:
+    try:
         with conn.cursor() as cur:
-            cur.execute("ROLLBACK")
-    with conn.cursor() as cur:
-        cur.execute("SELECT pg_advisory_unlock_all()")
+            if conn.info.transaction_status != TRANSACTION_STATUS_IDLE:
+                cur.execute("ROLLBACK")
+            cur.execute("SELECT pg_advisory_unlock_all()")
+    except OperationalError:
+        if not conn.closed:
+            raise
 
 
 @contextmanager
-def load_lock(lock_key: int):
+def load_lock(lock_key: int, hold: Hold = NO_HOLD):
     """`lock_key`, a loader's, held exclusive from the first COPY of a load
-    until its completion marker is written: `hold()` takes it, the block's end
+    until its completion marker is written: `take()` takes it, the block's end
     releases it. A rebuild of the slice catalogue that waited on it then finds
     the marker and leaves the dump alone (desktop/p2p/slice_rebuild.rebuild),
     instead of truncating it between the COPY and the marker; and another
-    process's load of the same version finds it loaded."""
+    process's load of the same version finds it loaded. It may be waited for
+    as long as another process's load lasts, or to a Cancel (`hold`)."""
     from db_pool import get_conn
     with get_conn() as conn:
         held = []
 
-        def hold() -> None:
+        def take() -> None:
             if not held:
-                with conn.cursor() as cur:
+                with hold.ended_by(ending(conn)), conn.cursor() as cur:
                     cur.execute("SELECT pg_advisory_lock(%s)", (lock_key,))
                 held.append(True)
         try:
-            yield hold
+            yield take
         finally:
             unlock_all(conn)
 
@@ -831,6 +894,14 @@ def record_load(key: str, version: str, sums, held: int, paths) -> None:
     db_execute("INSERT INTO user_settings (key, value) VALUES (%(k)s, %(v)s::jsonb) "
                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                {"k": key, "v": json.dumps({"version": version, "sha256": sums, "held": held})})
+
+
+def remove_files(folder: str, pattern: str) -> int:
+    """The files of bytes_of, removed; the bytes they had."""
+    freed = bytes_of(folder, pattern)
+    for path in glob.glob(os.path.join(glob.escape(folder), pattern)):
+        Path(path).unlink(missing_ok=True)
+    return freed
 
 
 def begun_with(held: int, loaded: bool, cut: Optional[Dict]) -> int:

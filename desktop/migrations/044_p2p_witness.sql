@@ -4,9 +4,9 @@
 -- from p2p_identities: its rows hold the current certificate, not the first
 -- one seen, with no channel, and a stamp taken now would date them now.
 
--- The certificate's enums, created by 001 since 2026-08-17 and by the
--- registry's own ensure_schema, which runs after the migrations: a node
--- whose database predates both still gets them here.
+-- The certificate's enums, created by 001 since 2026-08-17 and, until
+-- 2026-12-26, by the registry's own ensure_schema, which ran after the
+-- migrations: a node whose database predates both still gets them here.
 DO $$ BEGIN
     CREATE TYPE p2p_cert_method AS ENUM ('pow', 'email');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

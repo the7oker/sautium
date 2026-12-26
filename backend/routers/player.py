@@ -1631,6 +1631,9 @@ class BrowserEventRequest(BaseModel):
     seq: Optional[int] = None         # the page's count of its events: the later one stands
     media: Optional[str] = None       # the track's identity: an edit renumbers the slots under a tab
     said: Optional[str] = None        # the person's word in the tab it is of: pause|play|seek
+    # The number of the last Play, Pause or Stop the tab has come to; none from
+    # a page loaded before they had numbers
+    took: Optional[int] = None
 
 
 def _browser_backend():
@@ -1661,9 +1664,9 @@ async def browser_channel(query: Annotated[BrowserChannelQuery, Query()]):
     channel: asyncio.Queue = asyncio.Queue()
     tab = query.tab
     await asyncio.to_thread(backend.attach_tab, tab, channel, loop,
-                            holds=(query.model_dump(exclude={"tab", "claims", "volume"})
+                            holds=(query.model_dump(exclude={"tab", "claims", "volume", "took"})
                                    if query.event is not None else None),
-                            claims=query.claims, volume=query.volume)
+                            claims=query.claims, volume=query.volume, took=query.took)
 
     async def event_generator():
         try:
@@ -4638,18 +4641,23 @@ def _radio_append_batch(batch: list, gen: int, played: set) -> None:
         _radio_last_artist = batch[-1][1]["artist"]
 
 
-def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None) -> None:
+def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None,
+                named: Optional[str] = None) -> None:
     """Pick + append one radio batch from the seed — or append the one radio's
-    start built already. Background thread (the streamed candidates' resolve
-    is slow); clears the one-at-a-time guard on exit. A seed that gives
-    nothing is not asked again (_radio_dry_seed): the next track playing is
-    the next seed — never a fill at every status tick."""
+    start built already; from `named`, the track the page named (_station),
+    where the seed gives nothing: it is not analysed yet. Background thread
+    (the streamed candidates' resolve is slow); clears the one-at-a-time
+    guard on exit. A seed that gives nothing is not asked again
+    (_radio_dry_seed): the next track playing is the next seed — never a
+    fill at every status tick."""
     global _radio_filling, _radio_dry_seed
     played = _radio_played          # this station's: an entry meanwhile makes a set of its own
     try:
         if manager.radio_mode and manager.queue.generation == gen:
             batch, passed = built if built is not None else _radio_build_batch(
                 seed_uuid, played, _radio_last_artist)
+            if not batch and named is not None:
+                batch, passed = _radio_build_batch(named, played, _radio_last_artist)
             # what this station learned, only while it is still the station
             # (a restart meanwhile has its own played set and no dry seed)
             if manager.queue.generation == gen:
@@ -4838,10 +4846,14 @@ def _station(played: set, last_artist: Optional[str], *,
     no seed found dry yet. With `first` — radio's start: its seed and the
     batch built already, if any — the refill is held for the new queue and
     the fill that releases it starts here, so a commit that fails after it
-    still has its first batch on the way. The flag goes on last, after the
-    memory and the hold the refill observer reads, and before the fill,
-    which reads the flag. The memory is the new queue's (_radio_gen) once the
-    hold is in place: the observer that reads it then reads the hold too."""
+    still has its first batch on the way. The seed is the track the queue
+    kept: right after a tap the page still names the one before
+    (PlaybackManager.clear_for_radio), whose batch, built already, could hold
+    the kept track a second time (since 2026-12-26). The flag goes on last,
+    after the memory and the hold the refill observer reads, and before the
+    fill, which reads the flag. The memory is the new queue's (_radio_gen)
+    once the hold is in place: the observer that reads it then reads the hold
+    too."""
     def enter() -> None:
         global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_filling, _radio_gen
         _radio_played = played
@@ -4853,8 +4865,16 @@ def _station(played: set, last_artist: Optional[str], *,
         _radio_gen = gen
         manager.set_radio_mode(True)
         if first is not None:
+            (seed, built), named = first, None
+            # the clear's one track — a clear the output refused left the
+            # queue whole, and its first row is no seed
+            kept = manager.queue.item_at(1) if len(manager.queue) == 1 else None
+            if kept is not None and kept.track_id and kept.track_id != seed:
+                played.add(kept.track_id)
+                _radio_last_artist = kept.artist
+                seed, built, named = kept.track_id, None, seed
             # its append waits for the commit's lock to be let go
-            threading.Thread(target=_radio_fill, args=(first[0], gen, first[1]),
+            threading.Thread(target=_radio_fill, args=(seed, gen, built, named),
                              daemon=True, name="radio-fill").start()
     return enter
 

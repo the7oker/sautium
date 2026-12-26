@@ -2759,6 +2759,9 @@ PAIRING_CODE = re.compile(r"[A-HJ-NP-Z2-9]{4}(?:-[A-HJ-NP-Z2-9]{4}){6}")
 # no backend code on the host; tests/test_pairing_words.py holds them equal)
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
+SCAN_THIS = "Scan this with the Camera app of the other device, or open the link under it, within a few minutes:"
+OPEN_HERE = "To sign in a browser on this computer, open this within a few minutes:"
+NO_HOME_NETWORK = "This computer is not connected to a home network, so no other device can open Sautium."
 
 
 def cmd_pair(args) -> int:
@@ -2770,9 +2773,16 @@ def cmd_pair(args) -> int:
                    "its account (open its address and create it first)")
     addresses = own_addresses()
     url = f"http://{addresses[0] if addresses else '127.0.0.1'}:{WEB_PORT}/#pair={code}"
-    say("Open on the other device within a few minutes:")
+    if addresses:
+        picture = qr(url)
+        say(SCAN_THIS if picture else "Open this on the other device within a few minutes:")
+    else:
+        picture = None
+        say(NO_HOME_NETWORK)
+        say()
+        say(OPEN_HERE)
     say()
-    say((qr(url) or url).rstrip("\n"))
+    say((picture or url).rstrip("\n"))
     say()
     say(PAIRED_DEVICE)
     return 0

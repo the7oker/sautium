@@ -2098,7 +2098,11 @@ class PlaybackManager:
                 return None
             self._read_ways_in(backend, items)
             if position == "next":
-                anchor = self._latest_status.get("track_index")
+                # Behind the track that plays, or the one a start on its way
+                # goes to: the status may still name the one before it
+                anchor = backend.start_slot() if backend else None
+                if anchor is None:
+                    anchor = self._latest_status.get("track_index")
                 anchor = anchor if (isinstance(anchor, int)
                                     and 1 <= anchor <= len(self.queue)) else None
                 out = self._latest_status.get("plays_out_after")
@@ -2476,23 +2480,23 @@ class PlaybackManager:
             return step()
 
     def clear_for_radio(self, archive: Callable[[], None], station: Callable[[], None]) -> int:
-        """Radio start: clear everything after the playing slot (the seed
-        plays on). `archive` — the session rotation radio starts with — runs
-        in the output's own clear, before it (queue_clear_after_current): an
-        output that cannot be asked (busy, lent, gone) refuses before either.
-        `station`, the radio entry, makes the queue a station in the same
-        commit (_set_station). Returns the new generation
-        for the radio filler — the current one when the output did not
-        clear: mirror-first, the queue keeps the tail the player keeps, and
-        the radio follows it, history rotated. A play intent made while the
-        output clears is the output's to carry out once the queue stands
+        """Radio start: clear everything around the playing slot — the seed
+        plays on — or around the one a start on its way goes to: a queue edit
+        as any other, it takes no start back. `archive` — the session
+        rotation radio starts with — runs in the output's own clear, before
+        it (queue_clear_after_current): an output that cannot be asked (busy,
+        lent, gone) refuses before either. `station`, the radio entry, makes
+        the queue a station in the same commit (_set_station). Returns the
+        new generation for the radio filler — the current one when the output
+        did not clear: mirror-first, the queue keeps the tail the player
+        keeps, and the radio follows it, history rotated. A play intent made
+        while the output clears is the output's to carry out once the queue stands
         (PlayerBackend.mutation, queue_start). With no output attached — a
         queue that waits for its output — it is a queue edit, as an append
         is: around the deck's track, its second kept, nothing playing."""
         with self._output_mutation(self._attached) as backend:
             if backend is not None:
-                cleared = backend.queue_clear_after_current(archive)
-                at = self._latest_status.get("track_index")
+                cleared, at = backend.queue_clear_after_current(archive, self._latest_status.get("track_index"))
             else:
                 archive()
                 cleared, at, spot = True, self._last_slot if self._last_slot >= 1 else 1, self.spot()

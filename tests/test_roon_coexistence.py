@@ -948,6 +948,29 @@ def test_the_radios_clear_while_roon_holds_hqplayer_is_the_queues_alone(fake, li
         roon.close()
 
 
+def test_a_radio_right_behind_the_tap_that_takes_hqplayer_back_keeps_its_track(fake, listens, monkeypatch):
+    """The person taps track 3 while Roon holds HQPlayer, then starts the
+    radio before that press began: the tapped track is the seed, and the
+    press hands HQPlayer the radio's queue."""
+    mgr, b, roon, spot = _roon_holds_the_spot(fake, monkeypatch)
+    begin, once = threading.Event(), b._press_once
+
+    def held(press):
+        begin.wait(20)
+        once(press)
+    monkeypatch.setattr(b, "_press_once", held)
+    try:
+        assert b.select(3, "track-3")
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3"]
+        begin.set()
+        assert _wait(lambda: fake.state == PLAYING and fake.playlist == [MIRROR[2]], timeout=15), fake.playlist
+    finally:
+        begin.set()
+        b.shutdown()
+        roon.close()
+
+
 def test_a_seek_at_the_spot_moves_it_once_roon_stopped_as_at_any_stopped_spot(fake, listens, monkeypatch):
     """Roon's takeover left the spot, then Roon stopped: HQPlayer rests on
     Roon's entry, the spot stands — and a Seek moves it as at any stopped
@@ -4974,6 +4997,24 @@ def test_p11_the_slot_play_loads_at_no_slot_follows_its_track_through_a_queue_ed
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index >= 1, seconds=10, what="a slot loaded")
     _observed("P11-edit", slot=n.last.queue_index, meta=("Track 2" in r.meta, "Track 9" in r.meta))
     assert "Track 2" in r.meta and n.last.queue_index == 2, "Play loaded the inserted track's slot"
+
+
+def test_p11_the_slot_play_loads_at_no_slot_removed_leaves_play_what_the_queue_has_there(tmp_path, proxy, renderers,
+                                                                                       nodes, quality):
+    """...and with its track gone from the queue too, the last one, Play loads
+    the last there is — its number lay past the queue's end, and Play did
+    nothing — while what sounds at no slot keeps its second and its length."""
+    r, n, q = _removed_tracks_uri_played_again(tmp_path, renderers, nodes, slot=2)
+    plays_until(r, lambda: n.last.extra.get("source") != "external" and n.last.state == "playing"
+                and n.last.queue_index == 0 and n.last.position >= 12, seconds=8, what="ours at no slot")
+    was = n.last
+    q.remove(2)
+    n.backend.queue_changed("remove")
+    assert n.last.state == "playing" and n.last.queue_index == 0
+    assert n.last.position >= was.position and n.last.length == was.length
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1, seconds=10, what="a slot loaded")
+    assert "Track 1" in r.meta
 
 
 def test_b_another_nodes_stream_on_this_host_is_no_uri_of_ours(tmp_path, proxy, renderers, nodes, quality):

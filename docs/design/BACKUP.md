@@ -625,6 +625,21 @@ from the sketch above, each for a reason found while building:
   apply_migrations` before the swap; a dump from **newer** code (an
   unknown `NNN_*.sql`, or a higher `identity_rule_v*`) is refused with
   "update first".
+- **One restore of a database at a time (since 2026-12-26, DATA-LOWS-2,
+  B-634).** Two fill one copy, and a second's first act was to drop it, so
+  the first one failed; begun amid the first one's swap it did all its work
+  and failed on the name. A restore holds its place by the session it does
+  its maintenance in (`node_backup.hold_restore`: an advisory lock named by
+  the database, asked for and never waited for), so a second one, whichever
+  way it began, is refused at once with nothing touched, and one that was
+  killed leaves none. The launcher's window asks for the place before it
+  stops P2P and the backend: a restore refused there, by another one's place,
+  by a server that is away or by its password, leaves the node running. A
+  set-up that failed takes the place before it stops the server
+  (`desktop/restore.stop_server`), so it never stops one that another restore
+  works on. What
+  the server says at a restore's first sessions is said in the program's
+  words since the same day (`PgTarget.reach`, B-596); its own go to the log.
 - **No identity move (since 2026-11-26).** A restore never changes the
   node's identity: `write_identity` writes only from a backup of the
   node's live key, only what its folder lacks — this key's certificate and
@@ -642,9 +657,10 @@ from the sketch above, each for a reason found while building:
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
     `listenbrainz.db_version`) is removed, the record of a load that was
-    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, and the
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, the
     version whose archive was no good on that machine
-    (`node_backup.DUMP_REFUSED`), with
+    (`node_backup.DUMP_REFUSED`) and the word that a person stopped a download
+    there (`node_backup.DUMP_STOPPED`, since 2026-12-26), with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that

@@ -80,74 +80,6 @@ VERIFY_WAIT_SECONDS = 20.0         # queue wait before answering "busy"
 RETRY_BUSY_SECONDS = 30
 RETRY_RATE_LIMITED_SECONDS = 3600
 
-SCHEMA_SQL = (
-    """DO $$ BEGIN
-         CREATE TYPE p2p_cert_method AS ENUM ('pow', 'email');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """DO $$ BEGIN
-         CREATE TYPE p2p_email_class AS ENUM ('major', 'other', 'disposable');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """DO $$ BEGIN
-         CREATE TYPE p2p_identity_status AS ENUM ('unverified', 'verified', 'failed');
-       EXCEPTION WHEN duplicate_object THEN NULL; END $$""",
-    """CREATE TABLE IF NOT EXISTS p2p_identities (
-         pubkey          TEXT PRIMARY KEY,
-         cert_v          SMALLINT NOT NULL,
-         method          p2p_cert_method NOT NULL,
-         issued_at       TIMESTAMPTZ NOT NULL,
-         difficulty      BIGINT NOT NULL,
-         params_version  SMALLINT NOT NULL,
-         email_token     TEXT,
-         email_class     p2p_email_class,
-         email_domain_token TEXT,
-         issuer          TEXT NOT NULL,
-         cert_sig        TEXT NOT NULL,
-         proof_nonce     TEXT,
-         status          p2p_identity_status NOT NULL DEFAULT 'unverified',
-         fail_reason     TEXT,
-         first_seen_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-         verified_at     TIMESTAMPTZ,
-         last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-         contacts        BIGINT NOT NULL DEFAULT 1,
-         first_addr      UUID,
-         last_addr       UUID,
-         predecessor     TEXT,
-         succeeded_by    TEXT,
-         first_subnet    UUID,
-         last_subnet     UUID
-       )""",
-    """ALTER TABLE p2p_identities ADD COLUMN IF NOT EXISTS email_domain_token TEXT""",
-    """ALTER TABLE p2p_identities ADD COLUMN IF NOT EXISTS predecessor TEXT""",
-    """ALTER TABLE p2p_identities ADD COLUMN IF NOT EXISTS succeeded_by TEXT""",
-    """ALTER TABLE p2p_identities ADD COLUMN IF NOT EXISTS first_subnet UUID""",
-    """ALTER TABLE p2p_identities ADD COLUMN IF NOT EXISTS last_subnet UUID""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_first_addr
-         ON p2p_identities (first_addr) WHERE first_addr IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_last_addr
-         ON p2p_identities (last_addr) WHERE last_addr IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_first_subnet
-         ON p2p_identities (first_subnet) WHERE first_subnet IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_last_subnet
-         ON p2p_identities (last_subnet) WHERE last_subnet IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_email_token
-         ON p2p_identities (email_token) WHERE email_token IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_email_domain
-         ON p2p_identities (email_domain_token) WHERE email_domain_token IS NOT NULL""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_last_seen
-         ON p2p_identities (last_seen_at)""",
-    """CREATE INDEX IF NOT EXISTS idx_p2p_identities_issued
-         ON p2p_identities (issued_at)""",
-)
-
-
-def ensure_schema(conn) -> None:
-    """Idempotent DDL — a node updated in place gains the registry without a
-    manual migration (desktop/migrations/001_initial.sql carries the same)."""
-    with conn.cursor() as cur:
-        for stmt in SCHEMA_SQL:
-            cur.execute(stmt)
-    conn.commit()
-
 
 def parse_issued_at(iso: str) -> datetime:
     return datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
@@ -715,7 +647,7 @@ def psycopg2_conn_factory(dsn: str):
 
 def _selftest(dsn: str) -> None:
     """End-to-end against a REAL database (throwaway keys, cleaned up):
-    schema, observe rules, admit paths incl. a real 2 GiB verification."""
+    observe rules, admit paths incl. a real 2 GiB verification."""
     import os
     from functools import partial
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -736,8 +668,6 @@ def _selftest(dsn: str) -> None:
         return cert
 
     factory = partial(psycopg2_conn_factory, dsn)
-    with factory() as conn:
-        ensure_schema(conn)
     gate = IdentityGate(factory, trusted_verify)
     created = []
 

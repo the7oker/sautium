@@ -454,7 +454,6 @@ def _selftest(dsn: str) -> None:
     small = admission.PowParams(version=1, memory_kib=8 * 1024, time_cost=1, parallelism=1)
     factory = partial(psycopg2_conn_factory, dsn)
     with factory() as conn:
-        gate_pool.ensure_schema(conn)
         with conn.cursor() as cur:
             cur.execute("SELECT coalesce(max(id), 0) FROM p2p_gate_pool")
             first_id = cur.fetchone()[0]

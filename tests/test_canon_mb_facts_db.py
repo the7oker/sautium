@@ -99,6 +99,7 @@ def loader(node, monkeypatch, tmp_path):
             with node.cursor() as cur:
                 held.append(True)
                 handle.rows(cur)
+    monkeypatch.setattr(mb_dump_load, "_look", lambda *a: None)
     monkeypatch.setattr(mb_dump_load, "stream_load", stream_load)
     monkeypatch.setattr(genres, "refresh_album_mb_genres", lambda cb=None: 0)
     monkeypatch.setattr(mb_dump_load, "_rename_composers", lambda why: None)

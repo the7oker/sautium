@@ -419,7 +419,6 @@ def _selftest(dsn: str) -> None:
     factory = partial(psycopg2_conn_factory, dsn)
     created = []
     with factory() as conn:
-        identity_registry.ensure_schema(conn)
         base = datetime(2026, 8, 18, 12, 0, tzinfo=timezone.utc)
         addr_ids = identity_registry.addr_uuid, identity_registry.subnet_uuid
 

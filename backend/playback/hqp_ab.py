@@ -88,6 +88,11 @@ and keeps the person's answers.
   silence each side was heard after kept on its duel, and the pair's round
   with one kept uncounted. A pause that took hold inside the lead or the
   music ends the sitting in words: the answers given stand.
+- **The sheet's bar follows the sound** (AB-BAR-1, 2026-12-26): each
+  fragment heard has its number and the moment its sound leaves the output,
+  on the sitting's clock (`sounding`); the status and the view each say it
+  with that clock's time when they are made, so the page sets its bar by the
+  sound, whenever and however late it reads either.
 - **Replays on demand** (AB-3): while a step waits for its answer, either
   side or both is played again — the pair's at the round's P at least, the
   chain's unaligned — as often as the
@@ -630,7 +635,11 @@ class Sitting:
         self.ended: Optional[str] = None
         self.note: Optional[str] = None
         self.say: Optional[Dict[str, Any]] = None
+        # The fragment under way: `which` None while it is silent yet, then
+        # its side, its number among the sitting's plays, when its sound
+        # leaves the output on the sitting's clock (`at_s`) and for how long
         self.sounding: Optional[Dict[str, Any]] = None
+        self.plays = 0
         # Each fragment as the sitting timed it, once its sound showed
         # (_fragment): the anchor its silence is measured from, the resume,
         # its sound at the output, the P it was played at, and whether its
@@ -942,7 +951,21 @@ class Sitting:
     def _publish(self) -> None:
         from playback.manager import manager
         self.seq += 1
-        manager.update_hold(phase=self.phase, seq=self.seq)
+        manager.update_hold(phase=self.phase, seq=self.seq, **self._sounds_when())
+
+    def _sounds(self, which: Optional[str], out_onset: float) -> None:
+        """A fragment's sound shown on the meter: said once, with when it
+        leaves the output."""
+        self.plays += 1
+        self.sounding = {"which": which, "play": self.plays, "at_s": round(out_onset, 3),
+                         "length_s": self.length_s}
+        self._publish()
+
+    def _sounds_when(self) -> Dict[str, Any]:
+        """What the sheet's bar needs, in the status and the view alike: the
+        fragment under way and the sitting's clock now, which its `at_s` is
+        on — how far off its sound is, or how long ago it began."""
+        return {"sounding": self.sounding, "clock_s": round(time.monotonic(), 3)}
 
     def _run(self) -> None:
         from playback.manager import manager
@@ -1054,7 +1077,7 @@ class Sitting:
         logger.info("Comparison ended: %s%s", ended, f" ({note})" if note else "")
         self.seq += 1
         if manager.held is not None and manager.held.get("by") == "ab":
-            manager.update_hold(phase=self.phase, seq=self.seq)
+            manager.update_hold(phase=self.phase, seq=self.seq, **self._sounds_when())
         else:
             # It never held the output: no hold's release will say it ended
             manager.publish_status()
@@ -2081,9 +2104,7 @@ class Sitting:
             missed = late or abs(gap - silence_s) > self.tolerance
             self.fragments.append({"anchor": anchor, "resume": resume, "out_onset": out_onset,
                                    "silence_s": silence_s, "slipped": missed})
-            self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
-                             "length_s": self.length_s}
-            self._publish()
+            self._sounds(label, out_onset)
             if missed and not late:     # a late one's silence is long by its lateness, not a second slip
                 self._slip(name, "check", r=out_onset - resumed - lead)
         last, ended = self._end()
@@ -2128,9 +2149,7 @@ class Sitting:
                 self.gaps.append(round(gap, 2))
                 self.longest = max(self.longest or 0.0, gap)
                 self._note_row(silence_s=self.longest)
-            self.sounding = {"which": label, "in_s": round(max(out_onset - time.monotonic(), 0.0), 3),
-                             "length_s": self.length_s}
-            self._publish()
+            self._sounds(label, out_onset)
         last, ended = self._end()
         end_out = last + d
         self.sounding = None
@@ -2839,11 +2858,13 @@ class Sitting:
                         "empty": (dict(zip(("words", "way"), self._empty(self.second_list)))
                                   if not self.second_list.candidates else None)},
             "picks_yours": self.picks.get(self.yours, 0),
-            "step": self.step_view, "sounding": self.sounding, "say": self.say,
+            "step": self.step_view, "say": self.say,
             "result": self.result, "ended": self.ended, "note": self.note,
             # The warm-up's level (B-351: said, a quiet system hears its signal)
             "mute": self.mute is not None, "mute_db": self.mute,
             "fixed": self.vr is None or not self.vr["enabled"],
+            # Last: its clock is the moment the view is made
+            **self._sounds_when(),
         }
         return out
 

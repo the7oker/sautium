@@ -1426,7 +1426,7 @@ def wait_until_accepting(port: int, progress_cb: Optional[Callable] = None) -> b
                              connect_timeout=1).close()
             return True
         except psycopg2.OperationalError as e:
-            if _login_refused(e):
+            if login_refused(e):
                 return True
             # The cluster speaks English (initdb --locale=C)
             not_yet = "the database system is" in str(e)
@@ -1449,7 +1449,7 @@ def wait_until_accepting(port: int, progress_cb: Optional[Callable] = None) -> b
     return False
 
 
-def _login_refused(e: psycopg2.OperationalError) -> bool:
+def login_refused(e: psycopg2.OperationalError) -> bool:
     """The server is up and refuses the login. A failed connection carries no
     SQLSTATE; the cluster's messages are English (initdb --locale=C)."""
     return "authentication failed" in str(e)
@@ -1460,7 +1460,7 @@ def _takes_password(password: str, port: int) -> bool:
         psycopg2.connect(host=LOOPBACK, port=port, user="postgres", password=password,
                          dbname="postgres").close()
     except psycopg2.OperationalError as e:
-        if not _login_refused(e):
+        if not login_refused(e):
             raise
         return False
     return True

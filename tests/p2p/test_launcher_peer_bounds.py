@@ -275,6 +275,40 @@ def test_delivery_has_no_unauthenticated_trigger(monkeypatch):
     assert b" 404 " in reply.split(b"\r\n", 1)[0]
 
 
+def test_the_peer_surface_starts_beside_a_backup(monkeypatch, scratch_dsn):
+    """pg_dump holds a read lock on every table to its end, and a weekly
+    backup may wait an evening for the music (B-645). Until 2026-12-26 each
+    start altered two tables of the peer surface, whose columns the migrations
+    make, and stood behind it."""
+    import psycopg2
+
+    from desktop import node_identity
+    from desktop.p2p.identity_registry import psycopg2_conn_factory
+    from tests.p2p.pinned_peer import Node, tls_context
+
+    monkeypatch.setattr(node_identity, "get_server_ssl_context", lambda: tls_context(Node("launcher")))
+    dump = psycopg2.connect(scratch_dsn)
+    with dump.cursor() as cur:
+        cur.execute("""SELECT string_agg(format('%I', relname), ', ') FROM pg_class
+                        WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace""")
+        cur.execute(f"LOCK TABLE {cur.fetchone()[0]} IN ACCESS SHARE MODE")
+
+    async def go():
+        server = SyncServer(scratch_dsn, port=0)
+        _quiet(server, monkeypatch)
+        try:
+            await asyncio.wait_for(server.start(), 10)
+            server._contact_log.record(endpoint="sync.pull", status=200, wall_ms=1.0, cpu_ms=1.0, gate_price=3,
+                                       gate_status="ok")
+        finally:
+            dump.close()            # what waits behind it goes on, or the test's thread never ends
+            await server.stop()
+    asyncio.run(go())
+    with psycopg2_conn_factory(scratch_dsn) as conn, conn.cursor() as cur:
+        cur.execute("SELECT endpoint, gate_price, gate_status FROM p2p_contact_events")
+        assert cur.fetchall() == [("sync.pull", 3, "ok")]
+
+
 def test_a_failed_tls_setup_opens_no_listener(monkeypatch):
     """No plain HTTP on the port UPnP maps when the TLS setup fails: the
     start raises before anything starts, and the caller's one error line says
