@@ -414,7 +414,10 @@ fed by slices the release groups are MusicBrainz's to confirm, and the canon
 deals: the artists of the albums the slices' rows would change are due again.
 It touches no file; what the owner gave a card (a rating, sessions, a
 description) goes with the songs it was given for, and each card it changed is
-named in the log.
+named in the log. Since 2026-12-26 (CANON-FLOOR-1), before a release had it, the
+rule takes the name of a record with less than four of five of an album's songs
+from it, where the files call it otherwise, and the step takes from an artist an
+MBID nothing on his files is; the canon's passes do both from then on.
 
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
@@ -2479,7 +2482,8 @@ def _name_cards() -> dict:
     word on its own before the step ends, or it would be called one thing now
     and another at the next pass. The artists of the albums whose deal is the
     canon's to do are due again: where it failed, and on a node fed by slices
-    where the slices' rows say a card would change."""
+    where the slices' rows say a card would change. An MBID nothing on an
+    artist's files is goes from him (CANON-FLOOR-1)."""
     from sqlalchemy import text
     from canon import card_names, confirm, content
     from database import get_db_context
@@ -2488,6 +2492,7 @@ def _name_cards() -> dict:
         due = card_names.to_be_asked()
     else:
         out = content.apply_editions(dry_run=False, attach=False)
+        out["silent_mbids"] = content.drop_silent_mbids()
         due, regrouped = out.pop("failed"), sorted(out.pop("regrouped"))
         if regrouped:
             content.canonicalize_pending(artist_ids=regrouped)

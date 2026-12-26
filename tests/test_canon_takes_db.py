@@ -691,6 +691,99 @@ def test_a_namesake_does_not_take_the_artist_by_one_song(node):
     assert node.albums()["Tidewater"][1] == "Tidewater"
 
 
+def _beside(node, name: str = BAND, tier: str = "phantom") -> str:
+    """The band with its album and a tape nobody lists; and as a canon of before left it, another MBID on it: a namesake's,
+    or another line-up's."""
+    record(node.mb, node.by(BAND), "Tidewater", STUDIO)
+    other = node.mb.artist(gid("the other"), name)
+    record(node.mb, node.mb.credit((other, name)), "Far Fields", [("Barley", 201), ("Rye", 222)])
+    node.bring(BAND, "Tidewater", STUDIO)
+    node.bring(BAND, "Kitchen Tape", [("Kettle", 77), ("Spoon", 93)])
+    node.canon()
+    node.cur.execute("INSERT INTO artist_mbids (artist_id, mbid, confidence) SELECT id, %s, %s FROM artists", (gid("the other"), tier))
+    node.cur.execute("UPDATE album_artists SET mbid = %s", (gid("the other"),))
+    node.cur.execute("UPDATE artists SET last_album_sync = now()")
+    return gid("the other")
+
+
+def _his(node) -> tuple:
+    """(his name, his MBIDs, the MBIDs on his albums, whether his shelf is due)"""
+    node.cur.execute("""SELECT a.name, array(SELECT mbid::text FROM artist_mbids m WHERE m.artist_id = a.id ORDER BY 1) AS his,
+                               array(SELECT DISTINCT mbid::text FROM album_artists l WHERE l.artist_id = a.id) AS albums,
+                               a.last_album_sync IS NULL AS due
+                          FROM artists a WHERE EXISTS (SELECT 1 FROM track_artists t WHERE t.artist_id = a.id)""")
+    (row,) = node.cur.fetchall()
+    return row["name"], set(row["his"]), set(row["albums"]) - {None}, row["due"]
+
+
+@pytest.mark.parametrize("tier", ("phantom", "overlap_verified", "name_exact", "user", "ai"))
+def test_an_mbid_nothing_on_his_files_is_goes(node, tier):
+    """Not one a person gave, or the AI canon; nor where a song's credit may be on a slice that is not here."""
+    band, other = gid(f"artist {BAND}"), _beside(node, tier=tier)
+    node.whole_pass()
+    if node.fake or tier in ("user", "ai"):
+        assert _his(node)[1] == {band, other}
+        return
+    assert _his(node) == (BAND, {band}, {band}, True)
+    before = node.albums()
+    node.cur.execute("UPDATE artists SET last_album_sync = now()")
+    node.whole_pass()
+    assert _his(node) == (BAND, {band}, {band}, False) and node.albums() == before
+
+
+def test_the_record_of_an_mbid_that_went_is_not_one_he_lacks(node):
+    from discography import sync_artist_discography
+    if node.fake:
+        pytest.skip("there it stays")
+    _beside(node)
+    record(node.mb, node.by(BAND), "Low Water", REELS)
+
+    def lacks() -> set:
+        node.cur.execute("SELECT id::text AS id, name FROM artists")
+        sync_artist_discography(*node.cur.fetchone().values())
+        node.cur.execute("SELECT title FROM albums al WHERE NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)")
+        return {r["title"] for r in node.cur.fetchall()}
+    assert lacks() == {"Low Water", "Far Fields"}
+    node.whole_pass()
+    assert lacks() == {"Low Water"}
+
+
+@pytest.mark.parametrize("theirs", ("an album", "a song"))
+def test_an_artist_of_two_bands_records_keeps_both(node, theirs):
+    band, other = gid(f"artist {BAND}"), _beside(node)
+    if theirs == "an album":
+        node.bring(BAND, "Far Fields", [("Barley", 201), ("Rye", 222)], 1988)
+    else:
+        node.bring(BAND, "Samples of Grain", [("Rye", 222), ("Oats", 199), ("Millet", 187)], 1988)
+        node.cur.execute("UPDATE media_files SET recording_mbid = %s WHERE track_id IN (SELECT id FROM tracks WHERE title = 'Rye')",
+                         (gid("Far Fields/Rye"),))
+    node.whole_pass()
+    assert _his(node)[1] == {band, other}
+
+
+def test_where_nothing_says_which_of_two_he_is_both_stay(node):
+    band, other = gid(f"artist {BAND}"), _beside(node)
+    node.cur.execute("DELETE FROM track_mbids")
+    node.cur.execute("UPDATE media_files SET recording_mbid = NULL")
+    node.cur.execute("UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL")
+    from canon import content
+    assert content.drop_silent_mbids() == 0 and _his(node)[1] == {band, other}
+
+
+def test_the_step_drops_it_at_once(node):
+    """No track's id hangs on it, nor what he is called."""
+    import db_migrate
+    band, other = gid(f"artist {BAND}"), _beside(node, "The Quay Trio")
+    held = "SELECT f.id, f.track_id::text AS track FROM media_files f ORDER BY 1"
+    node.cur.execute(held)
+    before = node.cur.fetchall()
+    st = db_migrate._name_cards()
+    assert (st.get("silent_mbids"), _his(node)[:2]) == ((None, (BAND, {band, other})) if node.fake else (1, (BAND, {band})))
+    node.cur.execute(held)
+    assert node.cur.fetchall() == before
+    assert db_migrate._name_cards().get("silent_mbids") == (None if node.fake else 0)
+
+
 def test_the_act_alone_is_not_the_band_either(gulls):
     gulls.bring("Mountain Goats Gold", "A Night of Their Songs", COVERS, 2015)
     gulls.canon()

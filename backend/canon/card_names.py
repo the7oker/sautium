@@ -8,7 +8,9 @@ artist's owned cards are dealt here all together, as one function of his tags,
 his songs and MusicBrainz; no card's present name, id or age is read, but for
 one no release group vouches for, whose name has no other source.
 
-  whose    a copy whose songs are not the group's leaves the group;
+  whose    a copy whose songs are not the group's leaves the group, and so
+           does one its files call otherwise where no release of the group has
+           four of five of its songs (CANON-FLOOR-1);
   one card which copies are one edition, the discs of a set among them;
   title    the plain one goes to the edition whose tag is the title and says
            nothing more, else to nobody;
@@ -35,7 +37,8 @@ from sqlalchemy import text
 import mb_answers
 from album_identity import _unmarked, dir_disc, group_key, shared_title
 from canon import confirm
-from canon.content import _another_version, _CHANNEL_DISC_RE, _COPIES_BESIDE_SQL, _disc_base, _jaccard, _title_key
+from canon.content import (_another_version, _bare as _own_name, _CHANNEL_DISC_RE, _COPIES_BESIDE_SQL, _disc_base,
+                           _jaccard, _title_key)
 from canon.genres import derive_album_genres
 from canon.identity import AUTHORED_ELSEWHERE
 from db_pool import id_batches
@@ -154,9 +157,12 @@ class Card:
     slots: Tuple[Song, ...] = ()    # MusicBrainz's tracklist on it
     refuted: bool = False       # neither MusicBrainz's answers nor its songs are for its group (_Answers.groups)
     weighed: bool = field(init=False)
+    placed: bool = field(init=False)
 
     def __post_init__(self) -> None:
         self.weighed = self.tier is not None
+        # its group stands whatever its files call it: a person's, or known elsewhere by the row's id
+        self.placed = self.given or self.tier == "user"
 
 
 @dataclass(eq=False)
@@ -396,11 +402,15 @@ class _Weights:
     they are MusicBrainz's to confirm (`run`). Asked of the database:
     `elsewhere`, whether these recordings are a release of another group;
     `version`, whether titles name a version the group has none of;
-    `titled`, the artist's other groups a title may be of."""
+    `titled`, the artist's other groups a title may be of. `whole`: a group's
+    releases are all here. A slice holds some of them and never says which, so
+    a song it lacks may be on another."""
 
     def __init__(self, groups: Dict[str, Group], elsewhere: Callable[[Sequence[str], int, str], bool],
-                 version: Callable[[List[str], str], bool], titled: Callable[[Set[str], str], Dict[str, Group]]):
+                 version: Callable[[List[str], str], bool], titled: Callable[[Set[str], str], Dict[str, Group]],
+                 whole: bool = True):
         self.groups, self._elsewhere, self._version, self._titled = groups, elsewhere, version, titled
+        self.whole = whole
         self.leaned_on: Set[Tuple[str, str]] = set()
         self.sure: Set[Tuple[str, str]] = set()
         self._cover: Dict[tuple, Optional[float]] = {}
@@ -433,6 +443,27 @@ class _Weights:
     def is_not(self, copies: Sequence[Copy], group: str, slots: Tuple[Song, ...] = ()) -> bool:
         cover = self.cover(copies, group, slots)
         return cover is not None and cover < _HALF
+
+    def called_so(self, copies: Sequence[Copy], group: str) -> bool:
+        """A tag of the copies is what MusicBrainz calls the group or a release
+        of it, or one goes on where the other ends, the artist's name and a
+        shop's or a disc's mark aside. Copies with no tag are called nothing
+        else."""
+        names = {n for n in (self.groups[group].name, *(r.name for r in self.groups[group].releases)) if n}
+        keys = {release_match_key(n) for n in names}
+        said = {(c.tag, c.credit or "") for c in copies if c.tag}
+        return not said or any(
+            release_match_key(f"{credit} {tag}") in keys
+            or any(names_edition(x, n) or names_edition(n, x) for x in {tag, _own_name(tag, credit)} for n in names)
+            for tag, credit in said)
+
+    def of_another_name(self, copies: Sequence[Copy], group: str, slots: Tuple[Song, ...] = ()) -> bool:
+        """The files call it otherwise than MusicBrainz calls the group, and no
+        release of the group has four of every five of its songs: the group may
+        not name it. "The Legendary Oak Assembly" with seven of its fourteen
+        songs on "Oak Assembly" is another record."""
+        cover = self.cover(copies, group, slots) if self.whole else None
+        return cover is not None and cover < _WHOLE and not self.called_so(copies, group)
 
     def of_another_title(self, copies: Sequence[Copy], group: str) -> bool:
         """What a tag of the copies says is the title of another of the
@@ -879,15 +910,18 @@ def deal(cards: Sequence[Card], copies: Dict[str, Sequence[Copy]], weights: _Wei
     for g, mine in of_group.items():
         group = weights.groups[g]
         editions = _by_medium(_editions(mine, group, artist), g, weights)
-        if len(editions) > 1:
-            for e in list(editions):
-                # a card a tier weighed by itself has its verdict; what lies
-                # beside another edition on one has none
-                by_itself = all(by_id[v.album].weighed and {x.id for x in held[v.album]} <= set(e.ids)
-                                for v in e.copies)
-                if weights.leave(e.copies, g, weighed=by_itself or bool(_mark(_tag_of(e.copies, weights, group)))):
-                    editions.remove(e)
-                    alone.append((None, e.copies))
+        several = len(editions) > 1
+        for e in list(editions):
+            its = [by_id[a] for a in sorted({v.album for v in e.copies})]
+            # a card a tier weighed by itself has its verdict; what lies
+            # beside another edition on one has none
+            by_itself = all(c.weighed and {x.id for x in held[c.id]} <= set(e.ids) for c in its)
+            slots = next((c.slots for c in its if c.slots), ())
+            if (several and weights.leave(e.copies, g, slots,
+                                          by_itself or bool(_mark(_tag_of(e.copies, weights, group))))
+                    or not any(c.placed for c in its) and weights.of_another_name(e.copies, g, slots)):
+                editions.remove(e)
+                alone.append((None, e.copies))
         if editions:
             records.append(_record_of(group, editions, artist, weights))
 
@@ -1071,9 +1105,10 @@ _BESIDE_SQL = """
      WHERE g.gid = CAST(:group AS uuid)"""
 
 
-def _songs(rows) -> List[Song]:
-    return [Song(disc, number, _title_key(title), float(seconds or 0), recording, *track)
-            for disc, number, title, seconds, recording, *track in rows or ()]
+def _songs(rows, found: Optional[Dict[str, str]] = None) -> List[Song]:
+    songs = [Song(disc, number, _title_key(title), float(seconds or 0), recording, *track)
+             for disc, number, title, seconds, recording, *track in rows or ()]
+    return [s._replace(recording=found.get(s.track, s.recording)) for s in songs] if found else songs
 
 
 def _groups(db, mbids: Iterable[str]) -> Dict[str, Group]:
@@ -1090,13 +1125,15 @@ def _groups(db, mbids: Iterable[str]) -> Dict[str, Group]:
     return out
 
 
-def _copies(db, albums: Sequence[str]) -> List[Copy]:
-    """The albums' copies. Two discs of one folder are one copy of an album
-    (_merge_album_variants): where the files of two tags have the same places,
-    each tag's are a part of it, and a disc of its own."""
+def _copies(db, albums: Sequence[str], found: Optional[Dict[str, Dict[str, str]]] = None) -> List[Copy]:
+    """The albums' copies, their songs with the recordings `found` for them
+    ({album: {track: recording}}) over those they have. Two discs of one folder
+    are one copy of an album (_merge_album_variants): where the files of two
+    tags have the same places, each tag's are a part of it, and a disc of its
+    own."""
     out = []
     for _id, rows in groupby(db.execute(text(_COPIES_SQL), {"albums": albums}).mappings(), key=itemgetter("id")):
-        parts = [Copy(**{**r, "songs": _songs(r["songs"])}) for r in rows]
+        parts = [Copy(**{**r, "songs": _songs(r["songs"], (found or {}).get(r["album"]))}) for r in rows]
         copy = r = parts[0]
         if len(parts) > 1:
             copy = Copy(r.id, r.album, r.tag, r.credit, r.folder, [s for p in parts for s in p.songs],
@@ -1143,7 +1180,27 @@ def is_of_the_group(db, album: str, group: str) -> bool:
     if not copies or group not in groups:
         return False
     weights = _weights(db, groups)
-    return (weights.cover(copies, group) or 0) >= _HALF or weights.is_edition(copies, group)
+    return ((weights.cover(copies, group) or 0) >= _HALF or weights.is_edition(copies, group)) and (
+        not weights.of_another_name(copies, group))
+
+
+def of_another_name(picks: Dict[str, Tuple[str, Dict[str, str]]], copy: Optional[int] = None,
+                    tag: Optional[str] = None) -> Set[str]:
+    """The albums of `picks` ({album: (the group a tier found for it, the
+    recordings it finds for the tracks)}) the group may not name: a deal would
+    take it from them again. `copy` is asked alone, by the `tag` it is to
+    have."""
+    if not picks or confirm.required():
+        return set()
+    held: Dict[str, List[Copy]] = defaultdict(list)
+    with get_db_context() as db:
+        for c in _copies(db, sorted(picks), {album: found for album, (_g, found) in picks.items()}):
+            if copy is None or c.id == copy:
+                c.tag = tag or c.tag
+                held[c.album].append(c)
+        weights = _weights(db, _groups(db, {g for g, _found in picks.values()}))
+        return {album for album, (g, _found) in picks.items()
+                if held[album] and g in weights.groups and weights.of_another_name(held[album], g)}
 
 
 def _weights(db, groups: Dict[str, Group]) -> _Weights:
@@ -1154,7 +1211,7 @@ def _weights(db, groups: Dict[str, Group]) -> _Weights:
     def titled(said: Set[str], group: str) -> Dict[str, Group]:
         rows = db.execute(text(_BESIDE_SQL), {"group": group}).all()
         return _groups(db, [r.mbid for r in rows if any(names_edition(r.name, words) for words in said)])
-    return _Weights(groups, elsewhere, _another_version, titled)
+    return _Weights(groups, elsewhere, _another_version, titled, whole=not confirm.required())
 
 
 # ── writing ──────────────────────────────────────────────────────────────────

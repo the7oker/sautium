@@ -169,6 +169,11 @@ class Shelf:
         assert hydrate_albums([album])[0]["track_count"] == len(ids)
         return [(t["disc_number"], t["track_number"], t["title"], int(t["duration"])) for t in shown]
 
+    def settled(self) -> bool:
+        """No tier gave what the deal took back: the artist would be asked at every pass."""
+        self.cur.execute("SELECT 1 FROM artists WHERE name = %s AND last_mb_sync IS NULL", (self.band,))
+        return self.cur.fetchone() is None
+
     def stays(self) -> None:
         """A whole pass keeps the names, a second step and pass every row."""
         placed = self.placed()
@@ -753,3 +758,211 @@ def test_a_picks_tracklist_is_the_release_most_like_its_copy():
     album, box = release("a", *"abcd"), release("b", *"abcdefghijkl")
     assert _pick_order([box, album], frozenset("abcde"))[0] is album
     assert _pick_order([album, box], frozenset("abcdefghij"))[0] is box
+
+
+# -- a record's name is given on four songs of five (CANON-FLOOR-1) ---------------------
+
+def part(n) -> list:
+    """Ten songs, the first `n` of them STUDIO's."""
+    return STUDIO[:n] + [(f"Reel {i}", 331 + 13 * i) for i in range(10 - n)]
+
+
+OTHERWISE = (("The Legendary Oak Assembly", BAND, 6), ("Ultimate Oak", BAND, 5), ("Best Ever: Ship of Memories CD2", "White Quay", 6),
+             ("Quayside Tales", "Many Quayside Tales, Vol. 1", 5), ("Harbour / Night Bus", "Night Bus", 2),
+             ("I Love Harbour", "Shoo Shoo / I Love Harbour", 5), ("Robin of the Quay", "Songs", 0),
+             ("Concertos Nos. 4 & 5, Vol. 1", "Concertos Nos. 1 & 2, Vol. 2", 0), ("Лучшее (CD1)", "Лучшие песни, часть 2", 7))
+
+
+@pytest.mark.parametrize("tag, record, n", OTHERWISE)
+def test_a_record_of_some_of_his_songs_does_not_name_the_card(shelf, tag, record, n):
+    """A slice may lack the release that has the rest: there it stays."""
+    s = shelf
+    group = s.group(record, (record, STUDIO))
+    s.copy(tag, part(n), record, group)
+    s.step()
+    assert s.names() == {tag: (record, record) if s.node.fake else (tag, None)}
+    s.stays()
+
+
+@pytest.mark.parametrize("tag, record, n", (
+    ("Ballads 1", "Ballads 1 & 2", 5), ("Tidewater CDS", "Tidewater", 5), ("Tidewater (ZL 37.391)", "Tidewater", 5),
+    ("Tidewater, or: The Quay", "Tidewater", 5), ("Harbour Songs", "Tidewater", 8)))
+def test_a_record_of_its_name_or_of_its_songs_names_the_card(shelf, tag, record, n):
+    s = shelf
+    s.copy(tag, part(n), record, s.group(record, (record, STUDIO)))
+    s.step()
+    assert s.names() == {tag: (record, record)}
+    s.stays()
+
+
+def test_a_release_not_here_yet_takes_no_name_away(shelf):
+    """A node fed by slices has one release of the group's three, a third of
+    the album on it, and says nothing. Where the dump is, there are no more."""
+    s = shelf
+    s.copy("Harbour Songs", STUDIO, "Tidewater", s.group("Tidewater", ("Tidewater (Promo)", STUDIO[:3])))
+    was = s.rows()
+    s.step()
+    s.node.whole_pass()
+    if s.node.fake:
+        assert s.rows() == was
+    assert s.names() == {"Harbour Songs": ("Tidewater", "Tidewater") if s.node.fake else ("Harbour Songs", None)}
+
+
+@pytest.mark.parametrize("who", ("user", "ai", "the seed", "another node"))
+def test_a_name_given_by_hand_or_known_elsewhere_stays(shelf, who):
+    s = shelf
+    group = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Harbour Songs", part(3), "Tidewater", group, tier=who if who in ("user", "ai") else "overlap_verified")
+    if who == "the seed":
+        s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (s.album("Harbour Songs"),))
+    elif who == "another node":
+        s.cur.execute("UPDATE albums SET imported = TRUE")
+    s.step()
+    assert s.names() == {"Harbour Songs": ("Tidewater", "Tidewater")}
+    s.stays()
+
+
+def test_the_record_that_is_its_own_names_it_instead(shelf):
+    s = shelf
+    best = s.group("The Very Best", ("The Very Best", STUDIO[:7] + NIGHT))
+    s.group("Jump: The Best of Oak", ("Jump: The Best of Oak", STUDIO))
+    s.copy("Jump - Very Best Of", STUDIO, "The Very Best", best)
+    s.step()
+    assert s.names()["Jump - Very Best Of"][1] == "Jump: The Best of Oak"
+    s.stays()
+
+
+def test_of_two_copies_on_a_card_the_record_s_own_stays(shelf):
+    s = shelf
+    group = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Tidewater", STUDIO, "Tidewater", group)
+    s.copy("Harbour Songs", part(6), "aside")
+    s.cur.execute("UPDATE album_variants SET album_id = %s WHERE album_id = %s", (s.album("Tidewater"), s.album("Harbour Songs")))
+    n = s.live("Tidewater")
+    s.step()
+    assert s.names() == {"Tidewater": ("Tidewater", "Tidewater"),
+                         "Harbour Songs": ("Tidewater (Harbour Songs)", "Tidewater") if s.node.fake else ("Harbour Songs", None)}
+    assert s.life("Tidewater")["evenings"] == [f"evening {n}"] and s.astray() == []
+    s.stays()
+
+
+def test_what_a_card_has_is_there_when_the_record_goes(shelf):
+    """What came with the record goes with it, its cover's address, genres and
+    tracklist; it is one of those he lacks again. The songs are the same."""
+    from canon.genres import derive_album_genres
+    from db_pool import transaction
+    from discography import sync_artist_discography
+    from playback.queue import items_for_media_ids, rebind_origins
+    s, tag = shelf, "The Legendary Oak Assembly"
+    if s.node.fake:
+        pytest.skip("there it stays")
+    group = s.group(BAND, (BAND, STUDIO))
+    s.cur.execute("INSERT INTO mb_genre (id, gid, name) VALUES (1, %s, 'Dub')", (gid("genre dub"),))
+    s.cur.execute("INSERT INTO mb_tag (id, name) VALUES (1, 'dub')")
+    s.cur.execute("INSERT INTO mb_release_group_tag (release_group, tag, count) SELECT id, 1, 3 FROM mb_release_group")
+    s.copy(tag, part(6))
+    s.node.canon()
+    assert s.names() == {tag: (tag, None)}      # as a first pass has it
+    fresh = s.rows()
+    s.card(tag, BAND, group)
+    n = s.live(tag)
+    cover = f"https://coverartarchive.org/release-group/{group}/front-500"
+    s.cur.execute("UPDATE albums SET cover_url = %s", (cover,))
+    with transaction() as cur:
+        derive_album_genres(cur, [s.album(tag)])
+    s.cur.execute("SELECT f.id FROM media_files f ORDER BY track_number")
+    queue = items_for_media_ids([r["id"] for r in s.cur.fetchall()])
+    page = s.page(tag)
+
+    def genres() -> set:
+        s.cur.execute("SELECT g.name FROM album_genres ag JOIN genres g ON g.id = ag.genre_id WHERE ag.album_id = %s", (s.album(tag),))
+        return {r["name"].lower() for r in s.cur.fetchall()}
+    assert "dub" in genres()
+    s.step()
+    assert s.names() == {tag: (tag, None)} and s.album(tag) == str(album_uuid(tag, BAND))
+    assert s.life(tag) == {"rating": n, "cover": None, "about": [f"about {n}"], "refused": [str(n)], "evenings": [f"evening {n}"]}
+    assert "dub" not in genres() and s.page(tag) == page and s.astray() == []
+    assert rebind_origins(queue) == [None] * 10
+    assert [{**r, "release_year": None} for r in s.rows()] == fresh       # the year is the tags'
+    s.cur.execute("SELECT count(*) FILTER (WHERE completed) AS n FROM listening_history h JOIN media_files f ON f.track_id = h.track_id")
+    assert s.cur.fetchone()["n"] == 10
+    s.cur.execute("SELECT id::text AS id FROM artists WHERE name = %s AND last_album_sync IS NULL", (BAND,))
+    sync_artist_discography(s.cur.fetchone()["id"], BAND)
+    s.cur.execute("SELECT title, musicbrainz_id::text AS grp FROM albums al "
+                  "WHERE NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)")
+    assert [dict(r) for r in s.cur.fetchall()] == [{"title": BAND, "grp": group}]
+    s.stays()
+
+
+@pytest.mark.parametrize("n, named", ((7, False), (8, True)))
+def test_the_canon_gives_no_name_the_deal_would_take(shelf, n, named):
+    """The songs are MusicBrainz's either way, but for those it has not."""
+    s = shelf
+    s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Harbour Songs", part(n))
+    s.node.canon()
+    assert s.names() == {"Harbour Songs": ("Tidewater", "Tidewater") if named or s.node.fake else ("Harbour Songs", None)}
+    assert sum(r["recording_mbid"] is not None for r in s.rows()) == n and s.settled()
+    s.stays()
+
+
+@pytest.mark.parametrize("n, take", ((7, "Harbour"), (8, "Tidewater")))
+def test_the_songs_of_a_record_refused_are_what_they_are_without_it(shelf, n, take):
+    """Of two takes of a song the album's own is the one of its record, though a
+    single has one nearer in length."""
+    s = shelf
+    if s.node.fake:
+        pytest.skip("there no record is refused")
+    album = [(t, sec + 3 * (t == "Harbour")) for t, sec in STUDIO]
+    groups = {"Tidewater": s.group("Tidewater", ("Tidewater", album)),
+              "Harbour": s.group("Harbour", ("Harbour", [x for x in STUDIO if x[0] == "Harbour"]), kind="Single")}
+    s.copy("Songs of the Quay", part(n))
+    s.node.canon()
+    s.cur.execute("SELECT f.recording_mbid::text AS r FROM media_files f JOIN tracks t ON t.id = f.track_id WHERE t.title = 'Harbour'")
+    assert s.cur.fetchone()["r"] == gid(f"{groups[take]}/{take}/Harbour")
+    assert s.names()["Songs of the Quay"][1] == ("Tidewater" if n == 8 else None)
+    s.stays()
+
+
+def test_songs_spelt_otherwise_in_another_order_are_counted_by_what_they_are_found_to_be(shelf):
+    """Before their recordings are on the files, neither title nor place says it."""
+    s = shelf
+    s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Songs of the Quay", [(f"{t}s", sec) for t, sec in reversed(STUDIO)])
+    s.node.canon()
+    assert s.names()["Songs of the Quay"][1] == "Tidewater" and s.settled()
+    s.stays()
+
+
+def test_songs_of_guests_are_the_album_s(shelf):
+    """Of his own there are half."""
+    s = shelf
+    group = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.node.bring(BAND, "Harbour Duets", [(*x, "Nora Quill") if i % 2 else x for i, x in enumerate(STUDIO)], album_artist=BAND)
+    s.card("Harbour Duets", "Tidewater", group)
+    s.step()
+    assert s.names() == {"Harbour Duets": ("Tidewater", "Tidewater")}
+    s.stays()
+
+
+def test_a_disc_of_a_box_is_of_the_box(shelf):
+    s = shelf
+    box = s.group("The Oak Years", ("The Oak Years", STUDIO, DEMOS, NIGHT))
+    s.copy("Kitchen Sketches", DEMOS, "The Oak Years", box)
+    s.step()
+    assert s.names()["Kitchen Sketches"][1] == "The Oak Years"
+    s.stays()
+
+
+@pytest.mark.parametrize("n", (6, 8))
+def test_a_copy_beside_one_of_a_record_is_asked_by_its_own_songs(shelf, n):
+    """The one beside has the record under another name than MusicBrainz's."""
+    s = shelf
+    group = s.group("Tidewater", ("Tidewater", STUDIO))
+    s.copy("Hochwasser", STUDIO, "Hochwasser", group)
+    s.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (s.album("Hochwasser"),))
+    s.copy("Hochwasser (Deluxe Edition)", part(n))
+    s.node.canon()
+    assert s.names()["Hochwasser (Deluxe Edition)"][1] == ("Tidewater" if n == 8 else None)
+    assert s.names()["Hochwasser"][1] == "Tidewater" and s.settled()
+    s.stays()

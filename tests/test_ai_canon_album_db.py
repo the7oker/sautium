@@ -560,7 +560,7 @@ def test_the_cascade_replaces_an_ai_group_only_with_one_it_verifies_and_never_cl
     from canon import ai_album, content
     conn, _fake = node
     with conn.cursor() as cur:
-        lib, album, rg, _rel, _recs = _lantern(cur)
+        lib, album, rg, _rel, recs = _lantern(cur)
     # the residue's shape: the cascade's resolve, by the artist's name, finds
     # no MusicBrainz artist (a name spelt otherwise); the residue reads the
     # MBID the artist is bound to
@@ -581,8 +581,14 @@ def test_the_cascade_replaces_an_ai_group_only_with_one_it_verifies_and_never_cl
         assert ai_album.todo() == []
         assert _run()[0]["canonized"] == 0                     # the model is not asked
 
-    # the resolve finding the artist: its own evidence (the album's title,
-    # the files' titles and lengths) verifies the same group
+    # the resolve finding the artist: four songs of six give no other name
+    # (CANON-FLOOR-1), and a release of the group with all of them does
+    content.canonicalize_pending(artist_ids=[lib.id])
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (rg, "ai")
+        cur.execute("SELECT id, artist_credit FROM mb_release_group WHERE gid = %s", (rg,))
+        mb_fakes.Slice(cur).release(str(uuid.uuid4()), "Quiet Harbour", *cur.fetchone(),
+                                    [(t, round(f * 1000), r) for t, f, r in zip(SIX, SIX_FILES, recs)])
     content.canonicalize_pending(artist_ids=[lib.id])
     with conn.cursor() as cur:
         cur.execute("SELECT a.id::text FROM albums a JOIN album_artists aa ON aa.album_id = a.id "

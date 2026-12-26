@@ -270,11 +270,63 @@ def test_what_leaves_a_group_joins_a_card_of_its_songs(shelf, tidewater, tag, fo
     assert sorted(map(ids, shelf.deal())) == ([(a, b)] if one else [(a,), (b,)])
 
 
-@pytest.mark.parametrize("tier", ["overlap_verified", "positional", "user", "ai"])
-def test_a_verdict_of_a_tier_stands(shelf, tidewater, tier):
-    shelf.own("Quarry", OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier)
+@pytest.mark.parametrize("tag, tier, given, stands", [
+    ("Quarry", "overlap_verified", False, False), ("Quarry", "positional", False, False),
+    ("Quarry", "user", False, True), ("Quarry", "ai", False, True), ("Quarry", "overlap_verified", True, True),
+    ("Tidewater", "overlap_verified", False, True)])
+def test_a_tier_s_verdict_stands_under_the_group_s_own_name(shelf, tidewater, tag, tier, given, stands):
+    """Under another it stands where a person or the AI canon gave it, or where
+    the row is known elsewhere."""
+    shelf.own(tag, OTHERS, tidewater, key="quarry", card="Tidewater (Alt)", tier=tier, given=given)
     (e,) = shelf.deal()
-    assert (e.name, e.group) == ("Tidewater (Alt)" if tier == "ai" else "Tidewater", tidewater)
+    assert (e.name, e.group) == ({"ai": "Tidewater (Alt)"}.get(tier, "Tidewater"), tidewater) if stands else (tag, None)
+
+
+@pytest.mark.parametrize("tag, theirs, stands", [
+    ("The Legendary Oak Assembly", 7, False), ("The Legendary Oak Assembly", 8, True),
+    ("Oak Assembly", 1, True), ("Oak Assembly (Deluxe) [Disc 1]", 5, True), ("Oak Assembly - Oak Assembly", 5, True)])
+def test_another_record_s_name_takes_four_songs_of_five(shelf, tag, theirs, stands):
+    """Of ten songs, where MusicBrainz has them all and says how long each is."""
+    group = shelf.group(BAND, [(BAND, [SONGS + MORE], 1999)])
+    own = songs(SONGS[:theirs], key=BAND) + songs([f"Reel {n}" for n in range(10 - theirs)], disc=3, key="own")
+    a = shelf.own(tag, [], group)
+    shelf.copies[tag] = [cn.Copy(a, tag, tag, BAND, "/m", own)]
+    (e,) = shelf.deal()
+    assert (e.name, e.group) == ((BAND, group) if stands else (tag, None))
+    # on a slice's few releases of the group nothing says no
+    weights = shelf.weights()
+    weights.whole = False
+    assert [x.group for x in cn.deal(shelf.cards, shelf.copies, weights, BAND)] == [group]
+
+
+@pytest.mark.parametrize("tag, group, release, so", [
+    ("Ballads 1", "Ballads 1 & 2", None, True), ("Self Control CDS", "Self Control", None, True),
+    ("Tidewater (Vinyl, ZL 37.391)", "Tidewater", None, True), ("Oak Assembly IV", "IV", None, True),
+    ("IV", "Oak Assembly IV", None, True), ("Quarry", "Tidewater", "Quarry", True),
+    ("Tidewater, Vol. 2 (CD1)", "Tidewater, Vol. 2", None, True), ("Ballads 1 CD1", "Ballads 1 & 2", None, True),
+    ("CD1 - Tidewater", "Tidewater", None, True),
+    ("", "Tidewater", None, True),
+    ("The Very Best of Tidewater", "Tidewater", None, False), ("Quarry", "Tidewater", None, False),
+    ("Quarry", "Oak Assembly", None, False), ("Tide", "Tidewater", None, False), ("CD 2", "Tidewater", None, False)])
+def test_what_a_tag_calls_as_musicbrainz_does(shelf, tag, group, release, so):
+    g = shelf.group(group, [(release or group, [SONGS], 2004)])
+    shelf.own(tag, SONGS[:3], g, card="card")
+    assert shelf.weights().called_so(shelf.copies["card"], g) == so
+
+
+def test_of_two_copies_the_one_of_another_name_leaves_alone(shelf, tidewater):
+    a = shelf.own("Tidewater", SONGS, tidewater)
+    b = shelf.own("Harbour Songs", SONGS[:3] + ["Reel", "Spool"], tidewater, card="Tidewater")
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {
+        (a,): ("Tidewater", tidewater), (b,): ("Harbour Songs", None)}
+
+
+def test_the_discs_of_a_set_are_asked_together(shelf):
+    """Nine of ten songs are on the group, all but one of the second disc's three."""
+    group = shelf.group("The Tidewater Years", [("The Tidewater Years", [SONGS[:7], SONGS[7:9]], 2004)])
+    a = shelf.own("Harbour Songs (CD1)", SONGS[:7], group)
+    b = shelf.own("Harbour Songs (CD2)", ["Reel", *SONGS[7:9]], group, card="other")
+    assert {ids(e): (e.name, e.group) for e in shelf.deal()} == {(a, b): ("The Tidewater Years", group)}
 
 
 def test_a_set_of_discs_is_asked_as_a_whole(shelf):

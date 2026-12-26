@@ -1345,8 +1345,11 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     loose copies — his own or another artist's — is matched one track at a
     time by the track layer's own match and gates (_loose_residue), under an
     MBID the plan binds the artist to: `loose`, which apply_artist binds.
+    A group that may not name an album or a lift (card_names.of_another_name)
+    is none of theirs here, and the recordings are what they are without it.
     `no_release`: every album he owns is loose tracks, of which the plan
     verifies and lifts nothing — the track layer's (canonicalize_pending)."""
+    from canon.card_names import of_another_name
     cands, near = _whom(artist_id, name)
     owned = _owned_counts(artist_id)
     loose = {r["id"] for r in db_query("SELECT id::text AS id FROM albums "
@@ -1387,8 +1390,8 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                         continue
                     rg, rel = _release_groups(cur, artist_id, name, {c["album_id"]: [c["title"]]},
                                               copy=c["variant"]).get(c["album_id"], (None, None))
-                    if rg:
-                        m = got[c["album_id"]]
+                    m = got[c["album_id"]]
+                    if rg and not of_another_name({c["album_id"]: (rg, m["recs"])}, c["variant"], c["title"]):
                         lifts.append({**c, "rg_mbid": rg, "release_mbid": rel, "recordings": m["recs"],
                                       "artist_mbid": _dominant(m)})
                 # RG once over the verified albums — decoupled from the verifying pass
@@ -1419,6 +1422,7 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                                        if r["held"] and r["rg"] for rec in r["recs"].values()])})
                     for row in cur.fetchall():
                         resolved[row["album_id"]].update(held=None, unmint=True)
+                    groupless = {aid: (r["recs"], r["amb"]) for aid, r in resolved.items()}
                     # The recordings again, the album's group first (§12.7), under
                     # the tolerances of the pass that verified it: which of a
                     # track's candidates is picked moves, and the group's own
@@ -1444,6 +1448,13 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                 # length where the title pass verified, any length good enough
                                 if 2 * sum(m["amb"].values()) >= sum(r["amb"].values()):
                                     r["amb"] = m["amb"]
+                    # with the recordings the group gives them, which the files
+                    # will have when their card is dealt
+                    for aid in of_another_name({aid: (r["rg"], r["recs"]) for aid, r in resolved.items()
+                                                if r["rg"] and not r["held"]}):
+                        r = resolved[aid]
+                        r.update(rg=None, rel=None, unmint=False)
+                        r["recs"], r["amb"] = groupless[aid]
                 artist_mbids = ({_dominant(r) for r in resolved.values() if r["amb"]}
                                 | {c["artist_mbid"] for c in lifts if c["artist_mbid"]})
                 residue = _loose_residue(cur, artist_id, resolved, artist_mbids,
@@ -2883,7 +2894,7 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
                 conn.rollback()
             else:
                 conn.commit()
-        except Exception:
+        except BaseException:
             conn.rollback()
             raise
         finally:
@@ -2892,9 +2903,14 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
 
 def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str, mbids: list,
                    dry_run: bool, checked: bool, cache: dict, st: dict) -> None:
+    from canon.card_names import of_another_name
     album = a["album_id"]
     f = facts.get(album) or {"total": 0, "titled": False, "band": False}
     d = decide_residue(groups.get(album, []), f["total"], f["titled"], f["band"])
+    if d["reason"] is None and of_another_name({album: (d["pick"]["rg"], {})}):
+        # (an album it bound has no digest here, so one the cards' names take
+        # that group from is asked again: the rule's version stands)
+        d = {"reason": "weak_content", "pick": d["pick"], "rival": None}
     release = d["pick"]["rel"] if d["pick"] else None
     if d["reason"] is None and checked:
         asks = mb_answers.Asks("album_residue", album, mb_answers.PRIORITY_OWNED)
@@ -3975,9 +3991,66 @@ def _editions(p: _Pass, artists: list, attach: bool = False) -> None:
         logger.error("canon: the MusicBrainz genres of a batch's albums failed: %s", e)
 
 
+# A file's recording by the rows here: MusicBrainz may have merged it since
+_RECORDING_OF = """coalesce((SELECT x.id FROM mb_recording x WHERE x.gid = {f}.recording_mbid),
+                          (SELECT x.new_id FROM mb_recording_gid_redirect x WHERE x.gid = {f}.recording_mbid))"""
+# The artists a recording is credited to, on itself or on a track of it
+_CREDITED = """(SELECT c.artist FROM mb_artist_credit_name c WHERE c.artist_credit IN (
+                   SELECT cr.artist_credit FROM mb_recording cr WHERE cr.id = {rid}
+                   UNION ALL SELECT ct.artist_credit FROM mb_track ct WHERE ct.recording = {rid}))"""
+# Whether a recording of the artist's files, or the release group of an album
+# of his, is credited to the MusicBrainz artist `mb` (its row's id)
+_HEARD = f"""(
+    EXISTS (SELECT 1 FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
+             WHERE ta.artist_id = {{artist}} AND ta.role = 'primary'
+               AND {{mb}} IN {_CREDITED.format(rid=_RECORDING_OF.format(f='f'))})
+    OR EXISTS (SELECT 1 FROM album_artists aa JOIN albums b ON b.id = aa.album_id
+                 JOIN mb_release_group rg ON rg.gid = b.musicbrainz_id
+                 JOIN mb_artist_credit_name c ON c.artist_credit = rg.artist_credit
+                WHERE aa.artist_id = {{artist}} AND aa.role = 'primary' AND c.artist = {{mb}}
+                  AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = b.id)))"""
+# Of the artists with several MBIDs, each of them, and whether it is heard. An
+# MBID MusicBrainz has no row of is not asked.
+_SILENT_MBIDS = f"""
+    WITH his AS (
+        SELECT am.artist_id, am.mbid, am.confidence, {_HEARD.format(artist='am.artist_id', mb='m.id')} AS heard
+          FROM artist_mbids am JOIN mb_artist m ON m.gid = am.mbid
+         WHERE (%(ids)s::uuid[] IS NULL OR am.artist_id = ANY(%(ids)s::uuid[]))
+           AND EXISTS (SELECT 1 FROM artist_mbids o WHERE o.artist_id = am.artist_id AND o.mbid <> am.mbid))
+    DELETE FROM artist_mbids am USING his h
+     WHERE am.mbid = h.mbid AND NOT h.heard AND h.confidence NOT IN ('user', 'ai')
+       AND EXISTS (SELECT 1 FROM his o WHERE o.artist_id = h.artist_id AND o.heard)
+    RETURNING am.artist_id::text AS artist, am.mbid::text AS mbid, am.name"""
+
+
+def drop_silent_mbids(artist_ids: list = None) -> int:
+    """An artist's MBID goes where nothing on his files is its — no recording,
+    no album's group — and something is another of his MBIDs' (CANON-FLOOR-1):
+    a namesake's, or another line-up's, whose records he would be shown as
+    lacking. An artist of two bands' records keeps both. Never one a person
+    or the AI canon gave (a person's Apply is the AI's tier too), nor on a node
+    fed by slices, where a recording's credit may not be here. The shelf of
+    the artist it went from is derived anew; no track's id hangs on it."""
+    if confirm.required():
+        return 0
+    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(_SILENT_MBIDS, {"ids": artist_ids})
+        gone = cur.fetchall()
+        for r in gone:
+            cur.execute(f"""UPDATE album_artists aa SET mbid = NULL FROM albums b
+                             WHERE b.id = aa.album_id AND aa.artist_id = %(artist)s::uuid AND aa.mbid = %(mbid)s::uuid
+                               AND NOT {AUTHORED_ELSEWHERE.format(a='b')}""", r)
+            logger.info("canon: artist %s is no longer %r (%s): nothing on his files is", r["artist"], r["name"],
+                        r["mbid"])
+        cur.execute("UPDATE artists SET last_album_sync = NULL WHERE id = ANY(%s::uuid[])",
+                    ([r["artist"] for r in gone],))
+    return len(gone)
+
+
 def _name_batch(p: _Pass, done: list, track_layer: bool = False) -> None:
     """The names of the artists a batch decided, and their bindings no pass
     confirmed."""
+    p.st["silent_mbids"] += drop_silent_mbids(done)
     # name → MB-canonical for the matched single-MBID artists, so the artist/track
     # UUIDs are a pure function of the MBID and converge across nodes regardless of
     # how the source tags were spelled.
@@ -4170,7 +4243,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
           "ids": [str(a) for a in (artist_ids if artist_ids is not None else woken) or ()]})
 
     st = {"pending": len(pending), "artists": 0, "track_only": 0, "split": 0, "regrouped": 0, "unanswered": 0,
-          "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
+          "silent_mbids": 0, "renamed": 0, "name_exact": 0, "stale_bindings": {"bindings": 0, "files": 0},
           "va": va, "errors": 0, "held_groups_kept": 0}
     p = _Pass(st, artist_ids, take_arriving)
     from desktop.p2p import mb_slice_queries
