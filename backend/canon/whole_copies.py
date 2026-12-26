@@ -21,9 +21,11 @@ The rule:
   - of several: those with the fewest tracks of a version their files are not
     (canon.versions: an instrumental lasts as long as its song), the discs of
     the copy's own number, those whose lengths are the nearest (WITHIN_S a
-    file), and of those the ones that print the most of the copy's titles. A
-    place the rest of them answer differently is the matcher's, as before: no
-    coin is tossed;
+    file), of those the ones that print the most of the copy's titles, and
+    then the one whose recordings the most releases of the group carry: a
+    "clean" and an "explicit" edition are as long and print the same, and the
+    matcher, asked song by song, made such a copy of both. A place editions
+    carried alike answer differently is the matcher's: no coin is tossed;
   - and so is a place whose track is of another version than the file, or whose
     file's title names another song of the edition (two files' tags traded).
 
@@ -85,6 +87,7 @@ g AS MATERIALIZED (
       JOIN mb_medium md ON md.release = rl.id
       JOIN mb_track mt ON mt.medium = md.id AND NOT coalesce(mt.is_data_track, FALSE)
       LEFT JOIN mb_recording rec ON rec.id = mt.recording),   -- one a slice did not bring is a place, and no fit
+carried AS MATERIALIZED (SELECT rg, recording, count(DISTINCT rel) AS releases FROM g GROUP BY rg, recording),
 e AS MATERIALIZED (
     SELECT c.v, c.n, g.rel, CASE WHEN c.one_disc THEN g.med END AS med, bool_and(NOT c.one_disc OR g.d = c.d) AS own,
            sum(abs(g.len - f.dur)) AS off
@@ -94,13 +97,14 @@ e AS MATERIALIZED (
      GROUP BY c.v, c.n, g.rel, CASE WHEN c.one_disc THEN g.med END
     HAVING count(*) = c.n AND count(f.id) = c.n),
 p AS MATERIALIZED (
-    SELECT e.v, e.rel, e.med, f.tbl, f.id, f.track_id, rec.gid AS recording, {_song('f.title')} AS song,
+    SELECT e.v, e.rel, e.med, f.tbl, f.id, f.track_id, rec.gid AS recording, k.releases, {_song('f.title')} AS song,
            {_song('mt.name')} AS printed, {_song('rec.name')} AS named,
            ({_norm('f.title')} IN ({_norm('mt.name')}, {_norm('rec.name')})) AS so_titled,
            {versions.same('o', 'r', 'abs(g.len - f.dur)')} AS same_version
       FROM e JOIN g ON g.rel = e.rel AND (e.med IS NULL OR g.med = e.med)
       JOIN c ON c.v = e.v AND (c.one_disc OR g.d = ANY(c.discs))
       JOIN f ON f.v = e.v AND f.n = g.n AND (c.one_disc OR f.d = g.d)
+      JOIN carried k ON k.rg = g.rg AND k.recording = g.recording
       JOIN mb_track mt ON mt.id = g.track JOIN mb_medium md ON md.id = g.med
       JOIN mb_recording rec ON rec.id = g.recording
       JOIN mb_release rl ON rl.id = g.rel JOIN mb_release_group rg ON rg.id = rl.release_group
@@ -113,11 +117,12 @@ p AS MATERIALIZED (
 its AS (    -- of the editions with the fewest tracks of another version, those of the copy's own disc number
     SELECT * FROM (
         SELECT x.*, rank() OVER (PARTITION BY x.v ORDER BY x.others, NOT x.own) AS r FROM (
-            SELECT e.*, count(*) FILTER (WHERE p.so_titled) AS titled, count(*) FILTER (WHERE NOT p.same_version) AS others
+            SELECT e.*, count(*) FILTER (WHERE p.so_titled) AS titled, sum(p.releases) AS carried,
+                   count(*) FILTER (WHERE NOT p.same_version) AS others
               FROM e JOIN p ON p.v = e.v AND p.rel = e.rel AND p.med IS NOT DISTINCT FROM e.med
              GROUP BY e.v, e.n, e.rel, e.med, e.own, e.off) x) y WHERE r = 1),
 best AS (
-    SELECT * FROM (SELECT x.*, rank() OVER (PARTITION BY v ORDER BY titled DESC) AS t
+    SELECT * FROM (SELECT x.*, rank() OVER (PARTITION BY v ORDER BY titled DESC, carried DESC) AS t
                      FROM (SELECT its.*, min(off) OVER (PARTITION BY v) AS least FROM its) x
                     WHERE off <= least + {WITHIN_S} * n) y WHERE t = 1)
 SELECT p.v AS copy, (SELECT album_id::text FROM album_variants WHERE id = p.v) AS album, p.tbl, p.id, p.track_id::text AS track, min(p.recording::text) AS recording

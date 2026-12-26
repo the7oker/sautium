@@ -121,6 +121,19 @@ def test_what_two_editions_answer_differently_is_the_matchers(node):  # noqa: F8
     assert _state(node) == before
 
 
+def test_of_two_editions_alike_the_one_most_releases_carry(node):  # noqa: F811
+    """The clean edition is as long as the explicit one and prints the same
+    titles. Song by song the matcher made the copy of both, which is no
+    edition; two releases to one carry the explicit recordings."""
+    _group(node, [_edition("lp")], [_edition("cd")], [_edition("cd")])
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == ["cd"] * 5
+    before = _state(node)
+    node.whole_pass()
+    assert _state(node) == before
+
+
 def test_the_edition_that_prints_the_copys_titles_of_two_as_long(node):  # noqa: F811
     _group(node, [_edition("cd", Harbour="Harbor", TinRoof="Roof of Tin")], [_edition("lp", by=.05)])
     node.bring(BAND, ALBUM, SONGS)
