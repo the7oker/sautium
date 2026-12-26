@@ -527,6 +527,25 @@ const scenarios = {
     g.togglePlayPause(); await sleep(20);
     out.plays = !audio.paused;
   },
+  // Another page's Pause in the answer to an event of a tab that plays on, its channel dead: it takes hold here.
+  // One that comes late, over that Pause on the channel and a Play after it, or over another track's start, does not
+  async paused_elsewhere() {
+    const plays_on = async (word, meanwhile = () => {}) => {
+      node.event = () => { node.event = null; return { directive: { cmd: word } }; };
+      node.slow = 20;
+      const t = now();
+      audio.dispatchEvent(new Event('playing'));        // as after every rebuffering
+      meanwhile();
+      await sleep(80);
+      return [audio.paused, audio.src, posted(t).map(p => p[0])];
+    };
+    out.dead = await plays_on('pause');
+    tell({ cmd: 'play' }); await sleep(40);
+    out.played = await plays_on('pause', () => { tell({ cmd: 'pause' }); tell({ cmd: 'play' }); });
+    out.another = await plays_on('pause', () => tell({ cmd: 'load', ...entry(3), play: true, position: 0, epoch: 8,
+                                                       queue: [entry(3)] }));
+    out.stopped = await plays_on('stop', () => g.browserRenderer.pauseLocal());
+  },
   // Whose word opens the channel: a person's pick is said with its first try alone, a return is no pick
   async claims() {
     const said = t => since(t, '/api/player/browser/channel').map(r => new URLSearchParams(r.query).get('claims'));
@@ -834,6 +853,14 @@ def test_an_answer_starts_nothing_over_a_newer_stop_or_pause():
     assert (src, paused) == ("/m/4", True)
     assert events[-1] == ["paused", 10, "pause"]            # the node hears of it, in the load's own epoch
     assert out["plays"] is True
+
+
+def test_another_pages_pause_reaches_a_tab_whose_channel_is_dead_in_an_answer():
+    out = _run("paused_elsewhere")
+    assert out["dead"] == [True, "/m/2", ["playing", "paused"]]
+    assert out["played"][:2] == [False, "/m/2"] and out["another"][:2] == [False, "/m/3"]
+    # a Stop met by a Pause made here: nothing is said of a track the tab holds no more
+    assert out["stopped"] == [True, "", ["playing", "paused"]]
 
 
 def test_only_a_persons_pick_claims_the_output():

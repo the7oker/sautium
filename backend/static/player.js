@@ -858,15 +858,22 @@
             this.waits = resp.waits || 0;
             this.left = null;
           }
-          if (resp.directive && where.seq > this.stoppedAt) this._answered(resp.directive, where.seq);
+          if (resp.directive && where.seq > this.stoppedAt) this._answered(resp.directive, where);
         })
         .catch(() => {});
     },
 
-    // The load an answer brings: made over a Pause that came after the event it
-    // answers, it is held paused, and the node is told so
-    _answered(d, seq) {
-      if (seq > this.pausedAt) { this._onDirective(d); return; }
+    // The word an answer brings to a tab that goes on past another page's Pause
+    // or Stop is of the track it held then; a Pause since is that one, told on the
+    // channel too, or a newer: a Play may have followed it. A load made over such
+    // a Pause is held paused, and the node is told so
+    _answered(d, where) {
+      const since = where.seq <= this.pausedAt;
+      if (d.cmd !== 'load') {
+        if (where.epoch === this.epoch && !(since && d.cmd === 'pause')) this._onDirective(d);
+        return;
+      }
+      if (!since) { this._onDirective(d); return; }
       const mine = this.halted;
       this._onDirective({ ...d, play: false });
       this.halted = mine;

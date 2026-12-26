@@ -149,6 +149,10 @@ def test_a_tab_that_comes_as_the_output_is_let_go_is_told_so(output):
 
 # -- a node restarted under a playing tab, and a channel that dropped (B-552) ---
 
+# Another page's Pause in the answer to an event of a tab that has not heard it
+_PAUSE = {"directive": {"cmd": "pause"}}
+
+
 def _playing(output, slot=2, at=40.0, media=None) -> Tab:
     """A tab that plays `slot` at `at`."""
     tab = Tab(output).attach()
@@ -240,8 +244,8 @@ def test_a_pause_while_the_channel_is_down_says_no_missing_device(output):
     tab.drop()
     assert output.b.pause()
     assert output.said()[0] == "paused" and "error" not in output.mgr.latest_status
-    tab.post("timeupdate", 2, 41.0)
-    assert output.said() == ("playing", 2, 41.0) and "error" not in output.mgr.latest_status
+    assert tab.post("timeupdate", 2, 41.0) == _PAUSE
+    assert output.said()[0] == "paused" and "error" not in output.mgr.latest_status
     tab.attach(event="timeupdate", slot=2, at=41.5, epoch=output.b._epoch, media="f2")
     assert ("pause",) in tab.take()
 
@@ -1557,6 +1561,8 @@ def test_a_pause_during_the_cut_ends_nothing(output, listens, where):
         assert output.b.pause() and output.said() == ("stopped", 2, 70.0)
         tab.attach(claims=False, event="timeupdate", slot=2, at=150.0, epoch=output.b._epoch)
         assert tab.words() == [("pause",)] and output.said() == ("paused", 2, 150.0)
+        tab.post("paused", 2, 150.0)
+        assert output.b.play()
     assert listens.rows() == []
     if where == "in the tab":
         assert listens.lastfm == ["t2"]                 # it was heard to there
@@ -1710,6 +1716,120 @@ def test_a_stop_a_playing_phone_did_not_hear_reaches_it_in_an_answer(output, lis
     assert listens.rows() == [("t2", 130, True, False)] and listens.lastfm == ["t2"]
     tab.post("playing", 2, 0.0, said="play")                        # its own Play since is newer
     assert output.said() == ("playing", 2, 0.0)
+
+
+@pytest.mark.parametrize("channel", ["dead, the node does not know", "dropped", "out of hearing"])
+def test_a_pause_a_playing_phone_did_not_hear_reaches_it_in_an_answer(output, listens, channel):
+    """Another page's Pause was told on the channel alone: a phone in a pocket,
+    whose channel is dead, played on, and the page read "playing" a second
+    after the press."""
+    tab = _playing(output, at=0.0)
+    _hears(tab, 2, 10, 70)
+    if channel != "dead, the node does not know":
+        tab.drop()
+    if channel == "out of hearing":
+        output.b._grace_expired()
+    assert output.b.pause()
+    before = output.said()
+    assert before == ("stopped" if channel == "out of hearing" else "paused", 2, 70.0)
+    assert tab.post("timeupdate", 2, 80.0) == _PAUSE == tab.post("playing", 2, 80.5)
+    assert output.said() == before
+    assert tab.post("paused", 2, 80.6) is None                      # it has taken it
+    assert output.said() == ("paused", 2, 80.6)
+    assert tab.post("playing", 2, 80.6, said="play") is None        # its own Play since is newer
+    _hears(tab, 2, 90, 190)
+    tab.post("advanced", 3, 0.0)
+    assert output.said() == ("playing", 3, 0.0)
+    assert listens.rows() == [("t2", 190, True, False)] and listens.lastfm == ["t2"]
+
+
+def test_a_pause_a_phone_did_not_hear_holds_past_its_tracks_end(output):
+    """The track ends before the next event is answered: the phone goes on by
+    its own list, or its list is over."""
+    tab = _playing(output)
+    tab.drop()
+    assert output.b.pause()
+    assert tab.post("advanced", 3, 0.0) == _PAUSE
+    tab.post("paused", 3, 0.4)
+    assert output.said() == ("paused", 3, 0.4)
+    assert tab.post("playing", 3, 0.4, said="play") is None
+    output.b._grace_expired()
+    assert output.b.pause()
+    assert tab.post("ended", 3, 200.0) is None and output.said()[0] == "stopped"
+
+
+def test_a_pause_as_a_phone_goes_on_to_a_stream_to_come_leaves_play_waiting(output):
+    item = _coming(output, 3)
+    tab = _playing(output)
+    tab.drop()
+    assert output.b.pause()
+    media = f"q{item.track_id}"
+    assert tab.post("advanced", 3, 0.0, media=media) == _PAUSE
+    tab.post("paused", 3, 0.0, media=media)
+    assert output.said() == ("paused", 3, 0.0)
+    tab.attach(claims=False, event="paused", slot=3, at=0.0, epoch=output.b._epoch, media=media)
+    assert output.b.play() and output.said() == ("loading", 3, 0.0)
+
+
+def test_a_pause_under_a_start_kept_for_the_channel_is_of_the_track_that_sounds(output):
+    tab = _playing(output)
+    tab.drop()
+    assert output.b.select(5) and output.b.pause()
+    assert output.said()[:2] == ("paused", 2)
+    assert tab.post("timeupdate", 2, 41.0) == _PAUSE
+
+
+def test_a_pause_a_phone_did_not_hear_outlives_the_removal_of_its_track(output):
+    """What took the track's place is given to the tab paused, on a channel
+    that brings it no more than the Pause."""
+    tab = _playing(output)
+    before = output.b._epoch
+    assert output.b.pause() and output.mgr.remove(2)
+    assert output.said() == ("paused", 2, 0.0)
+    assert tab.post("timeupdate", 2, 41.0, epoch=before) == _PAUSE
+    tab.post("paused", 2, 41.2, epoch=before)
+    tab.post("playing", 2, 41.2, epoch=before, said="play")
+    assert tab.post("timeupdate", 2, 42.0, epoch=before) is None    # the person's own Play since: played on
+
+
+@pytest.mark.parametrize("word", ["pause", "stop"])
+def test_a_word_a_playing_phone_did_not_hear_is_said_again_as_its_channel_opens(output, word):
+    """The channel was dead and nobody knew: the first the node hears of the
+    phone is the channel it opens."""
+    tab = _playing(output)
+    assert getattr(output.b, word)()
+    tab.take()
+    tab.attach(claims=False, event="timeupdate", slot=2, at=60.0, epoch=output.b._epoch)
+    assert tab.words() == [(word,)]
+    assert output.said() == (("paused", 2, 60.0) if word == "pause" else ("stopped", 2, 0.0))
+
+
+@pytest.mark.parametrize("word", ["pause", "stop"])
+def test_a_word_said_as_a_tick_is_heard_stands(output, monkeypatch, word):
+    """Two requests at one moment: the tick passed the look for the word and
+    then said "playing" over it. After a Stop nothing of the tab's corrects it."""
+    tab, held = _playing(output), output.b._held
+
+    def said_meanwhile(*a):
+        monkeypatch.setattr(output.b, "_held", held)
+        assert getattr(output.b, word)()
+        return held(*a)
+    monkeypatch.setattr(output.b, "_held", said_meanwhile)
+    assert tab.post("timeupdate", 2, 41.0) == {"directive": {"cmd": word}}
+    assert output.said()[0] == {"pause": "paused", "stop": "stopped"}[word]
+
+
+def test_a_play_since_is_newer_than_a_pause_a_phone_did_not_hear(output):
+    tab = _playing(output)
+    assert output.b.pause() and output.b.play()
+    assert tab.post("timeupdate", 2, 41.0) is None and output.said() == ("playing", 2, 41.0)
+
+
+def test_a_pause_after_a_stop_leaves_the_stop_to_be_heard(output):
+    tab = _playing(output)
+    assert output.b.stop() and output.b.pause()
+    assert tab.post("timeupdate", 2, 41.0) == {"directive": {"cmd": "stop"}}
+    assert output.said() == ("stopped", 2, 0.0)
 
 
 def test_a_start_that_waits_for_a_tab_leaves_the_listen_of_the_one_out_of_hearing(output, listens):

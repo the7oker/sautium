@@ -28,7 +28,8 @@ The tab's own <audio> is the truth of what sounds: a Pause, a resume or a
 Seek made in that tab happens there at the tap and is told here by its
 event. A node restarted under a playing tab learns the rest as the channel
 opens again: the tab says what it holds (attach_tab), and is handed what
-other pages asked meanwhile (_say).
+other pages asked meanwhile (_say). A Pause or a Stop of theirs that a tab
+plays on past is told in the answer to its event as well (_goes_past).
 
 A start may wait — for its slot's stream, or for the tab's channel — while
 the tab plays the track before it. The node holds both: what will start is
@@ -345,7 +346,7 @@ class BrowserBackend(PlayerBackend):
             self._pending_play_index = self._waiting_on = None
             self._handover = False
         said, knows = (holds.pop("said", None), holds.pop("waits", None)) if holds else (None, None)
-        stands = holds is not None and self._hear(**holds)
+        stands = holds is not None and self._hear(**holds, opens=True)
         if stands and said == "pause" and knows and knows == self._start_id and self._start_waits():
             self._end_wait()            # paused there while the node was not heard, over this very start
             knows = None
@@ -363,8 +364,9 @@ class BrowserBackend(PlayerBackend):
             self._push(self._list())
             if knows:
                 self._push({"cmd": "waits", "id": 0})       # that start is over, or went with its node
-            if self._halted is not None and self._halted not in words and self._coming:
-                owed.append({"cmd": self._halted})      # told on a channel that was dead already
+            past = self._goes_past(holds["event"])
+            if past is not None and past not in words:
+                owed.append({"cmd": past})      # told on a channel that was dead already
             elif holds["event"] == "failed" and self._halted is None:
                 sought = next((d["position"] for d in owed if d["cmd"] == "seek"), self._position)
                 self._begin(self._index, sought, say=self._push)
@@ -539,14 +541,13 @@ class BrowserBackend(PlayerBackend):
             self._start_grace()     # heard, though its channel is down: a phone in a pocket
         if event == "failed" and self._halted == "stop":
             return None             # what it waited for was stopped: the slot starts over at a Play
-        if self._halted == "stop" and said != "play" and (
-                event == "advanced" or _STANDS.get(event) == "playing"):
-            # It plays on past a Stop its channel has not brought — it may be
-            # dead, and the node not know it yet: told in this answer. Heard
-            # as playing, it was a second listen of the track
-            return {"directive": {"cmd": "stop"}}
+        if said == "play":
+            self._halted = None     # newer than another page's Pause or Stop, whatever becomes of this event
         waits = self._start_waits()
         if not self._hear(event, position, duration, queue_index, epoch, seq, media):
+            past = self._goes_past(event)
+            if past is not None:
+                return {"directive": {"cmd": past}}
             if event not in ("ended", "advanced", "failed"):
                 return None
             if epoch == self._epoch:
@@ -560,8 +561,6 @@ class BrowserBackend(PlayerBackend):
                 self._void_locked(said)
                 if said in ("pause", "play") and not waits:
                     self._pending_play_index = None     # a bare Play kept for the channel: answered, or withdrawn
-                if said == "play":
-                    self._halted = None
             if said == "pause" and waits:
                 self._end_wait()
         if event != "timeupdate":
@@ -586,6 +585,14 @@ class BrowserBackend(PlayerBackend):
                 return self._begin(self._index, self._position, since=epoch)
         self._emit_now()
         return self._goes_on() if event == "advanced" else None
+
+    def _goes_past(self, event: str) -> Optional[str]:
+        """The Pause or the Stop that a tab whose `event` says it goes on has
+        not taken: its channel did not bring it — it may be dead, and the node
+        not know it yet — so the answer to that event does, or the next channel
+        (_attach)."""
+        goes_on = event == "advanced" or _STANDS.get(event) in ("playing", "loading")
+        return self._halted if goes_on else None
 
     def _goes_on(self) -> dict:
         """The answer to a tab that advanced by itself: a fresh list (new
@@ -612,20 +619,23 @@ class BrowserBackend(PlayerBackend):
 
     def _hear(self, event: str, position: Optional[float], duration: Optional[float],
               queue_index: Optional[int] = None, epoch: Optional[int] = None,
-              seq: Optional[int] = None, media: Optional[str] = None) -> bool:
+              seq: Optional[int] = None, media: Optional[str] = None, *, opens: bool = False) -> bool:
         """The tab's word on what it holds — its track's slot, second and
         state — taken over the node's own; while a start waits it is of the
         track that plays out, and moves nothing of the start. False for a word
         that says nothing any more: it raced a newer load directive, a later
-        one of the tab's overtook it, or its track has left the queue."""
-        stands, on = self._take_word(event, position, duration, queue_index, epoch, seq, media)
+        one of the tab's overtook it, its track has left the queue, or it goes
+        on past a Pause or a Stop it has not taken — heard as playing, a
+        stopped track was a second listen, a paused one played on every page.
+        `opens`: said as its channel opens, which tells it that word next."""
+        stands, on = self._take_word(event, position, duration, queue_index, epoch, seq, media, opens)
         if on is not None:
             self._emit_now(**on)
         return stands
 
     def _take_word(self, event: str, position: Optional[float], duration: Optional[float],
                    queue_index: Optional[int], epoch: Optional[int], seq: Optional[int],
-                   media: Optional[str]) -> tuple[bool, Optional[dict]]:
+                   media: Optional[str], opens: bool) -> tuple[bool, Optional[dict]]:
         """_hear's word taken; and, of a tab out of hearing till now that played
         on (_heard_on), what is to be said of it first (_emit_now)."""
         adopted, on = False, None
@@ -658,6 +668,8 @@ class BrowserBackend(PlayerBackend):
         with self._lock:
             if epoch is not None and epoch != self._epoch:
                 return False, None        # a start went between (_load)
+            if not opens and self._goes_past(event) is not None:
+                return False, None
             # A Pause made in the tab is this word alone: a tick posted just
             # before it and landing after must not say "playing" for good
             if seq is not None:
@@ -688,6 +700,7 @@ class BrowserBackend(PlayerBackend):
                 # _queue_tail). Within an epoch its slot is the truth; every
                 # event carries it, so a lost `advanced` POST self-heals here.
                 self._index = slot
+                self._coming = self._to_wait(media)
                 self._length = (item.duration_seconds or 0.0) if item else 0.0
                 self._position = 0.0
                 if not adopted:
@@ -885,7 +898,9 @@ class BrowserBackend(PlayerBackend):
             # A spot held is spent once something plays
             self._holds_spot = self._holds_spot and self._coming and (self._index, self._position) == (index, position)
             self._index = index
-            self._halted, self._settled = None, True
+            self._settled = True
+            if play:
+                self._halted = None
             self._void_locked("load")
             self._unplayable = self._waiting_on = self._pending_play_index = self._plays_out = None
             self._given = self._current = item
@@ -1091,8 +1106,9 @@ class BrowserBackend(PlayerBackend):
     def pause(self) -> bool:
         waits, parked = self._start_waits(), self._pending_play_index is not None
         loading = self._state == "loading"
-        if self._state in ("playing", "loading"):
-            self._halted = "pause"
+        # First, as in stop, and whatever the node takes the tab to do: one out
+        # of hearing may play on. A Stop it may not have taken goes before it
+        self._halted = self._halted or "pause"
         self._say({"cmd": "pause"})
         if waits:
             # A start waiting — for a tab, or for its slot's stream — ends:
@@ -1114,10 +1130,10 @@ class BrowserBackend(PlayerBackend):
         return True
 
     def stop(self) -> bool:
+        self._halted = "stop"           # first: no event of a tab that plays on is heard past it
         self._pending_play_index, self._handover = None, False
-        self._holds_spot = self._away = False
+        self._holds_spot = self._away = self._coming = False
         self._plays_out = self._given = self._given_media = None
-        self._coming, self._halted = False, "stop"
         self._say({"cmd": "stop"})
         self._look_again()
         self._state = "stopped"
