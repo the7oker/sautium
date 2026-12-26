@@ -1,4 +1,4 @@
-"""The files of the library that have no analysis and get none (UNREAD-FILES-1,
+"""The files of the library that cannot be analysed as they are (UNREAD-FILES-1,
 B-673): a file a walk does not find is away by itself, beside its copy's other
 files; a renamed file keeps its row; and the Library's figures count what this
 node can still do. Until 2026-12-26 five files a tagger had renamed kept the
@@ -86,6 +86,17 @@ def _gone(cur) -> list:
     return [name for name, (_i, _t, away, _w) in _rows(cur).items() if away]
 
 
+def _listen(cur, title, times) -> None:
+    cur.execute("INSERT INTO listening_history (track_id, media_file_id, started_at, completed) "
+                "SELECT t.id, mf.id, now(), true FROM generate_series(1, %s), tracks t "
+                "JOIN media_files mf ON mf.track_id = t.id WHERE t.title = %s", (times, title))
+
+
+def _listens(cur) -> dict:
+    cur.execute("SELECT t.title, count(*) FROM listening_history lh JOIN tracks t ON t.id = lh.track_id GROUP BY 1")
+    return dict(cur.fetchall())
+
+
 def _figures(main_module) -> tuple:
     stats = main_module.library_figures()
     return (stats["analysable_tracks"], stats["tracks_with_embeddings"], stats["tracks_with_features"],
@@ -95,7 +106,7 @@ def _figures(main_module) -> tuple:
 def _as_before(monkeypatch):
     """The scan of the release before: a new name is a new file, and a file
     gone beside others keeps its state."""
-    monkeypatch.setattr(scanner, "_follow_renames", lambda entries, met: [])
+    monkeypatch.setattr(scanner, "_follow_renames", lambda *a: ([], set()))
     monkeypatch.setattr(scanner, "set_aside_missing", lambda *a, **kw: (0, 0))
 
 
@@ -231,13 +242,16 @@ def test_a_walk_that_did_not_see_a_folder_marks_no_file_gone(
         cur, library, main_module, album, monkeypatch, unseen, prune):
     """The folder refused, the share away before the scan or gone under it, a
     scan cancelled, another folder walked alone: none of them looked, so
-    02.flac — it is gone — keeps its state, until a scan that did look."""
+    02.flac — it is gone — keeps its state, until a scan that did look. By
+    the walk's own word: the look before the mark, which may keep it too, is
+    left out here."""
     _flac(library / "Ostrava Unit" / "Second" / "01.flac", 9, "Offcut", album="Second")
     _scan(main_module, monkeypatch, False)
     (album / "02.flac").unlink()
     from canon import post_import
     with monkeypatch.context() as m:
         m.setattr(post_import, "run", lambda *a, **kw: None)
+        m.setattr(scanner, "_looked_again", lambda missing_ids: missing_ids)
         main_module.request_scan(prune=prune, **unseen(m, main_module, library, album))
         main_module._scan_thread.join()
         assert _gone(cur) == [] and _away(cur) == []
@@ -267,6 +281,37 @@ def test_a_scan_cut_at_a_number_of_files_says_nothing_of_the_rest(cur, main_modu
     assert walk.last_disk_paths is None
     after = _rows(cur)
     assert {n: after[n] for n in before} == before and "00.flac" in after
+
+
+@pytest.mark.parametrize("prune", [False, True])
+@pytest.mark.parametrize("missed", ["a file", "a copy"])
+def test_a_file_that_is_there_again_when_the_walk_ends_is_not_marked(
+        cur, library, main_module, album, monkeypatch, tmp_path, missed, prune):
+    """A tagger writes a file anew, a copy ends, while the walk goes on: the
+    disk is asked again right before the mark. The file keeps its state, and
+    its copy too, though none of its files was met."""
+    _flac(library / "Ostrava Unit" / "Second" / "one.flac", 9, "Offcut", album="Second")
+    _scan(main_module, monkeypatch, False)
+    missing = ("02.flac",) if missed == "a file" else tuple(f"0{n}.flac" for n in range(1, 6))
+    for name in missing:
+        (album / name).rename(tmp_path / name)
+    with monkeypatch.context() as m:
+        _after_the_walk(m, lambda: (tmp_path / "02.flac").exists() and (tmp_path / "02.flac").rename(album / "02.flac"))
+        state = _scan(main_module, m, prune)
+    assert _away(cur) == [] and _gone(cur) == [n for n in missing if n != "02.flac"]
+    if prune:
+        plan = state.get("prune_plan")
+        assert (plan["counts"]["files"] if plan else 0) == len(missing) - 1
+
+
+def test_a_folder_that_cannot_be_asked_again_marks_nothing(cur, main_module, album, monkeypatch):
+    (album / "02.flac").unlink()
+    with monkeypatch.context() as m:
+        m.setattr(scanner._DiskNow, "listing", lambda self, parts: None)
+        _scan(main_module, m, False)
+        assert _gone(cur) == []
+    _scan(main_module, monkeypatch, False)
+    assert _gone(cur) == ["02.flac"]
 
 
 def test_marking_and_clearing_a_file_wakes_no_work_beyond_its_track(
@@ -396,14 +441,165 @@ def test_a_renamed_file_keeps_its_row_and_all_that_names_it(cur, main_module, al
     assert moved["source"]["path"].endswith("/02 - renamed.flac")
 
 
-def test_a_file_renamed_and_retitled_is_told_by_its_place(cur, main_module, album, monkeypatch):
-    """A tagger writes the title and the name together: the number says which."""
+@pytest.mark.parametrize("away", [False, True], ids=["just gone", "away already"])
+def test_a_file_renamed_and_retitled_is_told_by_its_place_and_its_print(cur, main_module, album, monkeypatch, tmp_path,
+                                                                        away):
+    """A tagger writes the title and the name together: the number says which
+    file it was, the print of that file's analysis that it is it."""
+    _analyse(cur, "Relay")
+    _listen(cur, "Relay", 3)
     ids = _ids(cur)
-    (album / "02.flac").rename(album / "02 - Handover.flac")
+    _move(album / "02.flac", tmp_path / "02.flac")
+    if away:
+        _scan(main_module, monkeypatch, False)
+        assert _gone(cur) == ["02.flac"]
+    _move(tmp_path / "02.flac", album / "02 - Handover.flac")
     _tag(album / "02 - Handover.flac", title="Handover")
     _scan(main_module, monkeypatch, False)
     assert _rows(cur)["02 - Handover.flac"][:3] == (ids["Relay"], "Handover", False)
-    assert len(_rows(cur)) == 5
+    assert len(_rows(cur)) == 5 and _listens(cur) == {"Handover": 3} and _queued(cur, "Handover") == DONE
+
+
+@pytest.mark.parametrize("state", ["just gone", "away already", "never analysed", "no print"])
+def test_a_song_put_in_a_gone_files_place_takes_nothing_of_it(cur, main_module, album, monkeypatch, state):
+    """The same folder, number, format and length: another song all the same.
+    The one that is gone keeps its row, its title and its listens in Away."""
+    import provenance
+    if state != "never analysed":
+        _analyse(cur, "Relay")
+    _listen(cur, "Relay", 7)
+    ids = _ids(cur)
+    (album / "02.flac").unlink()
+    if state == "away already":
+        _scan(main_module, monkeypatch, False)
+    _flac(album / "Night Bus.flac", 77, "Night Bus", artist="Somebody Else", track=2)
+    if state == "no print":
+        monkeypatch.setattr(provenance, "chromaprint_file", lambda *a: None)
+    outcome = _scan(main_module, monkeypatch, False)["result"]
+    assert (outcome["added"], outcome["files_away"]) == (1, 0 if state == "away already" else 1)
+    rows = _rows(cur)
+    assert rows["02.flac"][:3] == (ids["Relay"], "Relay", True) and rows["Night Bus.flac"][1:3] == ("Night Bus", False)
+    assert _listens(cur) == {"Relay": 7}
+
+
+def _printed_for_renames(m) -> list:
+    """The names a print is made of to follow a rename; the re-link makes its own."""
+    import provenance
+    made, real, follow = [], provenance.chromaprint_file, scanner._follow_renames
+
+    def within(*a):
+        with pytest.MonkeyPatch.context() as inner:
+            inner.setattr(provenance, "chromaprint_file",
+                          lambda path, *cue: (made.append(os.path.basename(path)), real(path, *cue))[1])
+            return follow(*a)
+    m.setattr(scanner, "_follow_renames", within)
+    return made
+
+
+def test_a_print_is_made_only_of_a_file_its_place_alone_speaks_for(cur, main_module, album, monkeypatch):
+    for title in ("Relay", "Ballast"):
+        _analyse(cur, title)
+    made = _printed_for_renames(monkeypatch)
+    (album / "02.flac").rename(album / "Relay.flac")                 # told by its title and artist
+    (album / "03.flac").rename(album / "Third.flac")                 # by its place, and analysed
+    _tag(album / "Third.flac", title="Third")
+    (album / "04.flac").rename(album / "Fourth.flac")                # by its place, with nothing to compare
+    _tag(album / "Fourth.flac", title="Fourth")
+    _flac(album / "09.flac", 9, "Offcut", track=9)                   # new
+    outcome = _scan(main_module, monkeypatch, False)["result"]
+    assert made == ["Third.flac"]
+    assert (outcome["added"], outcome["files_away"]) == (2, 1) and _gone(cur) == ["04.flac"]
+
+
+def _cancelled_between_the_prints(m, main_module):
+    import provenance
+    real, made = provenance.chromaprint_file, []
+
+    def cancelled_under_it(path, *cue):
+        made.append(path)
+        main_module._scan_state.update(cancel_requested=True)
+        return real(path, *cue)
+    m.setattr(provenance, "chromaprint_file", cancelled_under_it)
+    return made
+
+
+def _cancelled_while_the_tags_are_read(m, main_module):
+    """After the second file's; what was read is imported all the same."""
+    real, read = scanner.tqdm, []
+
+    def tags(files, **kw):
+        for f in files:
+            if len(read) == 2:
+                main_module._scan_state.update(cancel_requested=True)
+            read.append(f)
+            yield f
+    m.setattr(scanner, "tqdm", lambda files=None, **kw: (tags if kw.get("desc") == "Extracting metadata" else real)(
+        files, **kw))
+    return [1]
+
+
+@pytest.mark.parametrize("cancelled", [_cancelled_between_the_prints, _cancelled_while_the_tags_are_read])
+def test_a_cancelled_scan_leaves_the_names_it_did_not_compare_for_the_next(cur, main_module, album, monkeypatch,
+                                                                           cancelled):
+    """One imported as new could take no row after: its listens would stay on
+    a file that is gone."""
+    for title in TITLES[:3]:
+        _analyse(cur, title)
+        _listen(cur, title, 2)
+    before = _rows(cur)
+    for n in (1, 2, 3):
+        (album / f"0{n}.flac").rename(album / f"N{n}.flac")
+        _tag(album / f"N{n}.flac", title=f"New {n}")
+    monkeypatch.setattr(scanner, "usable_cores", lambda: 1)
+    with monkeypatch.context() as m:
+        made = cancelled(m, main_module)
+        _scan(main_module, m, False)
+    main_module._scan_state["cancel_requested"] = False
+    assert len(made) == 1 and _rows(cur) == before
+    _scan(main_module, monkeypatch, False)
+    after = _rows(cur)
+    assert {after[f"N{n}.flac"][0] for n in (1, 2, 3)} == {before[f"0{n}.flac"][0] for n in (1, 2, 3)}
+    assert _listens(cur) == {f"New {n}": 2 for n in (1, 2, 3)} and _gone(cur) == []
+
+
+def test_a_row_that_waits_in_away_does_not_stand_in_a_later_renames_way(cur, main_module, album, monkeypatch):
+    """The laptop's library: the old name's row is away, and the file is
+    renamed once more. The row the walk was the first to miss is its."""
+    _analyse(cur, "Relay")
+    with monkeypatch.context() as m:
+        _as_before(m)
+        (album / "02.flac").rename(album / "02 - Relay.flac")
+        _scan(main_module, m, False)
+    _scan(main_module, monkeypatch, False)
+    before = _rows(cur)
+    assert _gone(cur) == ["02.flac"]
+    for name in ("02. Relay.flac", "Relay.flac"):
+        next(album.glob("02*Relay.flac")).rename(album / name)
+        outcome = _scan(main_module, monkeypatch, False)["result"]
+        assert (outcome["added"], outcome["files_away"]) == (0, 0)
+        assert _rows(cur)[name][0] == before["02 - Relay.flac"][0] and _gone(cur) == ["02.flac"]
+    assert _queued(cur, "Relay") == DONE
+
+
+def test_a_flat_folder_renamed_whole_is_not_compared_each_with_each(cur, album, monkeypatch):
+    """Of 300 files of one length each new name is held against its own row
+    alone, and a Cancel is heard before the first."""
+    cur.execute("SELECT mf.track_id, mf.album_variant_id, av.directory_path, mf.file_format::text FROM media_files mf "
+                "JOIN album_variants av ON av.id = mf.album_variant_id LIMIT 1")
+    track, variant, folder, fmt = cur.fetchone()
+    cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, file_format, is_lossless, sample_rate, "
+                "bit_depth, channels, duration_seconds, raw_track_name, raw_artist, disc_number, track_number) "
+                "SELECT %s, %s, %s || '/old ' || i || '.flac', 'FLAC', true, 44100, 16, 2, 100, 'Song ' || i, "
+                "'Somebody', 1, 100 + i FROM generate_series(1, 300) i", (track, variant, folder))
+    new = [(folder, {"file_path": f"{folder}/new {i}.flac", "file_format": fmt, "sample_rate": 44100, "bit_depth": 16,
+                     "channels": 2, "duration_seconds": 100.2, "title": f"Song {i}", "artist": "Somebody",
+                     "disc_number": 1, "track_number": 100 + i}) for i in range(1, 301)]
+    names = {md["file_path"] for _folder, md in new}
+    compared, real = [], scanner._one_length
+    monkeypatch.setattr(scanner, "_one_length", lambda md, row: (compared.append(1), real(md, row))[1])
+    assert scanner._follow_renames(new, set(), None, lambda: True) == ([], names) and compared == []
+    assert scanner._follow_renames(new, set()) == (sorted(names), set())
+    assert len(compared) == 300
 
 
 def test_two_that_could_be_it_are_neither(cur, main_module, album, monkeypatch):
@@ -426,6 +622,7 @@ def test_two_that_could_be_it_are_neither(cur, main_module, album, monkeypatch):
 
 @pytest.mark.parametrize("other", ["length", "place and title", "folder"])
 def test_another_file_is_not_a_renamed_one(cur, library, main_module, album, monkeypatch, other):
+    _analyse(cur, "Relay")
     ids = _ids(cur)
     (album / "02.flac").rename(album / "new.flac")
     if other == "length":
@@ -453,9 +650,9 @@ def test_a_slice_of_an_image_is_no_renamed_file(cur, main_module, album):
             "file_format": fmt}
     met = {f"{folder}/0{n}.flac" for n in (1, 3, 4, 5)}
     before = _rows(cur)
-    assert scanner._follow_renames([(folder, {**said, "cue_start_seconds": 0.0})], met) == []
+    assert scanner._follow_renames([(folder, {**said, "cue_start_seconds": 0.0})], met) == ([], set())
     assert _rows(cur) == before
-    assert scanner._follow_renames([(folder, said)], met) == [f"{folder}/image.flac"]
+    assert scanner._follow_renames([(folder, said)], met) == ([f"{folder}/image.flac"], set())
 
 
 # -- the counts, and the reader's own number -----------------------------------

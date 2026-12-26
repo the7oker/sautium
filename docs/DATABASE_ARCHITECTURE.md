@@ -1229,21 +1229,29 @@ and in no count, and is listed in Library › Files not analysed. Until then a f
 that was gone, or failed the same way each time, was tried at every run and
 "could not be read" stood for ever.
 
-**Gone**: `media_files.absent_since`, a file a walk did not find while its copy
-has others here; a copy none of whose files was found keeps its own mark
+**Gone**: `media_files.absent_since`, a file a walk did not find while its
+copy has others here; a copy none of whose files was found keeps its own mark
 (`album_variants.absent_since`), and its files carry none. Both are set by one
 rule (`scanner._set_aside`: "Scan for new" and a Rescan alike), only of what
 the walk looked at — a folder that does not answer, one refused, one the walk
 could not read, a scan cancelled or cut at a number of files mark nothing —
-and both go when a walk meets the file. A file is here where neither is set:
-each reader asks for both in one term. Its removal is the Away question's.
+and only of what is missing still when the disk is asked again, right before
+the mark (`_looked_again`; the Removal's own look, `_DiskNow`): a tagger may
+write a file anew while the walk goes on. Both go when a walk meets the file.
+A file is here where neither is set: each reader asks for both in one term.
+Its removal is the Away question's.
 
 **Renamed**: a file under a new name in the same folder keeps its row
 (`scanner._follow_renames`), so its listens, its sessions, a queue's slot and
 its analysis stay its own. It is the same where the folder is the same,
 neither is a slice, format, rate, depth, channels and length agree, title and
-artist agree (else the disc and track number), and no second candidate stands
-on either side.
+artist agree, and no second candidate stands on either side. A file retitled
+as well is told by its disc and track number and its fingerprint, which must
+be that of the row's analysis (`material.same_material`): a place alone is any
+song's that is put there. With no analysis, no print or another one, the old
+file is gone and the new one is new. A row the walk was the first to miss goes
+before one that is away already. Cancel is asked between the prints; the names
+it leaves undecided wait for the next scan.
 
 **Cannot be read**: `media_files.unread` (`changed`, `short`, `no_decode`,
 `no_address`), written by the pass that could not read it
