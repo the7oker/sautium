@@ -154,7 +154,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
     {"status": "no_peers"} | {"status": "cooldown", "retry_in": seconds} |
     {"status": "sharing_off"} | {"status": "too_short"}: nobody is asked what
     a dump node refuses (mb_slice_queries.searchable), and one character of
-    Han or kana is refused by the nodes up to 0.3.23 alone. Rotation +
+    Han or kana is refused by the nodes up to 0.3.22 alone. Rotation +
     failover: start at the round-robin cursor, skip nodes whose burst is
     exhausted, take the first that answers; 429, such a refusal or a
     transport error moves to the next node. An empty list is the word of one
@@ -165,7 +165,7 @@ def remote_search(q: str, limit: int = 10) -> dict:
     search each. Failed attempts count as spend — a dead node must not be free
     to hammer. Each read is the pinned peer client's, signed when this node
     has an identity (B-147, B-257). The order is the answering node's: up to
-    0.3.23 it says nothing of who is likely."""
+    0.3.22 it says nothing of who is likely."""
     global _remote_rr
     if not _sharing():
         return {"status": "sharing_off"}

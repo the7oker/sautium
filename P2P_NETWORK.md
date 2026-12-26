@@ -2270,7 +2270,7 @@ begin as typed, nearest first in the index's order, those with the most
 listeners in the node's ListenBrainz dump — with no such dump, the most record
 groups — after the name itself, which takes half of the ten at most while
 others wait. Any hundred names were taken before. One character of Han, kana or
-Hangul is answered (`searchable`); a node up to 0.3.23 refuses it, and the
+Hangul is answered (`searchable`); a node up to 0.3.22 refuses it, and the
 asker goes to the next one.
 
 **v4 (2026-12-10, VOICE-BUILD): a matched group's voice subtree rides in the

@@ -203,7 +203,7 @@ def test_an_empty_answer_of_one_node_is_not_the_last_word(node, monkeypatch):
 
 @pytest.mark.parametrize("status", [400, 422])
 def test_a_node_that_refuses_one_character_is_still_a_source(node, monkeypatch, status):
-    """The nodes up to 0.3.23, the launcher's surface and the Docker node's:
+    """The nodes up to 0.3.22, the launcher's surface and the Docker node's:
     another is asked, its client stays, no new probe is called for, and where
     no other answers the person hears that two characters are needed."""
     import mb_discovery

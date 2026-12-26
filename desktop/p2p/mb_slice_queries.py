@@ -651,7 +651,7 @@ _WORD_CHAR = re.compile("[\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u
 
 def searchable(q: str) -> bool:
     """A question a dump node searches its catalogue by: two characters or
-    more, or one that is a word by itself. Nodes up to 0.3.23 refuse any one
+    more, or one that is a word by itself. Nodes up to 0.3.22 refuse any one
     character (HTTP 400, the Docker node 422)."""
     q = q.strip()
     return len(q) <= NAME_MAX_CHARS and (len(q) >= 2 or _WORD_CHAR.match(q) is not None)
