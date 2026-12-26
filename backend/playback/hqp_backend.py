@@ -1852,7 +1852,9 @@ class HqpBackend(PlayerBackend):
         # own steps — never the owner ending the other.
         self._local = threading.local()
         self._last_closed: Optional[diag.Attempt] = None
-        self._last_entry: Optional[Entry] = None
+        # The queue's track the last status that named one read: its place in
+        # HQPlayer's playlist is another after an edit (_here)
+        self._last_read: Optional[QueueItem] = None
         # The tick before this one, as (status, playing): HQPlayer's own
         # advance is told by the two (_advance); and when it was asked for
         self._before: Optional[tuple] = None
@@ -3927,7 +3929,8 @@ class HqpBackend(PlayerBackend):
                     link.build.answering(_building(status) and self._embedded())
                     hqp_meter.meter.set_gain(None if status.track_gain is None
                                              else status.volume + status.track_gain)
-                    self._last_entry = Entry.read(status) or self._last_entry
+                    if playing is not None and playing[1] is not None and not playing[2]:
+                        self._last_read = playing[1]
                     prev, prev_at = self._before, self._before_at
                     if status.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
                         self._unheard = None
@@ -6657,7 +6660,10 @@ class HqpBackend(PlayerBackend):
         if self._mirror != "step":
             return None
         status = read() if read is not None else None
-        return layout.slot((Entry.read(status) if status is not None else None) or self._last_entry)
+        entry = Entry.read(status) if status is not None else None
+        if entry is not None:
+            return layout.slot(entry)
+        return self._queue.index_of(self._last_read) if self._last_read is not None else None
 
     def _starts_already(self, item: QueueItem, second: float = 0.0, *, play: Optional[int] = None) -> bool:
         """Is a start of `item` at `second` under way — the track and second

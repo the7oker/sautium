@@ -19700,6 +19700,33 @@ def test_a_play_in_a_radio_begun_as_a_step_changes_the_rate_is_kept_with_that_st
     _radio_plays_from(fake, mgr, b, _A.format(slot))
 
 
+@pytest.mark.parametrize("edit", ["a radio", "the track above removed"])
+def test_next_before_a_tick_reads_the_list_an_edit_renumbered_goes_to_the_track_after(
+        fake, output, monkeypatch, edit):
+    """Track 3 of four plays, and the person starts the radio, or removes
+    track 1, and presses Next before HQPlayer's status is read again: the
+    track behind it plays. Till 2026-12-26 the node counted from the entry's
+    number in the list before, past the end of the one HQPlayer holds since,
+    and the press did nothing."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    mgr.append([_item("E:/Music/A/04.flac", 4)])
+    assert b.select(3, "track-3")
+    assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == 3)
+    go = _holding_ticks(monkeypatch)
+    if edit == "a radio":
+        _a_radio(mgr)
+    else:
+        assert mgr.remove(1, "track-1")
+    said = b.next()
+    go.set()
+    assert said is True
+    _settled(fake)
+    after = "file:///E:/Music/R/01.flac" if edit == "a radio" else _A.format(4)
+    assert _read_on(fake, lambda: fake.state == int(PlaybackState.PLAYING)
+                    and fake.playlist[fake.track - 1] == after), (fake.playlist, fake.track)
+
+
 @pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
 def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_asked_for(
         fake, output, monkeypatch, step, slot):
