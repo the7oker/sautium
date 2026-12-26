@@ -404,3 +404,25 @@ def test_an_artist_put_right_makes_no_compilation_of_the_folder(house, road, kno
     h.remove()          # the old copy is away whole: the Library's to remove
     assert h.page() == ("Tidewater", {1: _titles(ONE)}) and len({r["album"] for r in h.rows()}) == 1
     h.settled()
+
+
+def test_a_copy_the_removal_leaves_whole_is_of_its_edition_at_once(house):
+    """CANON-WHOLE-1: a fifth song, of no edition, kept the copy from standing
+    whole. No disc went, so its names are not dealt again; the edition is asked."""
+    h = house
+    credit = h.node.by(BAND)
+    h.node.mb.release(gid("release Tidewater"), "Tidewater", h.node.mb.release_group(gid("group Tidewater"), "Tidewater", credit),
+                      credit, [("Bříza" if t == "Birch" else t, s * 1000, gid(f"cd/{t}")) for t, s in ONE])
+    h.rip("rip", "Tidewater", [*ONE, ("Elm", 20)], titles="{title}")
+    h.scan()
+
+    def birch() -> str:
+        h.node.cur.execute("SELECT recording_mbid::text AS rec FROM media_files WHERE track_number = 2")
+        return h.node.cur.fetchone()["rec"]
+    assert birch() is None
+    (h.root / "rip" / "Track 05.flac").unlink()
+    h.scan("Rescan")
+    assert birch() is None          # the song is away, and may come back
+    h.remove("Rescan")
+    assert birch() == gid("cd/Birch")
+    h.settled()
