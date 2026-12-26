@@ -1010,7 +1010,8 @@ def test_a_database_that_waits_holds_no_control_of_the_renderer(tmp_path, proxy,
         wait_for(lambda: ">Track 3<" in r.meta and n.last.queue_index == 1, what="the track asked for")
     else:
         wait_for(lambda: "ss=40" in r.uri, what="the stream again from 40")
-        assert stored["output.dlna_opus_seek"] == {r.udn.lower(): False}
+        # The write let go ends on its own thread, behind the stream or before it
+        wait_for(lambda: stored.get("output.dlna_opus_seek") == {r.udn.lower(): False}, what="what the Seek showed")
 
 
 @pytest.mark.parametrize("word,state", [("seek", "loading"), ("pause", "paused"), ("stop", "stopped")])
