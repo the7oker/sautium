@@ -16683,6 +16683,12 @@
     const backupRow = root.querySelector('[data-action="backup"]');
     if (backupRow) {
       backupRow.addEventListener('click', () => openBackupSheet());
+      // A backup's making began or ended, whoever makes it, or this page was
+      // out of the node's hearing
+      const subs = sectionSubs('profile-backup', backupRow);
+      const read = subs.live(() => paintBackupLine(root));
+      subs.add(libraryWake.onEvent('backup', read));
+      subs.add(libraryWake.onEvent('stream', read));
       paintBackupLine(root);
     }
     const deviceRow = root.querySelector('[data-action="add-device"]');
@@ -21505,9 +21511,11 @@
   async function paintBackupLine(root) {
     const line = root.querySelector('[data-backup-line]');
     if (!line) return;
+    const fresh = claimFresh('profile.backup');
     try {
       const r = await fetch('/api/backup');
-      if (r.ok) line.textContent = backupLine(await r.json());
+      const b = r.ok ? await r.json() : null;
+      if (b && fresh()) line.textContent = backupLine(b);
     } catch (_) { /* the row keeps its last line */ }
   }
   const BACKUP_PHASES = { starting: 'Starting…', counting: 'Counting what there is…',
@@ -25180,7 +25188,7 @@
       return (p.elsewhere
           ? `${albums ? 'These albums are from a folder no longer in your library, and their files' : 'These files are from a folder no longer in your library, and'} were not found at the last scan.`
           : `${albums ? `The files of these albums${p.files_away ? ', and files of others,' : ''}` : 'These files'} were not found${p.name ? ` in ${_planPlace(p)}` : ''} at the last scan.`)
-        + ` Removing them deletes ${_listed(gone.concat(also.map(x => x + ' that nothing else holds')))}.`
+        + ` If you remove them, your library loses ${_listed(gone.concat(also.map(x => x + ' that nothing else holds')))}. Nothing on your disks is deleted.`
         + (p.albums ? ' Tracks you have played or analysed stay, without their album.'
                     : ' Tracks you have played or analysed stay.')
         + (p.elsewhere

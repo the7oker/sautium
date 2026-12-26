@@ -590,15 +590,16 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
     got = json.loads(out.stdout)
     assert [t for t, _m in got[:4]] == ["Remove albums that are away?"] * 4
     assert got[0][1] == ("The files of these albums were not found in FLASH SG · Music at the last scan. "
-                         "Removing them deletes 3 albums. Tracks you have played or analysed stay, without their "
-                         "album. If a drive or a folder is only disconnected, keep them and reconnect it first — "
+                         "If you remove them, your library loses 3 albums. Nothing on your disks is deleted. "
+                         "Tracks you have played or analysed stay, without their album. If a drive or a folder is only disconnected, keep them and reconnect it first — "
                          "they come back by themselves at the next scan.")
     assert got[1][1].startswith("The files of these albums were not found in ~/Jazz at the last scan. "
-                                "Removing them deletes 1 album copy (its album stays) and 2 tracks")
-    assert got[2][1].startswith("The files of these albums were not found at the last scan. Removing them deletes 4 albums.")
+                                "If you remove them, your library loses 1 album copy (its album stays) and 2 tracks")
+    assert got[2][1].startswith("The files of these albums were not found at the last scan. If you remove them, your "
+                                "library loses 4 albums. Nothing on your disks is deleted.")
     assert got[3][1] == ("These albums are from a folder no longer in your library, and their files were not "
-                         "found at the last scan. Removing them deletes 1 album. Tracks you have played or "
-                         "analysed stay, without their album. If their folder is only disconnected, keep them "
+                         "found at the last scan. If you remove them, your library loses 1 album. Nothing on "
+                         "your disks is deleted. Tracks you have played or analysed stay, without their album. If their folder is only disconnected, keep them "
                          "and add it again — they come back at its first scan.")
     assert got[4][1].startswith("Rescan did not find 2 files in FLASH SG · Music.")
     assert got[5][1].startswith("Rescan did not find 2 files in your music folder.")
@@ -612,14 +613,15 @@ def test_a_plan_of_one_place_names_it_in_the_questions_body():
                                 "your library, and each file would come back as one track. If the sheet")
     # files away while their album is here, beside albums away and alone
     assert got[8][0] == "Remove what is away?" and got[8][1].startswith(
-        "The files of these albums, and files of others, were not found at the last scan. Removing them deletes "
-        "2 albums, 5 files of albums that stay and 1 track with no analysis and no listens that nothing else holds. "
-        "Tracks you have played or analysed stay, without their album.")
+        "The files of these albums, and files of others, were not found at the last scan. If you remove them, your "
+        "library loses 2 albums, 5 files of albums that stay and 1 track with no analysis and no listens that nothing "
+        "else holds. Nothing on your disks is deleted. Tracks you have played or analysed stay, without their album.")
     assert got[9][0] == "Remove files that are away?" and got[9][1].startswith(
-        "These files were not found in ~/Jazz at the last scan. Removing them deletes 5 files of albums that stay. "
-        "Tracks you have played or analysed stay. If a drive")
+        "These files were not found in ~/Jazz at the last scan. If you remove them, your library loses 5 files of "
+        "albums that stay. Nothing on your disks is deleted. Tracks you have played or analysed stay. If a drive")
     assert got[10][1].startswith("These files are from a folder no longer in your library, and were not found at the "
-                                 "last scan. Removing them deletes 1 file of an album that stays.")
+                                 "last scan. If you remove them, your library loses 1 file of an album that stays. "
+                                 "Nothing on your disks is deleted.")
 
 
 LEFT_OUT = r"""

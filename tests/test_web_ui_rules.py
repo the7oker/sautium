@@ -513,7 +513,7 @@ def test_the_info_button_says_what_it_opens_and_unfolds_in_place():
 # -- B-223: a section window draws its header at its mount, its body when the data comes -----------
 
 def _renderer(src: str, head: str) -> str:
-    start = src.index(f"\n  async function {head}(") + 1
+    start = re.search(rf"\n  (?:async )?function {head}\(", src).start() + 1
     return src[start:src.index("\n  }\n", start)]
 
 
@@ -526,14 +526,17 @@ def test_every_section_draws_its_header_before_its_first_read():
     src = (STATIC / "app-shell.js").read_text(encoding="utf-8")
     table = src[src.index("const MORE_SCREENS = new Map(["):src.index("]);", src.index("const MORE_SCREENS"))]
     renderers = re.findall(r"\b(render\w+)\(root", table)
-    assert len(renderers) == 17
+    assert len(renderers) == 18
+    shared = _renderer(src, "filesByReason")     # the two pages of files, each by its reason
+    assert "sectionFrame(root" in shared and "root.innerHTML" not in shared
+    assert "await " not in shared[:shared.index("sectionFrame(root")]
     for name in renderers:
         body = _renderer(src, name)
         first_await = body.index("await ")
         if name == "renderHqplayerSettings":
             assert body.index('<header class="hqp-head">') < first_await, name
         else:
-            assert "sectionFrame(root" in body[:first_await] or "gearFrame(root" in body[:first_await], name
+            assert re.search(r"\b(sectionFrame|gearFrame|filesByReason)\(root", body[:first_await]), name
             assert "root.innerHTML" not in body, name
         assert "Loading…" not in body, name       # HQPlayer's load() is inside its renderer
 
