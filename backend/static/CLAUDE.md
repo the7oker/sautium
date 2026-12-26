@@ -832,8 +832,10 @@ and stop for the design session.
   **catches nothing it has no words for**: no `catch` that logs and goes on,
   none that repaints. One with words of its own for a silent node keeps
   them. A new word never says that nothing was done: an answer lost on its
-  way back looks the same (some older titles still do — "The benchmark did
-  not start", "Renderer not forgotten"). A change the page sends **by
+  way back looks the same. So the title over a lost answer names the thing
+  ("Benchmark", "Audio output") and the text is `unansweredChange(done)`: "It
+  may have … all the same" (since 2026-12-26; "The benchmark did not start"
+  and its like stand over a refusal alone). A change the page sends **by
   itself** catches its own, or it would speak with no tap. What was drawn
   ahead of the answer goes back:
   a switch through **`flipSwitch(el, key, write, …)`** (to what the node

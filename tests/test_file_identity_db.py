@@ -1116,7 +1116,7 @@ def test_the_redirects_loaded_after_the_dump_wake_the_artists_of_the_files_they_
                                                         "missing_tables": ["mb_recording_gid_redirect"]})
     monkeypatch.setattr(mb_dump_load, "download", lambda version, archive, cb, hold: str(tmp_path / archive))
     monkeypatch.setattr(mb_dump_load, "stream_load",
-                        lambda archive, version, cb, tables, hold: loaded.extend(tables))
+                        lambda archive, version, cb, tables, hold, last: loaded.extend(tables))
     assert mb_dump_load.download_and_load()["added"] == ["mb_recording_gid_redirect"]
     assert loaded == [("mb_recording_gid_redirect", "recording_gid_redirect")]
     cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL")

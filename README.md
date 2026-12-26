@@ -212,7 +212,7 @@ line below says. What leaves, and where:
   looks up to answer them. It can read the catalogue, the paths of your files and folders, your listening history,
   the lyrics your node fetched, what Last.fm answered, your gear and your notes on it, HQPlayer's settings and
   measurements, and which tracks you auditioned. It cannot read a key, a password, a friend, a message or another
-  conversation. Nothing goes without a provider.
+  conversation. Nothing goes until you set up a provider: a sign-in, a key, or a service of your own.
   **AI canonization** sends what the matcher could not settle: an artist's name with some of his album and track
   titles, genres and one folder path below the library folder; an album's title, artist, year, folder paths below
   the library folder, and its tracks' titles and lengths. It is on by default with a Claude Code sign-in, off with
@@ -220,9 +220,10 @@ line below says. What leaves, and where:
   Anthropic key, and only while Claude Code is signed in.
   **A mix's name**: when a queue that is not one album, track or radio ends or is replaced, the artists and titles of up
   to 30 of its tracks go there, for the name in Listening history. It has no switch.
-  **Gear research** sends Anthropic (through Claude Code or an Anthropic key) the brand, model and kind of a device in
-  **More → My gear** that the catalogue does not know, and the web is searched for it; a headphone or an in-ear you add
-  as wanted goes together with each amplifier and player you own. It has no switch either.
+  **Gear research** sends Anthropic (through Claude Code or an Anthropic key, whichever provider you chose, or none) the
+  brand, model and kind of a device in **More → My gear** that the catalogue does not know, and the web is searched for
+  it; a headphone or an in-ear you add as wanted goes together with each amplifier and player you own. It has no switch
+  either.
 - **The public BitTorrent DHT** — nodes find each other through it. Whatever **P2P sharing** says, a node's address is
   announced there, until it finds that it cannot be reached, under the network's key and one derived from its invite
   code, so friends and peers find it, and anyone can look it up; under the key of each dump it holds only while it

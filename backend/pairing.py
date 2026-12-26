@@ -33,6 +33,14 @@ PUBLISHED_WEB_PORT = 8800
 # (app-shell.js); tests/test_pairing_words.py holds them to this one.
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
+# Over the QR: the iPhone's code scanner opens a link in a window of its own
+# that goes away, and the browser proper is not signed in (B-564)
+SCAN_THIS = "Scan this with the Camera app of the other device, or open the link under it, within a few minutes:"
+# Where the node knows no address another device could open: over the link
+# for this computer alone, after why (NO_HOME_NETWORK, or a bridged
+# container's `_not_told`). The console says SCAN_THIS and these two as well
+OPEN_HERE = "To sign in a browser on this computer, open this within a few minutes:"
+NO_HOME_NETWORK = "This computer is not connected to a home network, so no other device can open Sautium."
 
 
 def present(text: str) -> str:
@@ -45,6 +53,15 @@ def present(text: str) -> str:
     drawn = io.StringIO()
     code.print_ascii(out=drawn, invert=True)
     return drawn.getvalue().rstrip("\n") + "\n\n" + text + "\n"
+
+
+def _not_told() -> str:
+    """A container behind a bridge knows the addresses it was told, and its
+    node opens by no other (auth_hmac.host_allowed)."""
+    from other_address import start_again
+    return ("Another device cannot open Sautium yet: the node was not told this computer's address in your network. "
+            "Add it to SAUTIUM_HOST_IPS in the node's .env file (it looks like 192.168.1.20), then run "
+            f"{start_again().rstrip('.')}. After that, this command shows a code to scan.")
 
 
 def main() -> int:
@@ -86,11 +103,15 @@ def main() -> int:
         print(f"The node does not answer on its own port: {e}. Is it running?", file=sys.stderr)
         return 1
     addresses = device_links._own_addresses()
-    host = addresses[0]["address"] if addresses else "127.0.0.1"
-    print("Open on the other device within a few minutes:\n")
     # A launcher's node is reached on the port it listens on
     published = PUBLISHED_WEB_PORT if in_container() else port
-    print(present(f"http://{host}:{published}/#pair={code}"))
+    if addresses:
+        print(SCAN_THIS + "\n")
+        print(present(f"http://{addresses[0]['address']}:{published}/#pair={code}"))
+    else:
+        bridged = in_container() and not settings.sautium_host_network
+        print(f"{_not_told() if bridged else NO_HOME_NETWORK}\n\n{OPEN_HERE}\n")
+        print(f"http://127.0.0.1:{published}/#pair={code}\n")
     print(PAIRED_DEVICE)
     return 0
 

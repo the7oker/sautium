@@ -284,6 +284,12 @@
   function unansweredWords(words) {
     return window.Sautium.auth.clocksApart() || words;
   }
+  // The same for a change: its answer may have been lost on the way back, the
+  // thing done. `done` is that thing ("started the benchmark"); a title over
+  // these words names the thing too, never what became of it.
+  function unansweredChange(done) {
+    return unansweredWords(`The node is not answering right now. It may have ${done} all the same.`);
+  }
   // Why the node did not do what it was asked, from its answer that is no
   // `ok`: its own words where it gave any (a refused field's is a list).
   async function refusalWords(resp) {
@@ -6513,7 +6519,9 @@
       const said = await r.json().catch(() => null);
       return photoRefused(said && typeof said.detail === 'string' ? said.detail : 'Your Sautium refused it.');
     } catch (_) {
-      return photoRefused(unansweredWords('Your Sautium did not answer.'));
+      notices.toast({ kind: 'error', key: 'artist-photo', title: 'Artist photo',
+                      text: unansweredChange('changed the photo') });
+      return null;
     }
   }
 
@@ -8711,10 +8719,10 @@
     const r = data.resume;
     const at = r ? `<span class="num">${fmtDuration(r.position)}</span>` : '';
     if (ev.kind === 'took') {
-      return { kind: 'info', title: `Another app took ${out}`,
-               text: at ? `Play takes it back and resumes at ${at}.` : 'Play takes it back.',
-               sheet: `Another app that also controls ${out} started playing through it. Sautium sends ${out} nothing while that app plays, and keeps your place in the queue.`,
-               next: `Press Play to take ${out} back: playback resumes${at ? ` at ${at}` : ''} and the other app's playback stops.` };
+      return { kind: 'info', title: `Something else started playing on ${out}`,
+               text: `Play brings your queue back${at ? ` and resumes at ${at}` : ''}.`,
+               sheet: `Music that Sautium did not send started playing on ${out}: from another app, or picked there by hand. Sautium sends ${out} nothing while it plays, and keeps your place in the queue.`,
+               next: `Press Play to bring your queue back: playback resumes${at ? ` at ${at}` : ''} and what plays there stops.` };
     }
     if (ev.kind === 'stopped') {
       return { kind: 'error', title: `Another app stopped ${out}`,
@@ -10743,8 +10751,8 @@
           }
         } catch (err) {
           console.warn('friend request action failed', err);
-          notices.toast({ kind: 'error', key: 'friends.request', title: add ? 'Not added back' : 'Not dismissed',
-                          text: unansweredWords('The node is not answering right now. Try again.') });
+          notices.toast({ kind: 'error', key: 'friends.request', title: 'Friend request',
+                          text: unansweredChange(add ? `added ${escapeHtml(name)} back` : 'dismissed the request') });
         }
       });
     });
@@ -12878,8 +12886,8 @@
       });
       out = await r.json();
     } catch (err) {
-      notices.toast({ kind: 'error', key: 'hqp.bench', title: 'The benchmark did not start',
-                      text: unansweredWords('The node is not answering right now.') });
+      notices.toast({ kind: 'error', key: 'hqp.bench', title: 'Benchmark',
+                      text: unansweredChange('started the benchmark') });
       return;
     }
     if (!r.ok) {
@@ -13006,7 +13014,6 @@
   // the screen used to drop it in the console. The route's answer, or null
   // when it gave none.
   async function postHqpChange(path, payload) {
-    const title = 'HQPlayer did not take the change';
     let r, out;
     try {
       r = await fetch(path, {
@@ -13016,13 +13023,13 @@
       });
       out = await r.json();
     } catch (err) {
-      notices.toast({ kind: 'error', key: 'hqp.config', title,
-                      text: unansweredWords('The node is not answering right now.') });
+      notices.toast({ kind: 'error', key: 'hqp.config', title: 'HQPlayer settings',
+                      text: unansweredChange('changed the setting') });
       return null;
     }
     const reasons = r.ok ? Object.values(out.failed || {}) : [out.detail || `HTTP ${r.status}`];
     if (reasons.length) {
-      notices.toast({ kind: 'error', key: 'hqp.config', title,
+      notices.toast({ kind: 'error', key: 'hqp.config', title: 'HQPlayer did not take the change',
                       text: escapeProfileHtml(reasons.join(' · ')) });
     }
     return r.ok ? out : null;
@@ -17753,8 +17760,9 @@
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
       res = await r.json();
     } catch (e) {
-      notices.toast({ kind: 'error', title: 'The curated albums could not be loaded',
-                      text: escapeHtml(e.message || ''), key });
+      notices.toast(e.nodeSilent
+        ? { kind: 'error', title: 'The curated albums', text: unansweredChange('loaded them'), key }
+        : { kind: 'error', title: 'The curated albums could not be loaded', text: escapeHtml(e.message || ''), key });
       return;
     }
     if (res.complete) {
@@ -18447,6 +18455,11 @@
     try {
       sent = await window.Sautium.auth.boxed('/api/p2p/email/send-code', {});
     } catch (err) {
+      if (err.nodeSilent) {
+        notices.toast({ kind: 'error', key: 'email.verify', title: 'Verification code',
+                        text: unansweredChange('sent the code') });
+        return;
+      }
       sent = { ok: false, error: err.message };
     }
     if (!sent.ok) {
@@ -21394,6 +21407,7 @@
     }
     if (!fromRow && !(t.ask && fresh())) return;
     const accepted = termsAcceptedOn(t);
+    const under = (t.accepted || [])[0];                        // the newest he did accept
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay terms-overlay';
     overlay.dataset.termsSheet = '';
@@ -21413,9 +21427,14 @@
           <p class="terms-lead">You accepted version <span class="num">${accepted.version}</span> on ${fmtDayHm(accepted.at)}.
             Lyric vectors travel between this node and the nodes whose owners accepted them.</p>
           <button class="profile-btn secondary" data-close>Close</button>` : `
-          <p class="terms-lead">Sautium nodes pass each other records computed from music. Accept these terms and
+          <p class="terms-lead">Sautium nodes pass each other records computed from music. ${under
+            ? `You accepted version <span class="num">${under.version}</span>, so this node already shares and
+            receives the lyric vectors published under it — numbers, never the words. Accept version
+            <span class="num">${t.version}</span> and the ones published under it travel too. Not now leaves
+            everything as it is; you can accept later in Network.`
+            : `Accept these terms and
             this node also shares and receives lyric vectors — numbers, never the words. Not now leaves everything
-            else as it is; you can accept later in Network.</p>
+            else as it is; you can accept later in Network.`}</p>
           <button class="profile-btn primary" data-answer="accept">Accept</button>
           <button class="profile-btn secondary" data-answer="not_now">Not now</button>`}
           <div class="terms-msg" data-msg></div>
@@ -21708,8 +21727,9 @@
       const minutes = Math.floor(r.data.pair_seconds / 60);
       shown.innerHTML = lan.map(l => block(l, 'In this network')).join('')
         + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
-        + p(window.Sautium.say('Scan this on the other device — it signs in at once.',
-            `It signs in one device, once, within ${minutes} minutes; anyone who can read it in that time can `
+        + p(window.Sautium.say('Scan this with the Camera app of the other device — it signs in at once.',
+            'On an iPhone, the code scanner in Control Centre opens it in a window that goes away, and the code '
+            + `is used up. It signs in one device, once, within ${minutes} minutes; anyone who can read it in that time can `
             + 'sign in. The device must be on the same Wi-Fi — a VPN on it must allow local network access or '
             + 'be off'
             + (tailnet.length ? ' — or, for the Tailscale address, have Tailscale on (a phone runs one VPN at '
@@ -22284,9 +22304,10 @@
         }
         const err = r ? await r.json().catch(() => ({})) : {};
         const detail = typeof err.detail === 'string' ? err.detail : '';
-        notices.toast({ kind: 'error', key: 'output.forget.' + udn, title: 'Renderer not forgotten',
-                        text: escapeProfileHtml(detail || (r ? 'Could not forget it.'
-                          : unansweredWords('The node is not answering right now. Try again.'))) });
+        notices.toast({ kind: 'error', key: 'output.forget.' + udn,
+                        title: r ? 'Renderer not forgotten' : 'Audio output',
+                        text: escapeProfileHtml(r ? detail || 'Could not forget it.'
+                          : unansweredChange('forgotten the renderer')) });
         held.state = 'asking';
       }
       if (ours()) _outputForgets.delete(udn);
@@ -23141,6 +23162,7 @@
       // onto a volume that cannot finish.
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards. A later update needs ~${size.update_gb} GB free while it runs.`,
       cutUpdate: 'The last update was cut short: part of the catalogue is still the older version. Update finishes it.',
+      stoppedUpdate: 'You stopped the loading. Part of the catalogue may still be the older version. Update finishes it.',
       deleteLabel: 'Delete catalogue',
       deleteTitle: 'Delete the catalogue?',
       deleteMessage: 'Removes the MusicBrainz tables and the downloaded archives. '
@@ -23159,6 +23181,7 @@
       cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
       // Its tables change place both at once: the older ones stand whole
       cutUpdate: 'The last update did not finish. The older statistics are still in use. Update finishes it.',
+      stoppedUpdate: 'You stopped the loading. The older statistics are still in use. Update finishes it.',
       deleteLabel: 'Delete statistics',
       deleteTitle: 'Delete the statistics?',
       deleteMessage: 'Removes the ListenBrainz tables and the downloaded archive. '
@@ -23230,9 +23253,11 @@
   }
 
   // A family's "Nightly check" row: when the node looks next, and when it
-  // last did and what it found. Empty while its automatic update is off.
+  // last did and what it found. Empty while its automatic update is off; after
+  // a Cancel the node checks nothing until the person asks for it again.
   function _dumpCheckHTML(d, w) {
     if (!d.auto_update) return '';
+    if (d.stopped) return `<div class="form-row stacked"><span class="form-label">Nightly check</span><div class="row-stack-value">waits until you press ${d.loaded ? 'Update' : 'Download'}</div></div>`;
     const next = w && w.next_check_at ? `next ${fmtUntil(w.next_check_at)}` : '';
     const found = d.last_check && DUMP_CHECK_OUTCOMES[d.last_check.outcome];
     const last = d.last_check && d.last_check.at
@@ -23245,6 +23270,22 @@
   // Why the last download of a family failed, while none runs
   function _dumpFailed(d) {
     return d.update && !d.update.running && d.update.error && !d.needs_newer ? 'Failed: ' + d.update.error : '';
+  }
+
+  // The running job's one button: what it stops changes with the phase, and
+  // there is none where a Cancel would stop nothing any more
+  function _dumpCancelHTML(family, update) {
+    if (!update.stops && !update.cancelling) return '';
+    return `<div class="btn-row single"><button class="btn btn-danger" data-action="${family}-cancel" ${update.cancelling ? 'disabled' : ''}>${
+      update.cancelling ? 'Cancelling…' : update.stops === 'loading' ? 'Cancel loading' : 'Cancel download'}</button></div>`;
+  }
+
+  // What the person's Cancel left, and what goes on from it
+  function _dumpStopped(copy, d) {
+    if (d.load_cut) return d.loaded ? copy.stoppedUpdate : 'You stopped the loading. Download finishes it.';
+    const button = d.loaded ? 'Update' : 'Download';
+    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept: ${button} goes on from there, or starts again if there is a newer version by then.`
+      : `You stopped the download. ${button} starts it again.`;
   }
 
   function _dumpBlockHTML(family, d, w) {
@@ -23260,18 +23301,25 @@
     // A load the machine's end cut: the node finishes it at its start; one it
     // could not finish is said until it is
     const cut = !!d.cut;
+    // Nothing but a download no table has a row of: gone by itself, beside a
+    // database or before the first one. The statistics' tables change place at
+    // a load's end, so what they hold before it other nodes sent
+    const keptAlone = !d.loaded && !!d.kept_bytes && (!d.load_cut || family === 'lb');
     const actions = running ? `
       ${d.update.finishes_cut ? '<div class="action-progress">The last load was cut short; this finishes it.</div>' : ''}
+      <div data-${family}-cancel data-drawn="${escapeProfileHtml(_dumpCancelHTML(family, d.update))}">${_dumpCancelHTML(family, d.update)}</div>
       <div class="action-progress" data-progress-for="${family}">${escapeProfileHtml(progress || 'Working…')}</div>
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${failed ? `<div class="action-progress failed">${escapeProfileHtml(failed)}</div>` : ''}
-      ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>' : cut ? `<div class="action-progress">${d.loaded
+      ${d.needs_newer ? '<div class="action-progress">The newest one needs a newer Sautium.</div>'
+        : d.stopped ? `<div class="action-progress">${escapeProfileHtml(_dumpStopped(copy, d))}</div>` : cut ? `<div class="action-progress">${d.loaded
         ? copy.cutUpdate : 'The last load was cut short. Download finishes it.'}</div>` : ''}
-      ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
+      ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update && !d.stopped ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
       <div class="btn-row${d.loaded || cut ? '' : ' single'}">
         <button class="btn ${d.loaded && !incomplete && !cut ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
-        ${d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
+        ${keptAlone ? `<button class="btn btn-secondary" data-action="${family}-kept-delete">Delete download</button>`
+          : d.loaded || cut ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}
       </div>`;
     return `<section class="settings-group">
       <div class="profile-group-label">${copy.label}</div>
@@ -23279,8 +23327,9 @@
         <div class="mb-pitch">${copy.pitch(d)}</div>
         <div class="form-row stacked"><div class="row-stack-sub">${copy.cost(d.size)}</div></div>
         <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}`
-          : cut ? `Cut short · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
+          : cut ? `${d.stopped ? 'Stopped' : 'Cut short'} · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
+        ${d.loaded && d.kept_bytes ? `<div class="form-row"><span class="form-label">Kept download</span><span class="form-value">${escapeProfileHtml(fmtBytes(d.kept_bytes))} · <button class="btn-link" data-action="${family}-kept-delete">Delete</button></span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div data-${family}-check data-drawn="${escapeProfileHtml(_dumpCheckHTML(d, w))}">${_dumpCheckHTML(d, w)}</div>
@@ -23295,25 +23344,23 @@
     onA(`[data-action="${family}-update"]`, async () => {
       // Button → progress UI in place; SSE animates from here. No render().
       await drawnAhead(drawProgress(root.querySelector(`[data-${family}-actions]`),
-        `<div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
+        `<div data-${family}-cancel></div><div class="action-progress" data-progress-for="${family}">Starting…</div><div class="enrich-bar indeterminate" data-${family}-bar><div class="fill"></div></div>`),
         () => fetch(`${base}/update`, { method: 'POST' }), { key: 'dump.update', title: 'Could not start' });
     });
-    onA(`[data-action="${family}-delete"]`, (e) => onceInFlight(e.currentTarget, async () => {
-      const ok = await window.confirmDestructive({
-        title: copy.deleteTitle,
-        message: copy.deleteMessage,
-        confirmText: 'Delete',
-      });
-      if (!ok) return;
-      const r = await fetch(`${base}/delete`, { method: 'POST' });
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'dump.delete', title: 'Not deleted',
-                        text: escapeProfileHtml(d.detail || 'Unknown error') });
-        return;
-      }
-      render();
+    // Drawn anew as the phase changes: heard on what holds it
+    root.querySelector(`[data-${family}-actions]`).addEventListener('click', async e => {
+      const cancel = e.target.closest(`[data-action="${family}-cancel"]`);
+      // 409: it ended as they pressed, and its own end draws the block again
+      if (cancel) await drawnAhead(drawLabel(cancel, 'Cancelling…'), () => fetch(`${base}/cancel`, { method: 'POST' }),
+                                   { key: 'dump.cancel', title: 'Not cancelled', shown: [409] });
+    });
+    const deletes = (action, path, title, message) => onA(`[data-action="${action}"]`, (e) => onceInFlight(e.currentTarget, async () => {
+      const ok = await window.confirmDestructive({ title, message, confirmText: 'Delete' });
+      if (ok && await takenOrSaid(await fetch(base + path, { method: 'POST' }), 'dump.delete', 'Not deleted')) render();
     }));
+    deletes(`${family}-delete`, '/delete', copy.deleteTitle, copy.deleteMessage);
+    deletes(`${family}-kept-delete`, '/kept/delete', 'Delete the kept download?',
+            'Only the downloaded files are deleted. The next download starts from the beginning.');
     // The browser's zone rides along: a window never set is read in it
     onA(`[data-action="${family}-auto"]`, (e) => flipSwitch(e.currentTarget, `${family}.auto`, want =>
       fetch(base, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_update: want, zone: _browserZone() }) })));
@@ -23510,6 +23557,12 @@
           if (pct == null) { bar.classList.add('indeterminate'); if (fill) fill.style.width = ''; }
           else { bar.classList.remove('indeterminate'); if (fill) fill.style.width = pct + '%'; }
         }
+        const cancel = root.querySelector(`[data-${family}-cancel]`);
+        const cancelHTML = _dumpCancelHTML(family, d.update || {});
+        if (cancel && cancel.dataset.drawn !== cancelHTML) {
+          cancel.innerHTML = cancelHTML;
+          cancel.dataset.drawn = cancelHTML;
+        }
         // The nightly check's row follows the node's wake (a check made, the
         // next one computed, the switch turned) — only where its words moved
         const check = root.querySelector(`[data-${family}-check]`);
@@ -23522,10 +23575,12 @@
         // job with no line = one started elsewhere, or here by a tap whose
         // answer was lost: re-render the block so the counts and the action
         // row catch up. So is one whose last failure is another by now: a
-        // download refused before it ran.
+        // download refused before it ran. And one with a kept part that was
+        // deleted on another page.
         const block = root.querySelector(`[data-${family}-block]`);
         const failed = block && block.querySelector('.action-progress.failed');
-        if (block && (!!line !== running || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
+        const gone = block && !running && !d.kept_bytes && block.querySelector(`[data-action="${family}-kept-delete"]`);
+        if (block && (!!line !== running || gone || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
           block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
         }
@@ -25461,15 +25516,11 @@
   // library"), and the sheet's "Add this folder": the node stores the folder,
   // watches it and scans it alone. Returns the node's refusal, if any.
   async function addLibraryFolder(path) {
-    try {
-      const r = await fetch('/api/settings/library/folders', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
-      if (r.ok) return null;
-      const d = await r.json().catch(() => ({}));
-      return typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`;
-    } catch (err) {
-      return unansweredWords('The node did not answer.');
-    }
+    const r = await fetch('/api/settings/library/folders', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+    if (r.ok) return null;
+    const d = await r.json().catch(() => ({}));
+    return typeof d.detail === 'string' ? d.detail : `HTTP ${r.status}`;
   }
 
   // A volume plugged into the machine that nothing mounted (backend
@@ -26503,13 +26554,13 @@
         try {
           res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
         } catch (err) {
-          res = { ok: false, error: unansweredWords('Could not reach the node — try again.') };
+          res = { ok: false, unanswered: unansweredChange('taken the code') };
         }
         if (!res.ok) {
           // The pasted code's result, under its field
           btn.disabled = false;
           if (input) input.disabled = false;
-          if (line) line.textContent = `Not signed in: ${res.error || 'the code was refused'}`;
+          if (line) line.textContent = res.unanswered || `Not signed in: ${res.error || 'the code was refused'}`;
           return;
         }
         render();

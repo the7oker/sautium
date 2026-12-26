@@ -160,6 +160,8 @@ DUMP_LOADING = ("musicbrainz.load_under_way", "listenbrainz.load_under_way")
 DUMP_REFUSED = ("musicbrainz.dump_refused", "listenbrainz.dump_refused")
 # ...and a download asked for there that no job had begun (dump_job._wished)
 DUMP_WISHED = ("musicbrainz.dump_wished", "listenbrainz.dump_wished")
+# ...and one that was cancelled there (dump_job.DumpJob.cancel)
+DUMP_STOPPED = ("musicbrainz.dump_stopped", "listenbrainz.dump_stopped")
 SLICE_LEDGERS = {"mb_slice_fetches": "musicbrainz.db_version",
                  "lb_slice_fetches": "listenbrainz.db_version"}
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -1300,7 +1302,7 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
         cur.execute("SELECT count(*) FROM user_settings")
         before = cur.fetchone()[0]
         cur.execute("DELETE FROM user_settings WHERE key = ANY(%s) RETURNING key",
-                    ([*DUMP_MARKERS, *DUMP_LOADING, *DUMP_REFUSED, *DUMP_WISHED, SETTLED_REPORT],))
+                    ([*DUMP_MARKERS, *DUMP_LOADING, *DUMP_REFUSED, *DUMP_WISHED, *DUMP_STOPPED, SETTLED_REPORT],))
         markers = sorted({r[0] for r in cur.fetchall()} & set(DUMP_MARKERS))
         for key in markers:
             notes.append(f"The {DUMP_MARKERS[key]} dump was not in the backup; load it again here.")

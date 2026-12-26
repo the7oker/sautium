@@ -994,6 +994,15 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
                        putOff: !!q.document.querySelector('[data-terms-sheet]'),
                        overtaken: await crossing(true), notOvertaken: await crossing(false) };
   }
+  // -- what the asking sheet says he has now: nothing, or the version before
+  {
+    const lead = async terms => {
+      const p = termsPage(refused, { ...TERMS, ...terms });
+      await p.openTermsSheet();
+      return p.document.querySelector('.terms-lead').textContent.replace(/\s+/g, ' ');
+    };
+    out.termsLead = [await lead({}), await lead({ version: 2, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] })];
+  }
   // -- the terms opened from Network once accepted: a drag closes them
   {
     const p = termsPage(refused, { ...TERMS, ask: false, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] });
@@ -1236,6 +1245,14 @@ def test_the_accepted_terms_leave_by_a_drag(family):
     """Opened from Network after Accept, a drag closes the terms and answers
     nothing."""
     assert family["termsAccepted"] == {**GONE, "classes": "add-gear-overlay terms-overlay", "posts": []}
+
+
+def test_the_terms_say_what_the_node_shares_already(family):
+    """A new version asks an owner whose node shares under the one before."""
+    none, before = family["termsLead"]
+    assert "Accept these terms and this node also shares" in none and "already" not in none
+    assert "You accepted version 1, so this node already shares" in before and "Accept version 2" in before
+    assert "Accept these terms" not in before
 
 
 def test_the_identity_sheets_drag_is_its_x_and_its_scrolled_body_scrolls_first(family):

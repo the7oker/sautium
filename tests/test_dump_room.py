@@ -196,7 +196,8 @@ def test_a_starts_job_that_only_mends_keeps_no_room_from_the_other(monkeypatch, 
     """It writes nothing: 32.1 GB were kept from the statistics for a catalogue nobody was loading."""
     catalogue, statistics = line
     disks.update(archive=60 * GB, database=60 * GB)
-    monkeypatch.setattr(mb, "to_mend", lambda: True)
+    for name in ("cut_short", "to_mend"):
+        monkeypatch.setattr(mb, name, lambda: True)
     monkeypatch.setattr(mb, "cut_on_disk", lambda: {"version": "20261215-000000"} if on_disk else None)
     catalogue.finish_cut()
     assert catalogue.state["running"] and statistics.disk_budget()["can_fit"] is not on_disk
