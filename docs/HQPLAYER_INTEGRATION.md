@@ -788,7 +788,10 @@ comes after the control port answers again — so neither can end the wait.
   the refused track), never a takeover's; on HQPlayer 6 the take that plays
   tells who made it, so a filter change of the node's at the spot before the
   person's start spends it all the same, and a Seek, Next or Previous that
-  moved the spot (sending nothing) leaves it the rest rule's on either. HQPlayer's own advance onto the next entry of ours,
+  moved the spot (sending nothing) leaves it the rest rule's on either. A
+  status HQPlayer was asked for before the rule left the spot spends none
+  (since 2026-12-26: the track played before a tap that failed took the
+  tap's place). HQPlayer's own advance onto the next entry of ours,
   stopped on the same way, leaves it too, at that slot at 0 (since
   2026-11-01): an album boundary into a rate the output family refuses — a
   44.1 kHz album, then a 96 kHz one — is the commonest road there. An

@@ -3954,7 +3954,7 @@ class HqpBackend(PlayerBackend):
                         if moving and not runs_on:
                             # A transit answer's position is the entry before's,
                             # running on: nothing of this one played yet
-                            self._spot_played(playing)
+                            self._spot_played(playing, read_at)
                         self._read_ours = playing[1]
                         self._last_tick = self._status_of(
                             status, playing, position, length,
@@ -4888,7 +4888,7 @@ class HqpBackend(PlayerBackend):
         logger.info("another controller took HQPlayer while slot %s waited for its stream — "
                     "Play starts it there", slot)
 
-    def _spot_played(self, playing: tuple) -> None:
+    def _spot_played(self, playing: tuple, read_at: float) -> None:
         """HQPlayer plays the spot's very item — its position moving on the
         same take since the tick before, the evidence a start was taken after
         all: an advance or a start of ours judged before HQPlayer played it
@@ -4901,11 +4901,14 @@ class HqpBackend(PlayerBackend):
         HQPlayer plays another entry of ours on a take no command of the
         node's made since (the person's start in its own window: ROON-COEX
         §6.1 P8) — Pause then Play restarted the refused track — never a
-        takeover's: another controller's entry is not ours. Called on the
-        poller."""
+        takeover's: another controller's entry is not ours. An answer asked
+        for (`read_at`) before that rule left the spot tells of what played
+        before it, and spends none. Called on the poller."""
         with self._spot_lock:
             held = self._spot
             if held is None or playing[1] is None or playing[2]:
+                return
+            if read_at <= self._rest_left:
                 return
             # HQPlayer 5 names no take: a take command of the node's since the
             # rest made the one that plays

@@ -8105,7 +8105,7 @@ def test_only_the_rest_rules_spot_goes_when_another_entry_of_ours_plays_on_a_tak
             b._rest_left = 100.0
             b._took_at = 101.0 if took_since_rest else 99.0
             b._take_by_node = by_node
-            b._spot_played((1, one, False))
+            b._spot_played((1, one, False), 102.0)
             return b._spot is None
         assert spent(True, False) and spent(True, False, took_since_rest=True)
         assert spent(True, True) and not spent(True, True, took_since_rest=True)
@@ -15059,6 +15059,34 @@ def test_a_play_that_ends_a_pause_leaves_no_spot_under_what_plays(fake, output, 
     assert "SelectTrack" not in [c for c, _ in fake.commands[n:]], fake.commands[n:]
 
 
+def test_a_reading_older_than_a_failed_taps_spot_takes_none_of_it(fake, output, monkeypatch):
+    """The poller has read track 1 playing, and goes on with that reading only
+    after a tap of track 3 stopped HQPlayer to hand it the queue and lost the
+    network at the first track. The reading is from before that Stop: the spot
+    the tap left stays, and Play starts track 3."""
+    mgr, b = output
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    _polls(fake, 2)
+    b.lose_mirror("HQPlayer refused all 3 tracks", by="refusal")
+    read, go = threading.Event(), threading.Event()
+
+    def held(_link):
+        b._configuration_due = False
+        read.set()
+        go.wait(30)
+    monkeypatch.setattr(b, "_ask_configuration", held)
+    b._configuration_due = True
+    assert read.wait(8)
+    try:
+        met = _answer_lost(fake, monkeypatch, "PlaylistAdd", away=True, carried=False)
+        assert b.select(3, "track-3")
+        _settled(fake, timeout=60, tick_held=True)
+        assert met and b._spot_at() == (3, 0), (met, b._spot_at())
+    finally:
+        go.set()
+    fake.come_back()
+    assert _wait(lambda: b._mirror == "step" and mgr._latest_status.get("state") == "stopped", timeout=40), b._mirror
+    assert b._spot_at() == (3, 0), b._spot_at()
 
 
 def test_a_play_pressed_as_an_older_one_is_judged_is_a_word_on_the_list_there_is(fake, output, monkeypatch):
