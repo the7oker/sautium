@@ -6481,11 +6481,12 @@ class HqpBackend(PlayerBackend):
         that waits for its stream (_parked_now), one under way — the node's
         own, HQPlayer building it stopped on no entry, or HQPlayer's own
         advance between two tracks (_start_under_way) — or that advance not
-        told from the end of the music yet: the poller has not read the stop.
-        The queue taken afresh now would stop it, or drop it as the older
-        word (B-528)."""
+        told from the end of the music yet: the poller has not read the stop;
+        or one whose attempt has yet to close, refused or not: its verdict
+        says why it did not play. The queue taken afresh now would stop it,
+        or drop it as the older word (B-528)."""
         before = self._before
-        return (self._parked_now() is not None or self._start_under_way()
+        return (self._parked_now() is not None or self._start_under_way() or self._attempt is not None
                 or before is None or before[0].state != PlaybackState.STOPPED)
 
     def _takes_it_now(self, status) -> bool:

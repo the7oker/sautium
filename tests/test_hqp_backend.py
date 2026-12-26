@@ -17604,6 +17604,20 @@ def test_an_edit_as_a_tap_hands_the_queue_over_reaches_hqplayer(fake, output, ed
     assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
 
 
+def test_a_start_hqplayer_refused_is_said_so_before_the_queue_goes_to_it(fake, output):
+    """A row is removed right after a tap of a track HQPlayer refuses at once.
+    The page says HQPlayer could not play it, and then it gets the queue: till
+    2026-12-26 the hand-over's own Stop closed that start first, "another
+    action took over"."""
+    mgr, b = output
+    fake.refuse_play = {"02.flac"}
+    _tapped_and_edited(fake, mgr, b, 2)
+    assert _read_on(fake, lambda: b._mirror == "step", limit=20), b._mirror
+    a = next(a for a in diag.attempts() if a.slot == 2)
+    assert a.verdict["code"] == "not_played", a.verdict
+    assert fake.playlist == [_A.format(1), _A.format(2)], fake.playlist
+
+
 def test_a_mirror_that_waits_for_a_start_asks_nothing_of_hqplayer(fake, output):
     """While HQPlayer builds the start, a read is the poller's one Status and
     no thread more."""
