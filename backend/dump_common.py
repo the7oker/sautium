@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import ssl
 import tarfile
 import threading
 import time
@@ -222,6 +223,12 @@ class Hold:
     def __call__(self) -> bool:
         return False
 
+    def offline(self, seconds: float) -> bool:
+        """The mirror does not answer (`silent`): wait for it, `seconds` or
+        until a word that the network is there, then True: it is asked again.
+        False where it is waited for no longer, as nobody does here."""
+        return False
+
 
 NO_HOLD = Hold()
 
@@ -267,8 +274,8 @@ class ProgressReader:
 PACE_WINDOW_S = 45.0
 PACE_AT_FIRST = 1_200_000
 # The wait before the first try after one that brought nothing; doubled at
-# each such try in a row
-RETRY_WAIT_S = 3.0
+# each such try in a row, up to the most
+RETRY_WAIT_S, RETRY_MOST_S = 3.0, 300.0
 # What reaches the disk at once: a connection that drops loses what it brought
 # since the last of these
 _CHUNK = 1 << 18
@@ -278,18 +285,55 @@ _TAIL = 64 << 20
 _written_here: set = set()
 
 
+def silent(e: Optional[BaseException]) -> bool:
+    """Whether `e` is a mirror that does not answer: the line or the name
+    service gone, a 5xx of the server's own. A certificate that is not the
+    mirror's is an answer, and not from it."""
+    import httpx
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code >= 500
+    silence = isinstance(e, (httpx.TransportError, ConnectionError))
+    while e is not None and not isinstance(e, ssl.SSLCertVerificationError):
+        e = e.__cause__ or e.__context__
+    return silence and e is None
+
+
+def _pause(tries: int) -> float:
+    return min(RETRY_WAIT_S * 2 ** min(tries, 10), RETRY_MOST_S)
+
+
+def answered(ask: Callable, hold: Hold):
+    """What the mirror answers to `ask`, waited for while it does not
+    (Hold.offline): `ask` raises then, or has no answer to give."""
+    import httpx
+    tries = 0
+    while True:
+        try:
+            got, silence = ask(), None
+        except httpx.HTTPError as e:
+            if not silent(e):
+                raise
+            got, silence = None, e
+        if got or not hold.offline(_pause(tries)):
+            if silence:
+                raise silence
+            return got
+        tries += 1
+
+
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                        label: str, attempts: int = 5,
                        headers: Optional[Dict[str, str]] = None,
                        hold: Hold = NO_HOLD) -> None:
-    """Resumable streaming download of ``url`` into ``path``. Retries on
-    transport/timeout errors, RESUMING from the bytes already on disk (Range)
+    """Resumable streaming download of ``url`` into ``path``. Retries while
+    the mirror is `silent`, RESUMING from the bytes already on disk (Range)
     — the MetaBrainz mirror intermittently drops the TLS handshake or stalls
     mid-stream, and a multi-GB transfer must survive a blip instead of
-    restarting. ``attempts`` bounds the tries in a row that brought nothing:
-    one that took the file further than it ever was starts the count anew, so
-    a line that drops every hour still ends with the whole file. A 416 means
-    the file on disk is already complete.
+    restarting. ``attempts`` bounds the tries in a row that brought nothing,
+    where ``hold`` does not wait the silence out (Hold.offline): one that took
+    the file further than it ever was starts the count anew, so a line that
+    drops every hour still ends with the whole file. A 416 means the file on
+    disk is already complete.
 
     A connection whose data trickles never meets the read timeout, and a
     fresh one is often fast (mirror throughput is variable), so one under
@@ -361,16 +405,20 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
             logger.info("%s download done in %.0fs (%.2f GB)", label,
                         time.monotonic() - t0, os.path.getsize(path) / 1e9)
             return
-        except (httpx.TransportError, httpx.TimeoutException) as e:
+        except httpx.HTTPError as e:
+            if not silent(e):
+                raise
             if done > furthest:
                 furthest, fruitless = done, 0
             else:
                 fruitless += 1
             logger.warning("%s download interrupted at %d bytes (%d of %d tries in a row brought "
                            "nothing): %s", label, done, fruitless, attempts, e)
-            if fruitless == attempts:
-                raise
-            time.sleep(RETRY_WAIT_S * 2 ** max(0, fruitless - 1))
+            pause = _pause(max(0, fruitless - 1))
+            if not hold.offline(pause):
+                if fruitless >= attempts:
+                    raise
+                time.sleep(pause)
 
 
 # ── checksums ────────────────────────────────────────────────────────────────

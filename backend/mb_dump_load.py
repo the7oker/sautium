@@ -55,10 +55,10 @@ from desktop import db_init, dump_sizes, tls_trust
 from desktop.config_manager import write_whole
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, LOADING_KEY, VOICE_LINK_TYPES
 import dump_common
-from dump_common import (BadArchive, ProgressCb, ProgressReader, change_place, collect_index_ddl, copy_rows,
+from dump_common import (BadArchive, ProgressCb, ProgressReader, answered, change_place, collect_index_ddl, copy_rows,
                          discard_other_versions, NO_HOLD, Hold, download_resumable, empty_tables, is_key,
                          live_index_ddl, load_lock, noop as _noop, reading, rebuild_indexes, record_load,
-                         refusing, saved_index_ddl, standing, table_stats, unlock_all, verified)
+                         refusing, saved_index_ddl, silent, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("mb_dump_load")
 
@@ -282,8 +282,9 @@ def _decompressor() -> Optional[list]:
 
 def latest_version() -> Optional[str]:
     """The newest fullexport version string (e.g. '20260530-001914'), or None
-    if the mirror is unreachable. Retried — the mirror intermittently times out
-    the TLS handshake, and one blip shouldn't fail the whole update."""
+    if the mirror does not answer (`silent`); an answer that names none raises.
+    Retried — the mirror intermittently times out the TLS handshake, and one
+    blip shouldn't fail the whole update."""
     import httpx
     for attempt in range(3):
         try:
@@ -291,8 +292,12 @@ def latest_version() -> Optional[str]:
                           timeout=httpx.Timeout(30.0, connect=30.0),
                           verify=tls_trust.context())
             r.raise_for_status()
-            return r.text.strip() or None
+            if not r.text.strip():
+                raise RuntimeError("the MusicBrainz mirror names no version")
+            return r.text.strip()
         except Exception as e:
+            if not silent(e):
+                raise
             logger.warning(f"MB latest-version check failed (try {attempt + 1}/3): {e}")
             if attempt < 2:
                 time.sleep(2)
@@ -346,7 +351,8 @@ def download(version: str, archive: str = _DEFAULT_ARCHIVE,
     dump's bytes, and the spliced archive failed mid-load (2026-10-20).
     ``expected``: that checksum, where the caller asked for it already."""
     path = _dump_path(archive, version)
-    expected = expected or expected_sha256(version, archive)   # before the 8 GB, not after
+    # Before the 8 GB, not after
+    expected = expected or answered(lambda: expected_sha256(version, archive), hold)
     discard_other_versions(_DATA, _any_version(archive), path)
     resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the mirror
     download_resumable(f"{_MIRROR}/{version}/{archive}.tar.bz2", path,
@@ -761,9 +767,9 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     Returns ``{version, loaded, skipped_download}``."""
     progress_cb({"phase": "checking"})
     cut, here = load_cut(), cut_on_disk()
-    version = here["version"] if here else latest_version()
+    version = here["version"] if here else answered(latest_version, hold)
     if not version:
-        raise RuntimeError("could not reach the MusicBrainz mirror")
+        raise ConnectionError("could not reach the MusicBrainz mirror")
 
     # "Up to date" keys on the VERSION marker + DB contents, NOT the archive —
     # which is deleted after each successful load — so a re-"Update" on the
@@ -895,7 +901,7 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
                  for archive in _archives()]
         sums = on_disk
     else:
-        sums = {archive: expected_sha256(version, archive) for archive in _archives()}
+        sums = {archive: answered(lambda: expected_sha256(version, archive), hold) for archive in _archives()}
         paths = [download(version, archive, progress_cb, hold, sums[archive])   # resumes this version's partial
                  for archive in _archives()]
     take_lock()

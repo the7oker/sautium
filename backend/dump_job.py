@@ -59,6 +59,18 @@ class InsufficientDisk(RuntimeError):
     """The loader's disk budget refused the job before anything was fetched."""
 
 
+# What the row says while a mirror does not answer (DumpJob._offline)
+OFFLINE_WAIT = "Waiting for the network · resumes when the server answers"
+# The network is there (network_answers): the job that waits for its mirror
+# asks it again now. Kept until the next wait, for it may come as a try is out
+_word = threading.Event()
+
+
+def network_answers() -> None:
+    """A word that the internet answers (seed_import.internet_answers)."""
+    _word.set()
+
+
 # Where the archive and the database lie on two disks (dump_common.disk_budget)
 _ON_ITS_DISK = {"archive": " where it is downloaded", "database": " where the database is kept"}
 
@@ -120,6 +132,9 @@ class Music(dump_common.Hold):
         from desktop.p2p import load_meter
         return load_meter.listening.hold(on_wait=self._job._paused, on_line=self._job._said,
                                          quiet=True)
+
+    def offline(self, seconds: float) -> bool:
+        return self._job._offline(seconds)
 
 
 class DumpJob:
@@ -338,9 +353,7 @@ class DumpJob:
                     return logger.info("%s: what the cut load left is put right", self.family)
                 with self.lock:
                     self.state["finishes_cut"] = True
-            budget = loader.disk_budget()          # nothing runs before it now
-            if not budget["can_fit"]:
-                raise RuntimeError(_short_of_disk(budget))
+            self._ask_room()
             # Held before the job while HQPlayer plays here or the quiet
             # hours are on, as "queued": the scan and the canon go on
             # meanwhile. The window's end ends the wait of a job a nightly
@@ -370,9 +383,15 @@ class DumpJob:
                 self._post_load(self, result)
             self.progress({"phase": "done"})
         except Exception as e:
+            # Another night's: its check says it, and the row has not failed
+            left = _past(self._until) and dump_common.silent(e)
             with self.lock:
-                self.state.update(error=str(e), progress=f"Failed: {e}")
-            logger.error("%s update failed: %s", self.family, e, exc_info=True)
+                self.state.update({"running": False, "phase": "", "progress": "", "pct": None} if left
+                                  else {"error": str(e), "progress": f"Failed: {e}"})
+            if left:
+                self._note_check("unreachable")
+            else:
+                logger.error("%s update failed: %s", self.family, e, exc_info=True)
         finally:
             if not left:
                 with self.lock:
@@ -403,6 +422,31 @@ class DumpJob:
             else:
                 self.state.update(progress=self._resume_text, waiting=False)
         self._notify()
+
+    def _ask_room(self) -> None:
+        budget = self.loader.disk_budget()          # nothing runs before it now
+        if not budget["can_fit"]:
+            raise RuntimeError(_short_of_disk(budget))
+
+    def _offline(self, seconds: float) -> bool:
+        """The mirror does not answer the job in hand (dump_common.Hold): it
+        waits as long as the node runs, or to the end of the night's window it
+        was queued in. Idle meanwhile (load_active), days as they may be: it
+        has touched no table yet, and the scan and the canon go on. The room
+        is asked again after it: days fill a disk."""
+        with self.lock:
+            until, now = self._until, time.time()
+            if _past(until):
+                return False
+            phase, progress = self.state["phase"], self.state["progress"]
+            self.state.update(phase="queued", progress=OFFLINE_WAIT, waiting=True)
+        self._notify()
+        _word.wait(seconds if until is None else min(seconds, until - now))
+        _word.clear()
+        with self.lock:
+            self.state.update(phase=phase, progress=progress, waiting=False)
+        self._ask_room()
+        return True
 
     def _said(self, line: str) -> None:
         """Why the job waits, from its start and at each change of reason."""

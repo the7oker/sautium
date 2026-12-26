@@ -1216,6 +1216,17 @@ the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
 `dump_common._TAIL`): a power cut leaves a file its length and not its last
 bytes, and gone on with it cost the whole archive a second time.
 
+**A mirror that does not answer is waited for** (since 2026-12-26,
+DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone or a
+5xx ends no job, where 45 s of the one and a single answer of the other did, and
+nothing went on with it. The job waits as "queued", so the scan and the canon go
+on, for 3 s and then twice as long each time, 5 minutes at most, and asks at
+once when the node hears that the internet is there
+(`seed_import.internet_answers`). It waits as long as the node runs, one the
+night's check queued to the end of its window. The room is asked again after
+each wait. A 4xx, a full disk and a certificate that is not the mirror's fail at
+once, with their reason.
+
 **One load of a family at a time, across processes too**: the load's lock is
 taken before its first COPY, and whoever waited for it asks again what stands;
 the version loaded meanwhile is up to date. What a load parks in the archives'
