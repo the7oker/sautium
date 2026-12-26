@@ -462,3 +462,14 @@ def test_a_call_whose_file_cannot_be_removed_keeps_its_answer(claude_turn, monke
     assert (done["answer"], done["is_error"]) == ("ok", False)
     _, end = turn("hi")
     assert end.error is None
+
+
+@pytest.mark.parametrize("server", ["assistant_server.py", "postgres_server.py", "support_desk.py"])
+def test_a_tool_server_finds_its_modules_by_itself(server, tmp_path):
+    """An agent starts it with neither the suite's path nor the backend's: a
+    module of the backend that read `desktop` ended the assistant's server on
+    every node but Docker's (seen 2026-12-26)."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "BACKEND_PATH")}
+    ran = subprocess.run([sys.executable, "-B", "-c", "import runpy, sys; runpy.run_path(sys.argv[1], run_name='served')",
+                          str(ROOT / "mcp" / server)], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr[-2000:]

@@ -37,8 +37,13 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
 # -- Shared assistant queries (stdlib only, safe to import from backend) ------
-backend_path = os.environ.get("BACKEND_PATH", os.path.join(os.path.dirname(__file__), "..", "backend"))
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+backend_path = os.environ.get("BACKEND_PATH", os.path.join(_REPO_ROOT, "backend"))
 sys.path.insert(0, backend_path)
+# The backend's modules read `desktop` for what both runtimes say alike: beside
+# backend/ in a checkout, inside it in the image. Last on the path, as nothing
+# else of the root is asked for.
+sys.path.append(_REPO_ROOT)
 import assistant_queries as aq
 import hqp_assistant
 import hqp_atlas
