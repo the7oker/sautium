@@ -19447,14 +19447,14 @@ def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_aske
     assert b.pause()
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
     _polls(fake, 1)
-    poke = b.poke
-    monkeypatch.setattr(b, "poke", lambda: None)        # no tick between the two presses
-    fake.restart()
-    n = len(fake.commands)
-    getattr(b, step)()
-    b.play()
-    monkeypatch.setattr(b, "poke", poke)
-    poke()
+    go = _holding_ticks(monkeypatch)                    # no tick between the two presses
+    try:
+        fake.restart()
+        n = len(fake.commands)
+        getattr(b, step)()
+        b.play()
+    finally:
+        go.set()
     assert _read_on(fake, lambda: b._mirror == "step" and len(fake.playlist) == 3), (b._mirror, fake.playlist)
     assert "Play" not in [c for c, _ in fake.commands[n:]]
     assert b.play()
@@ -19464,21 +19464,21 @@ def test_a_step_and_a_play_on_an_hqplayer_that_started_again_keep_the_track_aske
 
 def test_a_play_right_behind_a_tap_on_a_paused_hqplayer_is_that_taps(fake, output, monkeypatch):
     """Paused on track 1 the person taps track 3 and presses Play at once: a
-    tap starts its track wherever HQPlayer is, so nothing is asked, though a
-    status would still say paused, and one start goes."""
+    tap starts its track wherever HQPlayer is, so its status, which still
+    says paused, is not read for the Play's answer, and one start goes."""
     mgr, b = output
     assert b.pause()
     assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
     _polls(fake, 1)
-    plays, poke = _still_names(fake, 3), b.poke
-    monkeypatch.setattr(b, "poke", lambda: None)        # no tick between the two presses
-    assert b.select(3, "track-3")
-    n = len(fake.commands)
-    assert b.play()
-    assert [c for c, _ in fake.commands[n:]] == []
-    plays()
-    monkeypatch.setattr(b, "poke", poke)
-    poke()
+    plays, go = _still_names(fake, 3), _holding_ticks(monkeypatch)      # no tick between the two presses
+    try:
+        assert b.select(3, "track-3")
+        n = len(fake.commands)
+        assert b.play()
+        assert [c for c, _ in fake.commands[n:] if c != "Status"] == []
+        plays()
+    finally:
+        go.set()
     _settled(fake)
     assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), 3)
 
