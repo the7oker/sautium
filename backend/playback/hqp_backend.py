@@ -6618,6 +6618,17 @@ class HqpBackend(PlayerBackend):
         att = self._attempt
         return att is not None and att.under_way()
 
+    def _read_a_step(self, h: HQPlayerClient) -> None:
+        """A Play or a tap whose turn comes right behind a Next or a Previous
+        no status was read since (Attempt.step_unread) asks HQPlayer first:
+        paused where the step left it, there is no start to take the word
+        for. A tick of the step's attempt, in the word's own sequence."""
+        att = self._attempt
+        if att is not None and att.step_unread():
+            now = h.get_status()
+            if now is not None:
+                att.tick(now, STATE_NAMES.get(now.state, "unknown"), h.sent_at)
+
     def _here(self, layout: _Layout, read: Optional[Callable[[], Optional[TrackStatus]]] = None
               ) -> Optional[int]:
         """The queue's slot HQPlayer stands on as a word's turn comes, where a
@@ -6864,6 +6875,7 @@ class HqpBackend(PlayerBackend):
         n = self._link.reserve() if word is None else None
 
         def play(h: HQPlayerClient) -> bool:
+            self._read_a_step(h)
             if self._start_is_this_play(n):
                 logger.info("play: a start is under way — no second Play")
                 return True
@@ -7305,6 +7317,7 @@ class HqpBackend(PlayerBackend):
             start = self._start_point(slot, 0)
             if start is None:
                 return self._started(None, f"nothing from slot {slot} on is on this HQPlayer")
+            self._read_a_step(h)
             if self._starts_already(start[2]):
                 return True         # a tap before this one waited its turn ahead of it
             self._link.hold_as("transport", n, "start")
@@ -7414,6 +7427,7 @@ class HqpBackend(PlayerBackend):
 
             def play(h: HQPlayerClient) -> Optional[str]:
                 nonlocal stopped
+                self._read_a_step(h)
                 if self._start_is_this_play(n):
                     return None                 # the start under way, as its turn came: this Play
                 # Waited for, and said to be a build once it is late, as the

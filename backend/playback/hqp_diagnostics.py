@@ -522,6 +522,14 @@ class Attempt:
                 out["held_paused"] = True
             return out
 
+    def step_unread(self) -> bool:
+        """A Next or a Previous that went, no status asked for since: a
+        paused HQPlayer may have moved to the entry beside and paused there,
+        or play it — a start or none, its Status says."""
+        with _lock:
+            return (self.end is None and self.t0 is not None and self.advance is None and not self.ticks
+                    and not any(s["command"] in ("Play", "SelectTrack") for s in self.steps))
+
     def moved(self) -> bool:
         """HQPlayer started it: audio left (started)."""
         with _lock:

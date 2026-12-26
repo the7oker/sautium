@@ -19298,6 +19298,50 @@ def test_a_press_after_a_start_hqplayer_never_answered_is_a_start_of_its_own(
         fake.commands[n:], mgr._latest_status)
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("lands", ["paused", "playing"])
+@pytest.mark.parametrize("word", ["Play", "a tap on its row"])
+@pytest.mark.parametrize("step, slot", [("next", 3), ("previous", 1)])
+def test_a_word_right_after_a_step_on_a_paused_hqplayer_plays_that_track(
+        fake, output, monkeypatch, step, slot, word, lands, protocol):
+    """Paused on track 2 the person presses Next, then Play at once, before a
+    status is read: whether the step left HQPlayer paused on the next track or
+    had it play is HQPlayer's to say, so it is asked, and the Play goes only
+    where it is paused. Till 2026-12-26 the Play was taken for the start the
+    Next had begun, and HQPlayer stayed paused."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    assert b.select(2, "track-2")
+    assert _read_on(fake, lambda: b._attempt is None and mgr._latest_status.get("track_index") == 2)
+    assert b.pause()
+    assert _read_on(fake, lambda: mgr._latest_status.get("state") == "paused")
+    _polls(fake, 1)
+    real = fake._dispatch
+
+    def moves(cmd, attrs):
+        if cmd not in ("Next", "Previous"):
+            return real(cmd, attrs)
+        with fake._lock:
+            fake.commands.append((cmd, attrs))
+            fake.track, fake.position = slot, 0.0
+            fake.state = int(PlaybackState.PLAYING if lands == "playing" else PlaybackState.PAUSED)
+            fake._took()
+            fake._starting = 2                          # its position stands at 0 for two reads
+        return f'<{cmd} result="OK"/>'
+    fake._dispatch = moves
+    poke, n = b.poke, len(fake.commands)
+    monkeypatch.setattr(b, "poke", lambda: None)        # no tick between the two presses
+    assert getattr(b, step)()
+    assert b.play() if word == "Play" else b.select(slot, f"track-{slot}")
+    monkeypatch.setattr(b, "poke", poke)
+    poke()
+    _settled(fake)
+    assert (fake.state, fake.track) == (int(PlaybackState.PLAYING), slot)
+    sent = [c for c, _ in fake.commands[n:] if c in ("Play", "SelectTrack")]
+    assert (sent == []) == (lands == "playing"), sent
+
+
 def test_a_file_once_handed_and_played_by_another_controller_is_not_stopped_at_a_switch(
         fake, output, monkeypatch):
     """The queue was album A, then album B; another controller plays A/02 —

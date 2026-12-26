@@ -1290,7 +1290,12 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer holds no entry for (the horizon's, a landed one not yet
     handed, one whose bytes are away), Next is a tap on its row; a horizon
     whose stream failed is passed over. Where the queue ends rides on every
-    status (`at_end`).
+    status (`at_end`). Whether a paused HQPlayer plays at its own Next, or
+    moves on and stays paused, its Status says (which it does was not seen
+    as of 2026-12-26): a Play, or a tap on that row, right behind one no
+    status was read since asks it in its own sequence and goes where it is
+    paused (`Attempt.step_unread`, B-678; until then it was taken for the
+    start the Next had begun, and HQPlayer stayed paused).
 - **The start on its way is where the queue counts from** (since
   2026-12-26, B-678). While a start the person asked for is not read playing
   yet, Status may still name the track before it: a tap's or a play press's,
