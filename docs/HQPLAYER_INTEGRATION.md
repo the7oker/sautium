@@ -982,7 +982,8 @@ comes after the control port answers again — so neither can end the wait.
       HQPlayer stood stopped with one — a tap that waits for its stream or
       that HQPlayer builds stopped on no entry, its own advance between two
       tracks, read or not — or the queue changed, but by an append, while
-      HQPlayer took it for a play press;
+      HQPlayer took it for a play press; and so is a queue that moved on over
+      a list that stands exactly as the node left it (the attach, below);
     - *a refusal* of every file of a mirror, or of a person's replace after
       its Stop: no slot becomes a gap (every slot a gap would read as an empty
       queue held), and the next Play hands the queue over again.
@@ -1166,10 +1167,21 @@ comes after the control port answers again — so neither can end the wait.
     itself. A playlist HQPlayer does not give at the attach leaves the mirror
     lost: nothing goes to it until it is read, and judged as at a return.
     An attach that finds HQPlayer
-    playing or paused leaves its playlist alone and judges it at once, as
-    the canary does (since 2026-10-13): another controller's, or one that is
-    no longer the queue, is drifted before a tap can select into it — and so
-    does the poller's first answer that reads an entry not ours while the
+    playing or paused judges its playlist at once, as the canary does (since
+    2026-10-13), before a tap can select into it. So whose a list that is not
+    the queue is goes by HQPlayer's state as the attachment first reads it, at
+    once or at a later answer (since 2026-12-26, B-672): stopped, one of the
+    node's own entries alone gives way to the queue, a person's removal or new
+    order in it too; playing or paused, it is the node's own only where it is
+    entry by entry what the node left there — lost, what lies behind the entry
+    read made the queue's — and any other, a removal and a new order too, is
+    the person's till a Play here. What the node left is kept per HQPlayer
+    (`HqpLink.listings`), moved by the answers to the node's own edits alone,
+    never by a list read: one that differs makes it not known, as a restart of
+    the node, a benchmark's run, a radio's clear and more than two edits left
+    unanswered do, and a playing HQPlayer's list is then the person's. The
+    playlist is judged so, ahead of the canary's turn, at
+    the poller's first answer that reads an entry not ours while the
     mirror is in step, or (since 2026-12-25) counts another number of entries
     than the node handed over (once per entry, count and queue version), and the first
     whose take moved (its `track_serial` past the tick before's) with no
@@ -2259,9 +2271,12 @@ the order a person gave them in HQPlayer's window. A restarted HQPlayer that too
 node read it counts on by that number, and is judged as no restart. Fewer answers late on the
 connections it kept are HQPlayer
 slow, not restarted: what it holds is judged as at any canary tick (a
-playlist of the node's own that is not the queue drifts, a mirror lost by a
+playlist of the node's own that is neither the queue nor what the node left
+drifts, a mirror lost by a
 refusal stays lost until the next press); read as a restart, it handed a
-mirror lost by a refusal to a stopped HQPlayer, no press asked. A
+mirror lost by a refusal to a stopped HQPlayer, no press asked. Nor is an
+HQPlayer that plays or pauses one that lost its playlist: it is judged as at
+any tick (since 2026-12-26). A
 playlist read back so that holds an entry the node never gave HQPlayer is no
 restart (since 2026-11-09; at an attach to a stopped HQPlayer too, since
 2026-12-23): another controller's — Roon's

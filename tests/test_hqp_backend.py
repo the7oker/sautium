@@ -18,7 +18,7 @@ import threading
 import time
 import traceback
 import types
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -32,7 +32,7 @@ import pytest  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import playback_clocks  # noqa: E402
 from config import settings  # noqa: E402
-from hqplayer_client import (VOLUME_FIXED, HQPlayerClient, PlaybackState,  # noqa: E402
+from hqplayer_client import (VOLUME_FIXED, CommandOutcome, HQPlayerClient, PlaybackState,  # noqa: E402
                              RepeatMode, TrackStatus)
 from playback import hqp_backend as hb  # noqa: E402
 from playback import hqp_diagnostics as diag  # noqa: E402
@@ -15313,6 +15313,209 @@ def test_a_plays_repair_goes_on_over_a_list_no_read_had_told_of(fake, output, mo
     _polled(b)
     assert _wait(lambda: met and fake.playlist == [_A.format(i) for i in (1, 2, 3)] and b._mirror == "step",
                  timeout=40), (b._mirror, b._reconverge_due, fake.playlist)
+
+
+def _attached_again(mgr, b, numbers, meanwhile=lambda: None):
+    """Another output is picked, the queue becomes album A's `numbers`, and
+    this HQPlayer is picked again: `meanwhile`, before that."""
+    b.shutdown()
+    mgr.queue.replace([_item(_A.format(i)[8:], i) for i in numbers])
+    meanwhile()
+    return _attach(mgr)
+
+
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_the_older_queue_hqplayer_goes_on_with_is_the_nodes_own_at_an_attach(fake, output, state):
+    """HQPlayer goes on with the queue of before while another output takes
+    the next one: picked again, what it holds is entry by entry what the node
+    left there. No edit of the person's: what lies behind the entry it reads
+    is made the queue's, nothing stopped (B-672)."""
+    mgr, b = output
+    if state == "paused":
+        assert b.pause()
+        assert _wait(lambda: mgr._latest_status.get("state") == "paused")
+    n = len(fake.commands)
+    b = _attached_again(mgr, b, [1, 3, 4])
+    try:
+        want = [_A.format(i) for i in (1, 3, 4)]
+        assert _read_on(fake, lambda: fake.playlist == want and b._mirror == "step"), (b._mirror, fake.playlist)
+        assert fake.track == 1 and fake.state == int(getattr(PlaybackState, state.upper()))
+        assert "Stop" not in _edits_sent(fake, n), _edits_sent(fake, n)
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("theirs", [
+    lambda held: held.pop(1), lambda held: held.append(held.pop(1)), lambda held: held.append(_THEIR_ENTRY),
+    lambda held: held.append(held[0])], ids=["a track taken out", "a track moved", "one of their own", "a track twice"])
+@pytest.mark.parametrize("back", ["read at once", "paused", "read late", "a second return", "changed before the switch"])
+def test_a_list_the_person_changed_is_theirs_when_a_playing_hqplayer_is_picked_again(
+        fake, output, monkeypatch, theirs, back):
+    """The same, and the person changes that list in HQPlayer's own window:
+    every entry in it may still be one the node gave and the queue names, and
+    it stays as they made it till a Play here — read as HQPlayer is picked
+    again or at a later answer (till 2026-12-26 that one had the queue put
+    over it), at the first return or the next. A list read is never what the
+    node left."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+
+    def edit():
+        with fake._lock:
+            theirs(fake.playlist)
+            if back == "paused":
+                fake.state = int(PlaybackState.PAUSED)
+    if back == "changed before the switch":
+        edit()
+        assert _read_on(fake, lambda: b._mirror == "drift"), b._mirror
+        assert b._link.listings == []
+    n = len(fake.commands)
+    if back == "read late":
+        fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">busy</PlaylistGet>'
+    b = _attached_again(mgr, b, range(1, 5), edit if back != "changed before the switch" else lambda: None)
+    try:
+        left = list(fake.playlist)
+        if back == "read late":
+            _polls(fake, 2)
+            del fake.replies["PlaylistGet"]
+        if back == "a second return":
+            assert b._mirror == "drift" and b._link.listings == []
+            b = _attached_again(mgr, b, range(1, 5))
+        _polls(fake, 4)
+        assert b._mirror == "drift", b._mirror
+        assert fake.playlist == left and _edits_sent(fake, n) == [], _edits_sent(fake, n)
+        assert b.select(2)
+        assert _read_on(fake, lambda: fake.playlist == [_A.format(i) for i in range(1, 5)] and b._mirror == "step"
+                        and fake.track == 2)
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("theirs", [lambda held: None, lambda held: held.pop(1), lambda held: held.append(held.pop(1))],
+                         ids=["as it was left", "a track taken out", "a track moved"])
+@pytest.mark.parametrize("late", [False, True], ids=["read at once", "read late"])
+def test_a_stopped_hqplayer_picked_again_takes_the_queue_over_what_the_node_gave(fake, output, theirs, late):
+    """Stopped, its list is what was left over, and the next Play would hand
+    the queue over in any case: entries of the node's own alone, in whatever
+    order, give way to it at once (B-605)."""
+    mgr, b = output
+
+    def edit():
+        with fake._lock:
+            theirs(fake.playlist)
+            fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+    if late:
+        fake.replies["PlaylistGet"] = '<PlaylistGet result="Error">busy</PlaylistGet>'
+    b = _attached_again(mgr, b, range(1, 5), edit)
+    try:
+        if late:
+            _polls(fake, 2)
+            del fake.replies["PlaylistGet"]
+        assert _read_on(fake, lambda: fake.playlist == [_A.format(i) for i in range(1, 5)] and b._mirror == "step"), (
+            b._mirror, fake.playlist)
+        assert fake.state == int(PlaybackState.STOPPED)
+    finally:
+        b.shutdown()
+
+
+@pytest.mark.parametrize("word", ["next", "previous", "seek"])
+def test_a_word_with_no_place_in_the_queue_moves_nothing_in_the_older_queue(fake, output, word):
+    """None of the older queue is in the queue, and it has stopped: there is
+    no slot to count from and no track of the queue to seek in."""
+    mgr, b = output
+    b = _attached_again(mgr, b, [4, 5])
+    try:
+        assert _read_on(fake, lambda: b._mirror == "lost")
+        with fake._lock:
+            fake.state, fake.track, fake.position = int(PlaybackState.STOPPED), 0, 0
+        assert _read_on(fake, lambda: b._last_tick.state == "stopped")
+        n = len(fake.commands)
+        assert (b.seek(5) if word == "seek" else getattr(b, word)()) is False
+        assert "Play replaces it with this queue" in b.refusal()
+        assert not {c for c, _ in fake.commands[n:]} - _QUESTIONS
+    finally:
+        b.shutdown()
+
+
+def test_the_older_queue_a_playing_hqplayer_goes_on_with_is_known_after_another_was_driven(fake, fake_b, output):
+    """Another HQPlayer is picked in between: this one's link closed, and the
+    one made afresh knows the list entry by entry as the node left it."""
+    mgr, b = output
+    before = b._link
+    b.shutdown()
+    hl.choose("127.0.0.1", fake_b.port)
+    assert hl.choose("127.0.0.1", fake.port) is not before and before.state == "closed"
+    with fake._lock:
+        fake.state = int(PlaybackState.PLAYING)
+    b = _attached_again(mgr, b, [1, 3, 4])
+    try:
+        assert _read_on(fake, lambda: fake.playlist == [_A.format(i) for i in (1, 3, 4)] and b._mirror == "step"), (
+            b._mirror, fake.playlist)
+    finally:
+        b.shutdown()
+
+
+def test_a_hand_over_a_detach_cut_is_what_the_node_left(fake, output, monkeypatch):
+    """HQPlayer is let go as it takes the second of three tracks added: what
+    it holds then is the node's own half-done hand-over, and once it is
+    driven again it gets the rest."""
+    mgr, b = output
+    add, sent = HQPlayerClient.playlist_add, []
+
+    def cut(self, uri, **kw):
+        sent.append(uri)
+        if len(sent) == 2:
+            raise hl.Dropped("HQPlayer was let go")
+        return add(self, uri, **kw)
+    monkeypatch.setattr(HQPlayerClient, "playlist_add", cut)
+    with suppress(hl.Dropped):
+        mgr.append([_item(_A.format(i)[8:], i) for i in (4, 5, 6)])
+    monkeypatch.setattr(HQPlayerClient, "playlist_add", add)
+    assert fake.playlist == [_A.format(i) for i in (1, 2, 3, 4)]
+    n = len(fake.commands)
+    b = _attached_again(mgr, b, range(1, 7))
+    try:
+        assert _read_on(fake, lambda: fake.playlist == [_A.format(i) for i in range(1, 7)] and b._mirror == "step"), (
+            b._mirror, fake.playlist)
+        assert _edits_sent(fake, n) == ["PlaylistAdd"] * 2, _edits_sent(fake, n)
+    finally:
+        b.shutdown()
+
+
+def test_what_the_node_left_is_moved_by_its_own_edits_alone(fake):
+    """HqpLink.listings, edit by edit: what was refused or never sent changes
+    nothing; one unanswered may have been carried out or not; past a handful
+    of those, after a run on a connection of its own, or once HQPlayer's
+    playlist was read to be another, it is not known — till a hand-over of
+    the whole queue begins it again."""
+    link = _link()
+
+    def edit(command, result="OK", sent=1.0, **attributes):
+        lost = result in ("lost", "owed")
+        link._route_outcome(CommandOutcome(
+            ts=2.0, host="h", port=1, command="<connection>" if lost else command, attributes=attributes,
+            result=result, during=command if lost else None, sent=sent))
+        return link.listings
+    assert edit("PlaylistAdd", uri="a") == []                               # HQPlayer's own before it
+    assert edit("PlaylistAdd", uri="a", clear="1") == [["a"]]
+    assert edit("PlaylistAdd", uri="b") == [["a", "b"]]
+    assert edit("PlaylistAdd", "Error", uri="c") == edit("PlaylistAdd", "lost", None, uri="c") == [["a", "b"]]
+    assert edit("PlaylistRemove", index="1") == [["b"]]
+    assert edit("PlaylistAdd", "owed", uri="c") == [["b"], ["b", "c"]]
+    assert edit("PlaylistAdd", uri="d") == [["b", "d"], ["b", "c", "d"]]
+    assert link.left_so(["b", "c", "d"]) and link.left_so(["b", "d"])
+    assert len(edit("PlaylistRemove", "lost", index="1")) == 4
+    assert edit("PlaylistAdd", "lost", uri="e") == []
+    assert edit("PlaylistAdd", uri="f") == []
+    edit("PlaylistAdd", uri="a", clear="1")
+    assert not link.left_so(["a", "theirs"]) and link.listings == []        # read: never taken on
+    assert not link.left_so(["a"])
+    edit("PlaylistAdd", uri="a", clear="1")
+    assert edit("PlaylistClear") == []                                      # but the entry it plays
+    edit("PlaylistAdd", uri="a", clear="1")
+    link.lend()
+    link.reclaim()
+    assert link.listings == []
 
 
 def test_a_play_that_ends_a_pause_leaves_no_spot_under_what_plays(fake, output, monkeypatch):

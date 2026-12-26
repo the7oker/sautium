@@ -1992,7 +1992,8 @@ class HqpBackend(PlayerBackend):
         Without this the switch left HQPlayer's playlist empty and the play
         button dead. Skipped while HQPlayer is actively PLAYING/PAUSED (a
         backend restart mid-listening — clearing would cut live audio): its
-        playlist is judged instead (_judge_at_attach). Stopped, it is read
+        playlist is judged instead (_judge_at_attach), the node's own only
+        where it is entry by entry what the node left. Stopped, it is read
         first, and one that holds an entry this node never gave it
         (_left_here) is somebody's own list, put together in HQPlayer's
         window or by another controller: nothing is sent, the mirror drifts
@@ -2107,8 +2108,8 @@ class HqpBackend(PlayerBackend):
         (_judge_mirror), the flag up until a verdict stands. `may_be_restart`:
         whether what made the read due may have been a restart — a return
         with a restart's evidence, an attach, a build's broken answer — the
-        only reading that loses the mirror on a playlist of the node's own
-        and hands HQPlayer the queue. Only ever raised here, both lowered
+        reading that has a stopped HQPlayer's playlist of the node's own, or
+        an empty one, give way to the queue. Only ever raised here, both lowered
         together by the verdict, under one lock: a read due that may be a
         restart's stays so till judged, whatever answers late meanwhile, and
         the pair is never half of a raise another thread made (a build's
@@ -4958,10 +4959,12 @@ class HqpBackend(PlayerBackend):
         """Why a word that needs a place in the queue has none, no spot
         standing, in words — or None: it has one. Another controller plays
         through HQPlayer (_taken), or HQPlayer rests on a playlist not ours
-        (_rests_on_another) with no entry of ours read (`last`)."""
+        (_rests_on_another), or on an older queue the node left there
+        (_judge_mirror), with no entry of the queue read (`last`)."""
         if self._taken():
             return f"another app is playing through {self.label} — Play takes it back"
-        if self._rests_on_another() and (last is None or last.item is None):
+        rests = self._rests_on_another() or (self._mirror == "lost" and self._lost_by == "behind")
+        if rests and (last is None or last.item is None):
             return f"{self.label} holds a playlist from elsewhere — Play replaces it with this queue"
         return None
 
@@ -6578,8 +6581,9 @@ class HqpBackend(PlayerBackend):
                       layout: Optional[_Layout] = None) -> bool:
         """The canary: HQPlayer's playlist against the queue without its gaps,
         read together while the mirror's state had changed `expect` times. The
-        same, it is in step. Otherwise, back from a silence (_verify_mirror)
-        that may have been a restart (_verify_return: never answers late on
+        same, it is in step. Otherwise, back stopped from a silence
+        (_verify_mirror) that may have been a restart (_verify_return: never one
+        that plays or pauses, whose playlist is there, nor answers late on
         the connections it kept alone, B-338, nor a take of HQPlayer 6 that
         counts on — those are judged as at any
         tick, an empty playlist then another controller's Clear read before
@@ -6588,8 +6592,11 @@ class HqpBackend(PlayerBackend):
         playlist holds an entry the node never gave: another controller's,
         drift, and nothing sent (ROON-COEX §6.1 P1: the node never writes
         over another controller's playback without a person's word); a tail mirror
-        whose tail holds stays one; any other difference is drift — an edit
-        made outside this node — never reconciled on its own (a lost mirror
+        whose tail holds stays one; entry by entry what the node's own edits
+        left there (HqpLink.left_so), the queue having moved on while another
+        output played, is lost, the node's to hand over; any other difference
+        is drift — an edit made outside this node, one of the node's own
+        entries only, too — never reconciled on its own (a lost mirror
         stays lost). A verdict a change of the mirror overtook is not
         applied. Returns whether the verdict stands. A playlist that holds
         an entry the node never gave HQPlayer is another controller's edit
@@ -6604,13 +6611,17 @@ class HqpBackend(PlayerBackend):
         self._listed = _uris(playlist)
         same = (len(playlist) == len(layout.handed)
                 and self._first_divergence(playlist, layout.handed) is None)
-        self._edited = not same and bool(playlist) and (
+        left = self._link.left_so(self._listed)
+        if left:
+            self._given.update(self._listed)    # an attachment's before this among them
+        self._edited = not (same or left) and bool(playlist) and (
             (self._mirror == "drift" and self._edited)
             or any(not self.gave(t.get("uri") or "", layout) for t in playlist))
         if same or not playlist:
             self._found_theirs = False
         counts_on = self._counted_afresh(status, self._serial_before_return) is False
-        restarted = self._verify_mirror and self._return_may_be_restart and not counts_on
+        restarted = (self._verify_mirror and self._return_may_be_restart and not counts_on
+                     and status.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED))
         if same and self._mirror == "lost" and self._first_reshaped(playlist, Entry(0)) is not None:
             return True         # an entry to hand again still: the reconverge's (_follow_queue)
         if same:
@@ -6653,10 +6664,13 @@ class HqpBackend(PlayerBackend):
                 return False
         elif self._mirror == "tail" and self._tail_holds(playlist, layout, status):
             return True
+        elif left and self._mirror in ("step", "tail"):
+            return self.lose_mirror("HQPlayer holds what Sautium left there, not the queue as it is now",
+                                    by="behind", expect=expect)
         elif self._mirror in ("step", "tail"):
             self._drifted("HQPlayer's playlist drifted from the canonical queue (an external edit?)",
                           expect=expect)
-        if restarted and not same and status.state not in (PlaybackState.PLAYING, PlaybackState.PAUSED):
+        if restarted and not same:
             # A start it was sent since found none of the queue there
             self._keep_the_place()
         return True
