@@ -1,0 +1,72 @@
+# The whole test suite on GitHub's runners: scripts/ci/suite.py says how it is
+# cut and what red means. Every push to the branch below runs it; never a pull
+# request, whose code is not ours.
+name: suite
+
+on:
+  push:
+    branches: [ci-trial]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shard:
+    name: shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: images
+        run: python3 scripts/ci/suite.py images
+      - name: tests
+        run: python3 scripts/ci/suite.py run --shard "$SHARD" --of "$SHARDS" --out out
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+      - name: report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out
+          retention-days: 14
+          overwrite: true       # a re-run of the job uploads under the same name
+
+  verdict:
+    needs: shard
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: shard-*
+          path: reports
+      - name: join
+        run: python3 scripts/ci/suite.py join reports
+      - name: seconds
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: seconds
+          path: reports/seconds.json
+          retention-days: 14
+          overwrite: true       # a re-run of the job uploads under the same name
