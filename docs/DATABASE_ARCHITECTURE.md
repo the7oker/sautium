@@ -298,7 +298,17 @@ that trade their marks, or a row that moves on by one, stay as many albums,
 each with its rating and sessions. So a walk commits between two names, never
 within one: the files whose album tag changed are read name by name, wherever
 they lie, and the others after them (`scanner.reread_metadata`, since
-2026-12-25, CANON-ROADS-2). Where another card has the name already the two are one
+2026-12-25, CANON-ROADS-2). Two that trade their whole titles in one walk, or
+a chain of them, are one answer as well (`scanner._give_up_names`, since
+2026-12-26, SCAN-CANON-1): each row goes with its files. A row cannot go that
+holds MusicBrainz's tracklist, another copy (a second folder's, an
+HQPlayer's) or the rest of a copy's files, or that the seed picked and that
+comes apart. A ring with such a row in it, or a chain from one to a card that
+stays, trades copies: every album of it keeps its name with its rating and
+its evenings, the files change cards, and the evenings' songs name the card
+their files are on. An album that takes the name of a card that stays, while
+no files take its own, joins that card, and of two ratings the card's stays.
+Where another card has the name already the two are one
 album in two copies, and copies whose tags name two albums part, the card
 staying with the larger part. An album of a release group is called what
 MusicBrainz calls it and is not asked, nor is one the canon called something
@@ -964,10 +974,11 @@ in the next).
 - **The words of the others**: its release's title in MusicBrainz, its tag's,
   the disc's mark, the year; of a second record of one title MusicBrainz's
   comment on the group first (`mb_release_group.comment`,
-  `mbws_release_groups.comment`), its kind (Single, EP) and its year. Words that
-  are all the title's, the artist's name, a year alone or one letter are none,
-  and words two editions share tell nothing apart. "(Alt)" is what is left when
-  all are taken.
+  `mbws_release_groups.comment`, where NULL is an answer of before 0.3.23, which
+  says nothing of it: the slice's stands), its kind (Single, EP) and its year.
+  Words that are all the title's, the artist's name, a year alone or one letter
+  are none, and words two editions share tell nothing apart. "(Alt)" is what is
+  left when all are taken.
 
 A row known elsewhere by its id (another author's, a seed pick's) keeps it and
 its title: it is of the edition of that name, and the copies are what moves,
@@ -1013,14 +1024,60 @@ its concert on one card are the same tracks, and by the track alone the
 concert's were not listed. The page calls a disc by what its files' tag says
 and the other discs' do not ("Disc 2 · Sunrise", `card_names.disc_names`).
 
-**What goes by the card's name elsewhere.** A tile of several editions is called
-as their group (`release_groups._group_names`), none of them need be. The
+**What goes by the card's name elsewhere.** A tile of several editions, and
+their page, are called as their group (`release_groups._group_names`), none of
+them need be. The
 missing albums know an owned group by its own name too (`_derive_shelf`), and an
 album is found by its files' tags as by its title, at half the weight
 (`sql_queries.TypedAlbum`, over the files' stored `album_key`, its `compare_key`). A seed
 pick's tracklist is the release with the most in common with the copy and not
 the one that holds most of it (`discography._pick_order`): a disc of a box
 beside the album on one card would give every node the box.
+
+### What one tile is
+
+An artist's page shows one tile for one record and holds its editions behind it
+(`release_groups._records`, 2026-12-26, TILE-GROUP-1). The albums of one release
+group of MusicBrainz's are one record. **A title makes no two albums one**: it
+only asks (`_titles_meet`: one base title, or one is the other's with a marker
+after it), and the songs of the files answer. Two albums of one primary artist
+whose titles ask are one record where
+
+- MusicBrainz has no group for one of them (or for either) and half of the
+  songs of **each** are the other's, or their titles differ by a disc's number
+  alone;
+- it has two groups, and four fifths of the songs of each are the other's: a
+  reissue, a remaster or a film of the concert it entered as a group of its own.
+
+A song is the other's where both files are one recording of MusicBrainz's, or
+one title where a file has none, and their lengths agree to two seconds.
+Anything less is two tiles, for a record seen twice is found and one inside
+another's tile is not. An album with no group goes to the record it is most like
+and never makes two groups one.
+
+The measure is MusicBrainz's own. Of two releases of one artist (848 owned ones
+asked) whose titles ask and whose tracklists differ, 92 pairs of 100 that share
+half of each are one group (19,082 pairs); 64 where four fifths of one alone are
+the other's; 25 where less than a fifth of either is. Of its 18,325 pairs of
+**two** groups whose titles ask, 485 share four fifths of each, and those looked
+at are one record held twice; the rest are a record beside its remixes, its
+single, a live album or another record of that name. Until
+2026-12-26 the title alone joined them all: 18 tiles of the master's library
+held two groups ("Orbital" of 1991 and "Orbital" of 1993), all 18 two records.
+
+Whose an album is, is read from its own primary artists, never from the page it
+is shown on: an artist's page also lists what others made with him, and two
+performers' records of one work are no editions of one.
+
+- **The id of a record is its primary edition's album id** (`group_id`), and the
+  editions' page takes any edition's (`release_groups.record_of`, the shelf's
+  own rule). An address from when a tile held more opens what is left: an album
+  alone opens as the album.
+- **The canon reads the titles alone** (`edition_clusters`,
+  `release_group_cluster`): whose group an album may take. It weighs the songs
+  itself, against MusicBrainz's releases, before it gives one. The pictures of a
+  folder read them too (`folder_pictures._one_album_s`): one that may be a
+  sleeve is no photo of the artist's.
 
 ### Our own similar artists are computed on the node
 
@@ -1571,7 +1628,22 @@ layer's artists, in batches too, for its stamp reads the groups of the whole
 pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
-are not seen yet: what an import brings while the pass runs is due. A batch
+are not seen yet: what an import brings while the pass runs is due. An album
+still arriving (`content.arriving_albums`) is left by a watcher's pass and
+the trigger's, and taken as it stands by a whole pass a person's scan, the
+start, a Rescan or a loaded dump runs: once, and again when that changed
+(`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
+pass took all their artists, 170 at each press of Scan on one library). The
+pass keeps when it began, what MusicBrainz's rows were and how many files each
+copy of those albums held (`user_settings`, `canon.arriving_asked`), and all
+its marks say a moment before that. So the next one asks an artist of such an
+album where he is marked later than that (a pass that leaves the album had
+him), where a file of it is newer, where it holds fewer than it did or was
+whole then, or all of them where MusicBrainz's rows are others. Files that
+went leave nothing newer behind, and what removes them or moves them to
+another album writes no artist's mark: it would wait, the files it took still
+locked, for a pass that holds him, or be overtaken by one that had read them.
+A batch
 holds its artists at 'epoch', which is due to every reader, and marks only
 those still there, so a wake (NULL) that comes meanwhile stays one. The
 track layer holds its artists anew, for the group that woke one since is

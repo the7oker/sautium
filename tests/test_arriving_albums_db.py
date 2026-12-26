@@ -22,7 +22,7 @@ if str(BACKEND) not in sys.path:
 pytest.importorskip("psycopg2")
 
 from canon import content, post_import  # noqa: E402
-from tests.test_library_reread_db import _clean, _flac, _scan, template  # noqa: E402,F401
+from tests.test_library_reread_db import _clean, _flac, _scan, _tag, template  # noqa: E402,F401
 from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
 from uuid_utils import album_uuid, artist_uuid  # noqa: E402
 
@@ -75,6 +75,78 @@ def test_a_watcher_s_canon_leaves_an_arriving_album_and_an_explicit_one_takes_it
     assert watched == {_album("Y")}
     taken = {a["album_id"] for a in content.resolve_artist(aid, "Aurora")["albums"]}
     assert taken == {_album("X"), _album("Y")}
+
+
+def _due(cur) -> set:
+    cur.execute("""SELECT DISTINCT ar.name FROM artists ar JOIN track_artists ta ON ta.artist_id = ar.id AND ta.role = 'primary'
+                     JOIN media_files f ON f.track_id = ta.track_id
+                    WHERE ar.last_mb_sync IS NULL OR f.content_at > ar.last_mb_sync""")
+    return {n for n, in cur.fetchall()}
+
+
+def _asked(cur) -> None:
+    """A pass that takes the arriving albums has been over them all."""
+    cur.execute("UPDATE artists SET last_mb_sync = %s", (content._ask_the_arriving(),))
+    content._ask_the_arriving()
+    assert _due(cur) == set()
+
+
+def _remove(cur, *paths) -> None:
+    import scanner
+    cur.execute("SELECT id FROM media_files WHERE file_path LIKE ANY(%s)", (["%" + p for p in paths],))
+    gone = [i for i, in cur.fetchall()]
+    assert len(gone) == len(paths)
+    scanner._prune_files(gone, scanner._prune_stats(), dry_run=False, progress_cb=None, cancel_check=None)
+
+
+@pytest.mark.parametrize("how", ["removed", "retagged", "all retagged", "a sheet cut it"])
+def test_files_that_leave_an_arriving_album_have_who_is_on_it_asked_again(cur, library, template, how):
+    """Nothing left behind is newer for it, and it is not what the canon was
+    asked with. A whole one loses its files as quietly: it arrives from then."""
+    _clean(cur)
+    lp = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", f"Singer {i}", "LP", albumartist="Aurora",
+                track=f"{i}/4") for i in (1, 2, 3, 4)]
+    _flac(template, library / "B" / "Plain" / "01.flac", "P1", "Birch", "Plain", track=1)      # declares nothing
+    _flac(template, library / "B" / "Plain" / "02.flac", "P2", "Birch", "Plain", track=2)
+    _scan()
+    _asked(cur)
+    if how == "removed":
+        _remove(cur, "/LP/01.flac", "/Plain/01.flac")
+    elif how == "a sheet cut it":
+        (library / "A" / "LP" / "01.cue").write_text(
+            'PERFORMER "Singer 1"\nTITLE "Another"\nFILE "01.flac" WAVE\n'
+            '  TRACK 01 AUDIO\n    TITLE "S1"\n    INDEX 01 00:00:00\n'
+            '  TRACK 02 AUDIO\n    TITLE "S2"\n    INDEX 01 00:01:00\n')
+        _scan()
+    else:
+        for n, f in enumerate(lp if how == "all retagged" else lp[2:], 1):
+            _tag(f, album="Another", tracknumber=f"{n}/4")
+        _scan()
+    content._ask_the_arriving()
+    gone = {"Singer 1"} if how == "removed" else set()
+    assert _due(cur) == {f"Singer {i}" for i in (1, 2, 3, 4)} - gone
+    if how == "retagged":
+        assert content.arriving_albums([_album("LP"), _album("Another")]) == {_album("LP"), _album("Another")}
+
+
+@pytest.mark.parametrize("left", ["a disc of it", "another copy of it"])
+def test_an_album_that_arrives_no_more_for_a_folder_removed_is_asked_again(cur, library, template, left):
+    """The disc begun, or the copy cut short, is taken back whole: what is
+    left arrives no more, and was asked with files it has no more."""
+    _clean(cur)
+    whole, cut = ("Set/CD1", "Set/CD2") if left == "a disc of it" else ("Set", "Set again")
+    for folder, of in ((whole, 2), (cut, 3)):
+        for i in (1, 2):
+            _flac(template, library / "A" / folder / f"{i:02d}.flac", f"T{i} {of}" if "CD" in folder else f"T{i}", "Aurora",
+                  "Set", track=f"{i}/{of}")
+    _scan()
+    assert content.arriving_albums([_album("Set")]) == {_album("Set")}
+    _asked(cur)
+    _remove(cur, f"/{cut}/01.flac", f"/{cut}/02.flac")
+    assert content.arriving_albums([_album("Set")]) == set()
+    content._ask_the_arriving()
+    assert _due(cur) == {"Aurora"}
+    _asked(cur)
 
 
 def test_the_ai_tier_waits_for_an_explicit_scan_and_then_takes_the_deferred_files(cur):

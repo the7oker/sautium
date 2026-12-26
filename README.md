@@ -55,8 +55,9 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   folders named after the artist (or `artist.jpg`), else one from Wikimedia
   Commons with its author and licence credited, else the sleeve of the
   artist's best-known album.
-- **Your Last.fm history, imported** — connecting Last.fm walks the
-  account's scrobbles into the node and places each on a canonical track,
+- **Your Last.fm history, imported** — connecting Last.fm reads the
+  account's newest 5,000 scrobbles into the node (ListenBrainz can bring the
+  older ones) and places each on a canonical track,
   so Favourite artists, Listening history and Recommendations start from
   the listener's own years rather than from nothing. Other nodes never get
   it as a history; the assistant can read it, as any listen.

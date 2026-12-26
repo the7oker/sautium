@@ -88,24 +88,27 @@ def test_with_sharing_on_the_chip_offers_the_known_source(node):
     assert mb_discovery.state() == {"available": True, "remote": True, "state": "remote"}
 
 
-def test_another_nodes_catalogue_is_searched_by_two_characters(node, monkeypatch):
-    """One character of Han or kana searches this node's own library and dump
-    (B-586); a node that serves its dump to others refuses it, and asking
-    would read as a node that does not answer."""
+def test_another_nodes_catalogue_is_not_asked_for_one_letter(node, monkeypatch):
+    """A letter or a sign searches this node's own dump; a node that serves
+    its dump to others refuses it, and asking would read as a node that does
+    not answer. One character of Han or kana is asked (B-611)."""
     import mb_discovery
+    from desktop.api_client import BackendAPIClient
     from fastapi import HTTPException
     from routers import discovery
+    monkeypatch.setattr(BackendAPIClient, "__init__", _refuse)
+    _sharing(node, True)
+    for letter in (" a ", "+"):
+        with pytest.raises(HTTPException) as refused:
+            discovery.mb_search(q=letter, limit=5)
+        assert refused.value.status_code == 422
     asked = []
     monkeypatch.setattr(mb_discovery, "remote_search", lambda q, limit: asked.append(q) or {
         "status": "ok", "artists": []})
-    _sharing(node, True)
-    with pytest.raises(HTTPException) as refused:
-        discovery.mb_search(q=" 空 ", limit=5)
-    assert refused.value.status_code == 422 and asked == []
-    assert discovery.mb_search(q="空港", limit=5)["remote"] is True and asked == ["空港"]
+    assert discovery.mb_search(q=" 空 ", limit=5)["remote"] is True and asked == ["空"]
     monkeypatch.setattr(mb_discovery, "available", lambda: True)
     monkeypatch.setattr(mb_discovery, "search", lambda q, limit: asked.append(q) or {"artists": [], "albums": []})
-    assert discovery.mb_search(q="空", limit=5)["available"] is True and asked == ["空港", "空"]
+    assert discovery.mb_search(q="a", limit=5)["available"] is True and asked == ["空", "a"]
 
 
 def test_an_opened_artist_records_no_request_while_sharing_is_off(node, monkeypatch):

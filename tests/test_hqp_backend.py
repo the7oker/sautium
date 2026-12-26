@@ -13706,6 +13706,23 @@ def _unpolled(b):
     b._running = False
     b._wake.set()
     b._thread.join(timeout=3)
+    assert not b._thread.is_alive(), "the poller told to stop still reads"
+
+
+def test_a_poller_told_to_stop_amid_a_pass_has_ended_before_the_test_goes_on(fake, output, monkeypatch):
+    """Its last pass takes the machine's own time (a slow core): the test's
+    clock waits for it, as for any pass."""
+    mgr, b = output
+    asked, begun = b._asked_now, threading.Event()
+
+    def slowly(*args):
+        begun.set()
+        time.sleep(0.3)
+        return asked(*args)
+    monkeypatch.setattr(b, "_asked_now", slowly)
+    b._wake.set()
+    assert begun.wait(5)
+    _unpolled(b)
 
 
 def _polled(b):

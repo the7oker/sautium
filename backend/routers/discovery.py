@@ -325,11 +325,9 @@ def mb_search(q: str = Query(..., min_length=1, max_length=255),
     _beyond_library(place)
     if mb_discovery.available():
         return {"available": True, **mb_discovery.search(q.strip(), limit=limit)}
-    # A dump holder refuses less (sync_server.handle_mb_search), and its
-    # refusal would read here as a node that does not answer
-    if len(q.strip()) < 2:
-        raise HTTPException(status_code=422, detail="Another node's catalogue is searched by two characters or more")
     res = mb_discovery.remote_search(q.strip(), limit=limit)
+    if res["status"] == "too_short":
+        raise HTTPException(status_code=422, detail="Another node's catalogue is searched by two characters or more")
     if res["status"] == "sharing_off":
         return {"available": False, "sharing_off": True, "artists": [], "albums": []}
     if res["status"] == "ok":

@@ -411,7 +411,7 @@ def _put_release_group(cur, d: dict, with_credit: bool = True) -> str:
                first_release_date = EXCLUDED.first_release_date,
                comment = EXCLUDED.comment""",
                 (mbid, d.get("title") or "", d.get("primary-type"), d.get("first-release-date"),
-                 d.get("disambiguation") or None))
+                 d.get("disambiguation")))
     cur.execute("DELETE FROM mbws_release_group_types WHERE release_group = %s::uuid", (mbid,))
     types = sorted({t for t in d.get("secondary-types") or [] if t})
     if types:

@@ -369,7 +369,7 @@ into `history.state`. The routes:
 #<tab>/artist/<uuid>         → Artist detail
 #<tab>/artist/<uuid>/<mbid>  → Artist detail, one namesake selected
 #<tab>/album/<uuid>          → Album detail
-#<tab>/release-group/<uuid>  → Release group (its editions)
+#<tab>/release-group/<uuid>  → Release group (a record's editions; one album alone opens as the album)
 #<tab>/genre/<uuid>          → Genre detail
 #<tab>/session/<uuid>        → Listening session
 #friends                     → Friends list
@@ -1072,7 +1072,7 @@ or is a thin query over existing data.
 | Bio prose | `artist_bios.bio` (Last.fm imported); an artist on no owned track — he only composes here (since 2026-11-21), or MusicBrainz credits an owned album to him (`album_credits`, since 2026-12-07, B-278) — engages nothing, so the background bio step never takes him and his is fetched once when the page opens (`bio_pending`, the `artist` event patches it in place); that step's gate is unchanged | — |
 | Tag chips | `artist_tags` (Last.fm) ranked by weight, top 4 | — |
 | Albums | albums where this artist appears in `track_artists`, and those MusicBrainz credits to him (`album_credits`, since 2026-12-07) unless he composed them (Composed holds those) — headlining there, so no "feat." badge; sorted by year | — |
-| Composed | owned albums he wrote a held track of (`track_credits`) and performs on nowhere (an album he heads as its ALBUMARTIST included — Albums is built from performing credits), in the Albums sort, one tile per release group; hidden when empty (since 2026-11-21) | conductor, performer shelves on the same shape |
+| Composed | owned albums he wrote a held track of (`track_credits`) and performs on nowhere (an album he heads as its ALBUMARTIST included — Albums is built from performing credits), in the Albums sort, one tile per record as there (`DATABASE_ARCHITECTURE.md` § "What one tile is"); hidden when empty (since 2026-11-21) | conductor, performer shelves on the same shape |
 | Popular tracks | ListenBrainz listen counts (`track_mbids ⋈ lb_recording`, owned and phantom tracks alike) first, then `local_play_stats` for tracks ListenBrainz does not know; a phantom artist's slice is asked of the network when the page opens and the block fills in place | — |
 | Similar artists | the node's own `artist_kin` (since 2026-12-09, ARTIST-KIN-1): one row of tiles — the owned first: the stated links to them (six of a reason at most), then the first 20 owned neighbours; then, behind the label "Not in your library", those the library does not hold the same way, dimmed; under each name a third line says why ("similar in sound", the shared genres, "same era: the 1970s", "recorded with …"). `similar_artists` (Last.fm imported) only on a page ours has no ranked row for, without a line. A not-owned artist's list is computed when its page is first opened and comes in place | + BGE-M3 vector similarity on bios |
 | Credit end-cap | `artist_bios.url` — `data from Last.fm` linking to this artist's Last.fm page (required by clause 2.7 of the Last.fm API terms wherever their data is displayed; hidden when the artist has no Last.fm row) · `listening statistics from ListenBrainz` whenever its counts ranked something on the page | — |

@@ -292,9 +292,10 @@ SELECT n.path, min(p.artist_id::text), n.rank, NULL FROM named n
 
 
 def _one_album_s(db: Session, folders: List[List[str]]) -> set:
-    """Of these lists of albums the ones that are one album: its editions and
-    its discs, whatever their titles, are not two (release_groups, the rule
-    every shelf groups them by)."""
+    """Of these lists of albums the ones that may be one album: its editions
+    and its discs, by MusicBrainz's group or by their titles alone
+    (release_groups.edition_clusters). A shelf asks their songs too; here a
+    picture that may be a sleeve is no photo of the artist's."""
     ids = sorted({a for albums in folders for a in albums})
     rows = {r.id: dict(r._mapping) for r in db.execute(text("""
         SELECT al.id::text AS id, al.title, al.musicbrainz_id::text AS mbid,

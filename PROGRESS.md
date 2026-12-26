@@ -3928,8 +3928,9 @@ node › "Models in memory"; MODELS-ON-DEMAND-1).
   its hold back (MODELS-RUN-1, below).
 - **Given back means the memory too**: without `malloc_trim` a given-back
   MADLAD kept 3.3 of its 6.2 GB and the tagger on a CPU all of its 1 GB; the
-  same trim after every load returns the 2.3 GiB MADLAD's load leaves, so
-  full's kept set fell from 6.9 to 4.6 GB. Five load/give-back cycles left
+  same trim after every load returned the 2.3 GiB MADLAD's load left, so
+  full's kept set fell from 6.9 to 4.6 GB (its weights unpacked since
+  2026-12-26, below, the load leaves nothing). Five load/give-back cycles left
   nothing behind: the old fear of fragmentation that kept every model for
   the process's life no longer held.
 - **The load lock is a construction's alone** (since 2026-12-05, B-22):
@@ -3978,6 +3979,24 @@ CRASH-BGE-1). Every Windows node since v0.1.0 could.
   limit (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`) around the process. A sampling
   thread misses a load's peaks, since a load holds the GIL: the process's own
   counter (`PeakPagefileUsage`) has them.
+
+### The translator's weights are not packed (2026-12-26)
+
+A Windows laptop of 32 GB, its models loaded and at rest: the backend held
+14.7 GB of commit with 0.1 GB of it in memory, and other programs were
+refused theirs (B-680, COMMIT-1).
+
+- **The translator was most of it.** On an Intel processor CTranslate2 packs
+  each int8 weight for MKL, into buffers of about four times what it writes
+  there: a model of 2.75 GB committed 11.8 at its load on Windows and kept
+  9.6 (B-558). Linux gives only the pages written, so no Linux figure showed
+  it: 9.2 GB mapped, 2.8 in memory.
+- **`CT2_PACKED_GEMM=0`, set by `translation.py` before the library's
+  import**: 2.8 GB mapped, all of it the weights, and the load's peak in
+  memory falls from 5.3 to 2.8. The library reads the variable once a
+  process, at its first model. Any other make of processor never packed.
+- **Its price is a warm query's 0.1 s**: 0.45 s against 0.36 on eight
+  threads, 24 queries twice, every translation the same.
 
 ### The Output scan says itself (2026-12-01)
 

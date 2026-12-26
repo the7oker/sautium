@@ -708,8 +708,11 @@ class World:
         return out
 
     def _pollers_by_thread(self) -> dict:
+        """One told to stop is a poller until its thread has ended: the clock
+        stepped over its last pass, a join of it ran out, and it read on
+        beside the poller the test started next."""
         return {backend._thread: wake for backend, wake in self._wakes
-                if getattr(backend, "_running", False) and backend._thread is not None and backend._thread.is_alive()}
+                if backend._thread is not None and backend._thread.is_alive()}
 
     def _next(self):
         """(when, what to do then) of the earliest thing due, or (None, None)."""

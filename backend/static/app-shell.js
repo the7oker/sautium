@@ -5309,8 +5309,11 @@
   // million made-up names), and looks for a sign as it is, or by the word it
   // is read as (♥ is hearts). One letter of another script is noise: below
   // this the shuffle mosaic stays.
-  const enoughToSearch = q => q.length >= 2
-    || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]|[^\p{L}\p{N}\s]/u.test(q);
+  const enoughToSearch = q => enoughForNetwork(q) || /[^\p{L}\p{N}\s]/u.test(q);
+  // …and to ask another node's catalogue by, which takes no lone sign
+  // (mb_slice_queries.searchable).
+  const enoughForNetwork = q => q.length >= 2
+    || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}가-힣]/u.test(q);
 
   // Typing pause before the composite search fires. Per-keystroke searches got
   // expensive with the engine (4 target queries + vector scoring + the
@@ -5714,10 +5717,9 @@
     const netBtn = screen.querySelector('#dMbNetBtn');
     if (netBtn) netBtn.hidden = true;
 
-    // Another node's catalogue answers for two characters and more
     const chip = screen.querySelector('#discoveryMbChip');
     const network = filters.scope === 'mb' && chip && chip.dataset.mbState === 'remote';
-    if (network ? q.length >= 2 : enoughToSearch(q)) {
+    if (network ? enoughForNetwork(q) : enoughToSearch(q)) {
       runUnifiedSearch(screen, q, id, getActive, explicit);
     } else if (hasActiveFilters(filters)) {
       runUnifiedSearch(screen, '', id, getActive, explicit);
@@ -5933,7 +5935,9 @@
         const mbBtn = empty.querySelector('#dEmptyMbBtn');
         if (mbBtn) mbBtn.hidden = true;
         const emptyP = empty.querySelector('p');
-        if (emptyP) emptyP.textContent = 'The MusicBrainz search did not answer. Search again to retry.';
+        if (emptyP) emptyP.textContent = err === 422
+          ? 'The nodes reachable now search by two characters or more.'
+          : 'The MusicBrainz search did not answer. Search again to retry.';
         empty.hidden = false;
       });
   }
@@ -7942,9 +7946,9 @@
     await loadAndRender();
   }
 
-  // Release-group screen — the intermediate page for an album that exists in
-  // several editions (distinct tracklists sharing one MusicBrainz release
-  // group). Mirrors renderAlbum's hero + meta, then an "Editions" shelf reusing
+  // Release-group screen — the intermediate page for a record that is here in
+  // several editions (distinct tracklists; release_groups.py says what one
+  // record is). Mirrors renderAlbum's hero + meta, then an "Editions" shelf reusing
   // renderAlbumRow with the track count as each card's subline.
   async function renderReleaseGroup(root, groupId) {
     const screen = document.createElement('div');
@@ -7961,6 +7965,14 @@
       return;
     }
 
+    const editions = d.editions || [];
+    // An address kept from when more stood behind this tile: what is left is
+    // an album alone, which has its own page
+    if (editions.length === 1) {
+      await renderAlbum(root, editions[0].album_id);
+      return;
+    }
+
     const c = coverPlaceholderColors(d.name || d.id);
     const heroUrl = coverUrl(d.cover || {});
     const heroImg = heroUrl
@@ -7968,7 +7980,6 @@
       : `<div class="album-hero-fallback"
             style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
 
-    const editions = d.editions || [];
     // Reuse the artist discography's album-tile (104×104) so the Editions shelf
     // matches that screen exactly — both render under .detail-screen .h-scroll.
     const editionsHtml = editions.map(e => {
