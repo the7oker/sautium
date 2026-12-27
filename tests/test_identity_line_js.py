@@ -128,12 +128,12 @@ def test_the_line_the_toasts_and_the_identity_rows_states():
     nano = out["emails"]["needs_email"][0]
     for computing in ("mining", "mining_support", "mining_verified", "paused_memory", "paused_playback"):
         assert out["emails"][computing] == [nano, skip], computing
-    for done in ("none", "ready", "checking", "stopped"):
+    for done in ("none", "ready", "checking", "stopped", "made"):
         assert out["emails"][done] == out["emails"]["needs_email"], done
     assert out["offers"] == {"none": False, "ready": False, "checking": False, "mining": True,
                              "mining_verified": False, "paused_memory": True,
                              "paused_playback": False, "needs_email": True,
-                             "needs_email_support": True, "mining_support": True, "stopped": False}
+                             "needs_email_support": True, "mining_support": True, "stopped": False, "made": False}
     assert out["labels"]["needs_email"] == "needs a verified email"
     assert out["labels"]["paused_memory"] == "paused · not enough free memory — or verify your email"
     assert out["labels"]["paused_playback"] == "paused · while music plays"     # was "low memory"
