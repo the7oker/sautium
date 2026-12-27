@@ -23297,9 +23297,9 @@
         const cat = d.catalogue || {};
         return d.loaded
           ? `Listening counts for <b>${fmtCompact(cat.recordings)} recordings</b> by <b>${fmtCompact(cat.artists)} artists</b> — what ranks Popular tracks and the Popularity sort. Open data (CC0), served to other nodes as they need it.`
-          : `Listening counts from ListenBrainz for tens of millions of recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
+          : `Listening counts from ListenBrainz for over 5 million recordings — what ranks Popular tracks and the Popularity sort. Open data (CC0): a node without it receives per-artist statistics from the nodes that have it.`;
       },
-      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB archive is deleted afterwards.`,
+      cost: (size) => `Optional · ~${size.kept_gb} GB in the database once loaded. Needs ~${size.needs_gb} GB free while it installs: the ~${size.archive_gb} GB download is deleted afterwards.`,
       // Its tables change place both at once: the older ones stand whole
       cutUpdate: 'The last update did not finish. The older statistics are still in use. Update finishes it.',
       stoppedUpdate: 'You stopped the loading. The older statistics are still in use. Update finishes it.',

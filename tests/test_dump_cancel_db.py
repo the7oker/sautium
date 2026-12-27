@@ -337,7 +337,7 @@ def test_a_cancel_ends_a_wait_in_the_server_and_nothing_changes_place(load, wait
 
 
 def test_a_statement_of_minutes_is_ended_where_it_stands(listenbrainz, monkeypatch):  # noqa: F811
-    """The staging's GROUP BY over every listener: nobody reads what it makes."""
+    """A text of five million rows on a slow disk: nobody reads what it fills."""
     monkeypatch.setattr("ml_stack.to_write", lambda: 0)
     monkeypatch.setattr(lb, "disk_budget", lambda: {"can_fit": True, "required_gb": 1, "free_gb": 10})
     f, store = listenbrainz, {}
@@ -372,7 +372,7 @@ def test_the_kept_part_of_an_update_is_said_and_deleted_and_the_database_stays(l
     assert load.job.delete_kept() == row["kept_bytes"]
     after = load.job.section()
     assert after["kept_bytes"] == 0 and after["loaded"] and after["version"] == load.old and _tables(load) == before
-    assert not list(load.data.glob("*.tar.*"))
+    assert not list(load.data.glob("*.tar*"))
 
 
 def test_a_first_load_of_the_statistics_that_was_stopped_is_a_kept_download(listenbrainz, monkeypatch):  # noqa: F811
@@ -386,12 +386,12 @@ def test_a_first_load_of_the_statistics_that_was_stopped_is_a_kept_download(list
     f.node.cur.execute("INSERT INTO lb_recording VALUES (gen_random_uuid(), 7, 3, '{}', %s)", (f.old,))
     f.publish(f.new)
     made = Statements(job, monkeypatch)
-    made.begin("COPY lb_stage_recording FROM STDIN")
+    made.begin("COPY lb_recording_new (recording_mbid, listen_count, user_count, artist_mbids) FROM STDIN (FREEZE)")
     job.start()
     assert _ended(job) and job.state["error"] is None
     row = job.section()
     assert row["stopped"] and row["load_cut"] and not row["loaded"] and row["kept_bytes"] == row["cut_bytes"] > 0
-    assert job.delete_kept() == row["kept_bytes"] and not list(f.data.glob("*.tar.*"))
+    assert job.delete_kept() == row["kept_bytes"] and not list(f.data.glob("*.tar*"))
     row = job.section()
     assert row["stopped"] and not row["cut"] and not row["load_cut"] and lb.load_cut() is None
     assert f.node.one("SELECT sum(listen_count) FROM lb_recording") == 7

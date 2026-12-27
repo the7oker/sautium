@@ -7,8 +7,8 @@ guard are family-agnostic; only the loader module, the settings prefix and
 the post-load hook differ.
 
 Jobs run ONE AT A TIME on a single worker thread: the wizard can tick both
-downloads, and two bulk loads on one volume (8 GB + 25 GB archives, index
-builds fighting for maintenance memory) is the failure mode, not a feature.
+downloads, and two bulk loads on one volume (index builds fighting for
+maintenance memory) is the failure mode, not a feature.
 The second job waits in the queue and the Library block says "Queued…".
 
 The automatic update runs at night (DUMP-NIGHT-1, B-205): one window for
@@ -217,7 +217,7 @@ class DumpJob:
     loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
-    _TABLE_PHASES: FrozenSet[str] = frozenset({"loading", "aggregating", "indexing", "analyzing"})
+    _TABLE_PHASES: FrozenSet[str] = frozenset({"loading", "indexing", "analyzing"})
     # What a job that ended with nothing to say leaves in `state`
     _ENDED = {"running": False, "phase": "", "progress": "", "pct": None, "waiting": False,
               "finishes_cut": False, "cancelling": False}
@@ -306,8 +306,6 @@ class DumpJob:
         elif phase == "loading":
             pct = update.get("pct", 0)
             text = f"Loading database… {pct}%{suffix}"
-        elif phase == "aggregating":
-            text = "Aggregating…"
         elif phase == "indexing":
             pct = update.get("pct", 0)
             text = f"Building indexes… {pct}%{suffix}"

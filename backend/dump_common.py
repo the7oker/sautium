@@ -55,7 +55,7 @@ def obstacle() -> Optional[Dict]:
     return None
 
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
-# (checking | downloading | verifying | loading | aggregating | indexing |
+# (checking | downloading | verifying | loading | indexing |
 # analyzing | genres | done); the job runner turns it into a status line.
 # {"backup_first": bool}, with no phase, begins and ends a wait for a backup
 # (change_place).
@@ -169,7 +169,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     restore: `unknown` names it, and `free_gb` is None where neither says."""
     fetched, *beside = [bytes_of(data_dir, pattern) for pattern in files]
     download_gb = max(0.0, sizes.archive - fetched / 1e9)
-    if download_gb < 0.3:
+    if fetched and download_gb < 0.3:
         # Measured on one dump; another's archive, whole on the disk, must
         # read as "nothing left", not "0.1 GB left"
         download_gb = 0.0
