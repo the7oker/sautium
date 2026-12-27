@@ -4094,8 +4094,9 @@ def _settle(p: _Pass, copies: list) -> None:
         _add(p.st["whole"], whole)
         beside = [r["v"] for r in db_query(_COPIES_BESIDE_SQL, {"v": vs})]
         with SessionLocal() as db:
-            got = settle_copies(db, beside, complete=True)
-            got["albums_rekeyed"], again = ids_follow_artists(db, beside)
+            credited: set = set()
+            got = settle_copies(db, beside, complete=True, credited=credited)
+            got["albums_rekeyed"], again = ids_follow_artists(db, beside, credited)
             db.commit()
         _add(p.st["occurrences"], got)
         p.again |= wrote | again

@@ -382,6 +382,47 @@ def test_two_records_of_one_title_stay_two(node):  # noqa: F811
     assert node.cur.fetchone()["n"] == 2
 
 
+@pytest.mark.parametrize("title", ("Heron", "Ebb"), ids=("his other card's title", "the title of a card of his that is away"))
+def test_a_card_that_comes_to_another_artist_is_dealt_with_his(node, tmp_path, template, title):  # noqa: F811
+    """An album tagged with a title a card of his has: the scanner's new card
+    is the tag's credit's, the canon deals that one's cards, and the settle
+    then puts the album under him. The id his name makes is taken, so nothing
+    else asked him, and two cards of one title stood on his page until a pass
+    had some other reason to (the late deals of CANON-WHOLE-1)."""
+    import library_root
+    import scanner
+    for name in (ALBUM, "Heron", "Ebb"):
+        _catalogue(node, name)
+    node.cur.execute("UPDATE mb_track SET length = 3000")
+    node.cur.execute("UPDATE mb_recording SET length = 3000")
+    music = tmp_path / "music" / "Vesper"
+    files = {name: [_flac(template, music / name / f"{n:02d}.flac", f"{name}: {t}", TAG, name, albumartist=TAG, track=n)
+                    for n, (t, _s) in enumerate(SONGS, 1)] for name in (ALBUM, "Heron", "Ebb")}
+    library_root.apply()
+
+    def cards():
+        node.cur.execute("SELECT title, musicbrainz_id::text AS grp, id::text AS id FROM albums ORDER BY id")
+        return [tuple(r.values()) for r in node.cur.fetchall()]
+
+    def scan():
+        reader = scanner.LibraryScanner()
+        reader.scan_and_import()
+        scanner.set_aside_missing(reader.last_scopes, reader.last_disk_paths, reader.last_unread, reader.last_gone,
+                                  reader.last_began)
+        _rest(node)
+    scan()
+    if title == "Ebb":
+        shutil.rmtree(music / "Ebb")
+        scan()
+    for f in files[ALBUM]:
+        _tag(f, album=title)
+    scan()
+    at_rest = cards()
+    assert len({name for name, *_x in at_rest}) == len(at_rest) == 3, at_rest
+    node.whole_pass()
+    assert cards() == at_rest
+
+
 def test_a_copy_musicbrainz_knows_nothing_of_joins_the_copies_of_its_tag(node):  # noqa: F811
     """A second copy of other lengths, bound by nothing: by the tag's id it was
     one card with the first, and it is where the first went."""
@@ -452,7 +493,7 @@ def test_the_start_step_wakes_the_artists_of_such_cards_once(node, second):  # n
     node.bring("Oak Assembly", "Harbour", SONGS)
     with pytest.MonkeyPatch.context() as mp:
         from canon import occurrence
-        mp.setattr(occurrence, "ids_follow_artists", lambda db, copies: (0, set()))
+        mp.setattr(occurrence, "ids_follow_artists", lambda db, copies, credited: (0, set()))
         _rest(node)
     assert (album, 1) not in [c[:2] for c in _cards(node)]
     if second:
