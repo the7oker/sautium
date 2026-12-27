@@ -33,7 +33,7 @@ const ROOT = "musicbrainz/";
 // offered. A copy writes into a folder of its own, so nothing the pointer names is ever written over
 const POINTER = `${ROOT}current.json`;
 
-// What a failed step fetches again, at most; at 0.4 MB/s it is three minutes
+// What a failed step fetches again, at most; at 0.4 MB/s it is three minutes. Whole blocks of SHA-256
 const PART = 64 * 1024 * 1024;
 // Between two parts: the server is everybody's, and this copy has days
 const REST = "10 seconds";
@@ -164,13 +164,21 @@ async function copied(step, bucket, version, folder, name, sum, open) {
     if (!(await bucket.head(key))) await bucket.resumeMultipartUpload(key, uploadId).complete(parts);
   });
   open.delete(key);
+  // Read back a part to a step, the hash going on from one step's result: an
+  // isolate has 128 MB, and one pipe of 8 GB into a DigestStream keeps a hundred
+  // bytes and more of each 4 KB until it ends (cloudflare/workerd#8901)
+  let state = START;
+  for (let i = 1; i <= count; i++) {
+    state = await step.do(`${name}: read back ${i} of ${count}`, PATIENCE, async () => {
+      const offset = (i - 1) * PART, length = Math.min(PART, size - offset);
+      const object = await bucket.get(key, { range: { offset, length } });
+      return hashed(state, object.body, length, i === count ? size : null);
+    });
+  }
   return step.do(`${name}: check`, PATIENCE, async () => {
-    const object = await bucket.get(key);
-    const digest = new crypto.DigestStream("SHA-256");
-    await object.body.pipeTo(digest);
-    const got = [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const got = state.map((word) => (word >>> 0).toString(16).padStart(8, "0")).join("");
     if (got !== sum) throw new NonRetryableError(`${path}: SHA-256 ${got}, MetaBrainz's is ${sum}`);
-    return described(object);
+    return described(await bucket.head(key));
   });
 }
 
@@ -205,6 +213,76 @@ async function removed(bucket, goes) {
     if (keys.length) await bucket.delete(keys);
     cursor = page.truncated ? page.cursor : null;
   } while (cursor);
+}
+
+// ---------------------------------------------------------------------------
+// SHA-256 (FIPS 180-4), its state in the open: the runtime's own keeps it to itself
+// ---------------------------------------------------------------------------
+
+const START = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19].map((word) => word | 0);
+const K = new Int32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const BLOCK = 64;
+const W = new Int32Array(BLOCK);
+
+async function hashed(state, stream, length, size) {
+  // The state after `length` more bytes, whole blocks but for the file's last:
+  // there `size`, the file's, ends the sum.
+  const reader = stream.getReader(), held = new Uint8Array(1024 * BLOCK);
+  let read = 0, filled = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    read += value.length;
+    for (let at = 0; at < value.length;) {
+      const taken = value.subarray(at, at + held.length - filled);
+      held.set(taken, filled);
+      at += taken.length;
+      filled += taken.length;
+      if (filled === held.length) {
+        state = compressed(state, held);
+        filled = 0;
+      }
+    }
+  }
+  if (read !== length) throw new Error(`${read} bytes read back of ${length}`);
+  if (size === null) return compressed(state, held.subarray(0, filled));
+  const end = new Uint8Array(Math.ceil((filled + 9) / BLOCK) * BLOCK);
+  end.set(held.subarray(0, filled));
+  end[filled] = 0x80;
+  new DataView(end.buffer).setBigUint64(end.length - 8, 8n * BigInt(size));
+  return compressed(state, end);
+}
+
+function compressed(state, bytes) {
+  const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let [a0, b0, c0, d0, e0, f0, g0, h0] = state;
+  for (let at = 0; at < bytes.byteLength; at += BLOCK) {
+    for (let i = 0; i < 16; i++) W[i] = words.getInt32(at + 4 * i);
+    for (let i = 16; i < 64; i++) {
+      const x = W[i - 15], y = W[i - 2];
+      W[i] = W[i - 16] + W[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3)
+        + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10);
+    }
+    let a = a0, b = b0, c = c0, d = d0, e = e0, f = f0, g = g0, h = h0;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + W[i]) | 0;
+      const t2 = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c)) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0;
+      d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+    e0 = (e0 + e) | 0; f0 = (f0 + f) | 0; g0 = (g0 + g) | 0; h0 = (h0 + h) | 0;
+  }
+  return [a0, b0, c0, d0, e0, f0, g0, h0];
 }
 
 // ---------------------------------------------------------------------------

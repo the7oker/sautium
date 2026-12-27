@@ -48,6 +48,28 @@ def test_a_copy_is_offered_once_it_is_whole_and_checked():
                                                    "mbdump-derived.tar.bz2"}
 
 
+def test_what_lies_there_is_read_back_a_part_at_a_time():
+    """An isolate has 128 MB, and the first real copy fell at the whole archive in one pipe (2026-12-27)."""
+    r = _saw("copy")
+    assert r["mostRead"] == r["part"] < r["core"]
+    parts = [s for s in r["run"]["steps"] if s.startswith("mbdump.tar.bz2: read back")]
+    assert parts == [f"mbdump.tar.bz2: read back {i} of 4" for i in range(1, 5)]
+
+
+def test_the_sum_is_right_wherever_an_archive_ends():
+    seen = _saw("every_tail")
+    assert len(seen) == 14
+    for size, end in seen.items():
+        assert end == [None, int(size)], size
+
+
+def test_a_part_read_back_short_is_read_again():
+    r = _saw("read_back_short")
+    assert (r["error"], r["version"]) == (None, V1)
+    assert r["waits"] == [f"mbdump-derived.tar.bz2: read back {i} of 2" for i in (1, 2)] + [
+        f"mbdump.tar.bz2: read back {i} of 4" for i in range(1, 5)]
+
+
 def test_a_copy_cut_at_any_step_goes_on_and_ends_the_same():
     """The harness holds, after every step, that what the pointer names is whole and MetaBrainz's."""
     r = _saw("interrupted")
@@ -151,13 +173,13 @@ def test_no_word_of_who_asked_is_kept():
 
 
 def test_its_configuration_copies_weekly_and_gives_the_hash_its_time():
-    """What Cloudflare drops or defaults in silence: no schedule is no copy, 30 s of CPU is no checked one, and under
-    another name every node quietly loads from MetaBrainz's server."""
+    """What Cloudflare drops or defaults in silence: no schedule is no copy, 30 s of CPU may be no checked one,
+    and under another name every node quietly loads from MetaBrainz's server."""
     import tomllib
     conf = tomllib.loads((HARNESS.parents[2] / "worker" / "mirror.toml").read_text())
     copy, = conf["workflows"]
     assert copy["schedules"] == ["17 3 * * SUN"] and copy["class_name"] == "MirrorCopy"
-    assert conf["limits"]["cpu_ms"] == 300_000                  # the most a step may have; about 60 s are needed
+    assert conf["limits"]["cpu_ms"] == 300_000                  # the most there is; a step needs about 2 s, all of them 260
     assert [b["binding"] for b in conf["r2_buckets"]] == ["MIRROR"] and conf["workers_dev"] is True
     mb = pytest.importorskip("mb_dump_load")
     assert mb._MIRROR == f"https://{conf['name']}.sautium.workers.dev/musicbrainz"
