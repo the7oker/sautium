@@ -560,6 +560,13 @@ one home network and one of them still answers ARP for the other's address
 The kernel's defaults had the master's cable answer for its Wi-Fi's
 address. Once the cable was out, the network answered the Wi-Fi's conflict
 probe with the cable's MAC, and NetworkManager dropped the Wi-Fi's address.
+Since 2026-12-27 (LINUX-WORDS-1, B-703) a step a person left out at the
+terminal is kept in `host/setup.state` (`declined`: the step and the form
+it was offered in) and named in one line at a later run instead of printed
+and waited for again; `./sautium --steps` prints them all. What the music
+needs — its disk's line, a folder closed to the node — is printed at every
+run while it is so, and a `--music` folder that cannot be a root is refused
+before any step.
 `SAUTIUM_BIRTH_PRESET`
 (`nano`) is read once per database (`db_migrate`, `birth_preset_v1`).
 Since 2026-11-22 (PI-NODE-2C): a root's bind makes its own folder

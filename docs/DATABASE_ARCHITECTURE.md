@@ -1695,7 +1695,9 @@ pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
 are not seen yet: what an import brings while the pass runs is due. An album
-still arriving (`content.arriving_albums`) is left by a watcher's pass and
+still arriving (`content.arriving_albums`: a total its files' tags say that is
+not all here, "of N" being the disc's own count or, since 2026-12-27, one
+through all the discs: 13 songs and 9 of "of 22") is left by a watcher's pass and
 the trigger's, and taken as it stands by a whole pass a person's scan, the
 start, a Rescan or a loaded dump runs: once, and again when that changed
 (`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
@@ -1881,6 +1883,15 @@ artist the recording is credited to (by more than a near name), then the
 one titled as the recording, then as a release prints it, the nearest in
 length, the least id. The other's files keep the recording on their rows.
 
+**Files that part keep their recordings** (`occurrence._move`, since
+2026-12-27, CANON-LOWS-3). One song on two discs that were an album each is one
+track with two recordings; when the discs become one album its files part into
+the song's two places, and each takes the recording it carries along. Only what
+nothing says goes, and the canon binds it anew: a recording that files at two
+positions of the copy carry both, and a binding of the old track that no file
+on it carries. Until then every binding of such a track went with the stamps of
+all its files: 22 right ones, on 10 copies, when one library's cards were dealt.
+
 **A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
 cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
 file sits on another's album, a compilation's or a guest's song, stays until
@@ -1911,7 +1922,12 @@ group, with the
 recordings they are about to write; and the cards' deal asks it of the groups
 the cards have, so that a pass over an artist takes a group back that is not
 good enough any more, for what the tiers find is written over what is held and
-finding nothing takes nothing away. The card is called by its tag then, what
+finding nothing takes nothing away. The tiers ask the deal's other question
+too where the deal would put the album on the row another node gave of that
+group (a seed pick's): that row keeps no tier's verdict, so there it is the
+songs that say whether they are the group's (`_Weights.leave`; since
+2026-12-27, CANON-LOWS-3; until then such an album was bound, joined to the
+row and taken off it again at every pass). The card is called by its tag then, what
 came with the group goes with it ("Whose the plain title is"), the group is one
 the artist lacks, and his next pass may find the album another. The songs keep
 the recordings they are found to be, and no track's id hangs on it. Where the

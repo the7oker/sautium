@@ -1287,6 +1287,13 @@ def _copies(db, albums: Sequence[str], found: Optional[Dict[str, Dict[str, str]]
     return out
 
 
+def _slots(db, albums: Sequence[str]) -> Dict[str, Tuple[Song, ...]]:
+    rows = defaultdict(list)
+    for s in db.execute(text(_SLOTS_SQL), {"albums": albums}).mappings() if albums else ():
+        rows[s["album"]].append((s["disc"], s["position"], s["title"], None, s["recording"]))
+    return {album: tuple(_songs(its)) for album, its in rows.items()}
+
+
 def _cards(db, artists: Sequence[str]) -> Tuple[Dict[str, List[Card]], Dict[str, List[Copy]]]:
     """({artist: his cards}, {card: its copies}) of the albums whose id is made
     with one of the artists."""
@@ -1296,12 +1303,9 @@ def _cards(db, artists: Sequence[str]) -> Tuple[Dict[str, List[Card]], Dict[str,
         mine = [Card(r["id"], r["title"], r["grp"], r["tier"], r["tier"] == "ai", r["artist"], r["credit"],
                      r["given"])
                 for r in db.execute(text(_CARDS_SQL), {"artists": part}).mappings()]
-        slots = defaultdict(list)
-        listed = [c.id for c in mine if c.group and not c.weighed]
-        for s in db.execute(text(_SLOTS_SQL), {"albums": listed}).mappings() if listed else ():
-            slots[s["album"]].append((s["disc"], s["position"], s["title"], None, s["recording"]))
+        slots = _slots(db, [c.id for c in mine if c.group and not c.weighed])
         for c in mine:
-            c.slots = tuple(_songs(slots.get(c.id)))
+            c.slots = slots.get(c.id, ())
             cards[c.artist].append(c)
         for albums in id_batches([c.id for c in mine]):
             for v in _copies(db, albums):
@@ -1325,7 +1329,10 @@ def of_another_name(picks: Dict[str, Tuple[str, Dict[str, str]]], copy: Optional
                     tag: Optional[str] = None) -> Set[str]:
     """The albums of `picks` ({album: (the group a tier found for it, the
     recordings it finds for the tracks)}) the group may not name: a deal would
-    take it from them again. `copy` is asked alone, by the `tag` it is to
+    take it from them again, for what they are called or for their songs. The
+    row another node gave of the group is where the deal puts them, and it
+    keeps no tier's verdict (identity.AUTHORED_ELSEWHERE): there the songs
+    alone say whose they are. `copy` is asked alone, by the `tag` it is to
     have."""
     if not picks or confirm.required():
         return set()
@@ -1336,8 +1343,19 @@ def of_another_name(picks: Dict[str, Tuple[str, Dict[str, str]]], copy: Optional
                 c.tag = tag or c.tag
                 held[c.album].append(c)
         weights = _weights(db, _groups(db, {g for g, _found in picks.values()}))
-        return {album for album, (g, _found) in picks.items()
-                if held[album] and g in weights.groups and weights.of_another_name(held[album], g)}
+        given = _given_rows(db, picks)
+        return {album for album, (g, _found) in picks.items() if held[album] and g in weights.groups and (
+            weights.of_another_name(held[album], g)
+            or album in given and weights.groups[g].known and weights.leave(held[album], g, given[album]))}
+
+
+def _given_rows(db, picks: Dict[str, Tuple[str, Dict[str, str]]]) -> Dict[str, Tuple[Song, ...]]:
+    """{album: the tracklist of the row another node gave of its artist's
+    group}, of the `picks` that have one."""
+    rows = {r["album"]: r["given"] for r in db.execute(text(_AUTHORED_SQL), {
+        "albums": sorted(picks), "groups": [picks[album][0] for album in sorted(picks)]}).mappings()}
+    slots = _slots(db, sorted(set(rows.values())))
+    return {album: slots.get(given, ()) for album, given in rows.items()}
 
 
 def _weights(db, groups: Dict[str, Group]) -> _Weights:
@@ -1365,6 +1383,17 @@ _DEALERS_SQL = f"""
             SELECT v.album_id FROM track_artists ta JOIN owned_files f ON f.track_id = ta.track_id
               JOIN album_variants v ON v.id = f.album_variant_id
              WHERE ta.role = 'primary' AND ta.artist_id = ANY(CAST(:artists AS uuid[]))))"""
+
+# The row another node gave of a group, of the artist an album's id is made
+# with: no tier's verdict is written on it
+_AUTHORED_SQL = f"""
+    SELECT p.album::text AS album, min(al.id::text) AS given
+      FROM unnest(CAST(:albums AS uuid[]), CAST(:groups AS uuid[])) AS p(album, grp)
+      JOIN albums al ON al.musicbrainz_id = p.grp AND al.id <> p.album
+       AND al.mb_match_confidence IS NULL AND {AUTHORED_ELSEWHERE.format(a='al')}
+      JOIN albums mine ON mine.id = p.album
+     WHERE {_BY_ARTIST} = {_BY_ARTIST.replace('al.id', 'mine.id')}
+     GROUP BY p.album"""
 
 # The rows that stand where a card is to go
 _STANDING_SQL = f"""

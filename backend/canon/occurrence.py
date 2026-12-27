@@ -1130,8 +1130,23 @@ def _shared_track(db: Session, f: dict) -> bool:
         {"t": f["track_id"], "id": f["id"], "local": f["tbl"] == "media_files"}).scalar()
 
 
+def _stood_for_two(files: list) -> Dict[str, list]:
+    """{track: the files of a copy on it one recording of which stands at two
+    of the copy's positions} — two positions are two takes, or one said
+    twice, and nothing here tells which of the two it is of."""
+    at: Dict[tuple, list] = defaultdict(list)
+    for f in files:
+        if f["rec"]:
+            at[str(f["track_id"]), f["rec"]].append(f)
+    out: Dict[str, list] = defaultdict(list)
+    for (track, _rec), of in at.items():
+        if len({f["pos"] for f in of}) > 1:
+            out[track].extend(of)
+    return out
+
+
 def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
-          collapsed: bool, parts: bool, st: dict) -> None:
+          collapsed: bool, stood: Sequence[dict], parts: bool, st: dict) -> None:
     """One file to the track of its place: a rip by rehome_file_track's split
     (its analysis and its own listens go with it), a file at an HQPlayer by
     its row; the tracklist slot the old track held at its position follows,
@@ -1142,13 +1157,13 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     once every one is in its place (credits.derive_featured), and takes off
     the rows of no file's that today's reading contradicts on MusicBrainz's
     evidence (settle_featured).
-    A file leaving a track two positions of its copy shared carries no
-    binding: one recording stood for both, wrong for all but one and
-    arbitrary for that one, so the track's bindings and its files' stamps go
-    and the canon binds each on its own evidence (as the re-read's split
-    does). A file whose place alone changed takes this node's binding of its
-    recording along where no other file of the old track carries it (a
-    peer's is its author's: the node's own binding replaces it). The phantom
+    A file takes this node's binding of its own recording along where no
+    other file of the old track carries it (a peer's is its author's: the
+    node's own binding replaces it). Of a track two positions of its copy
+    shared (`collapsed`) the bindings no file on it speaks for go, and the
+    stamps of `stood`, the files whose one recording stood for both
+    positions, wrong for all but one and arbitrary for that one: the canon
+    binds each on its own evidence. The phantom
     slots of other recordings a whole move carries are the settle's to send
     on (slots_off_owned), once every file is in its place."""
     from canon.identity import _ensure_artist, _update_track_uuid, carry_stops, rehome_file_track
@@ -1156,18 +1171,18 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
     # the credits' lock before any row: the order every writer of credits
     # takes (credits.CREDITS_LOCK_KEY)
     lock_credits(db)
+    if stood:
+        for table in ("media_files", "hqp_library_files"):
+            db.execute(text(f"UPDATE {table} SET recording_mbid = NULL WHERE id = ANY(:ids)"),
+                       {"ids": [s["id"] for s in stood if s["tbl"] == table]})
+        db.execute(text("""UPDATE album_variants SET positional_bound = FALSE, release_mbid = NULL,
+                                  positional_asked = NULL
+                            WHERE positional_bound AND id = ANY(:vs)"""),
+                   {"vs": sorted({s["v"] for s in stood})})
+        for s in stood:
+            s["rec"] = None
     old = str(f["track_id"])
     p = {"old": old, "new": new, "id": f["id"], "rec": f["rec"], "v": f["v"]}
-    if collapsed:
-        db.execute(text("DELETE FROM track_mbids WHERE track_id = :old"), p)
-        for table in ("media_files", "hqp_library_files"):
-            db.execute(text(f"UPDATE {table} SET recording_mbid = NULL "
-                            f"WHERE track_id = :old AND recording_mbid IS NOT NULL"), p)
-        db.execute(text("""
-            UPDATE album_variants av SET positional_bound = FALSE, release_mbid = NULL,
-                   positional_asked = NULL
-             WHERE av.positional_bound AND (av.id = :v OR EXISTS (
-                   SELECT 1 FROM owned_files o WHERE o.album_variant_id = av.id AND o.track_id = :old))"""), p)
     if f["tbl"] == "media_files":
         got = rehome_file_track(db, f["id"], old, title, artist, split=parts, occurrence=k)
         assert got == new, (got, new)
@@ -1198,12 +1213,17 @@ def _move(db: Session, f: dict, new: str, k: int, title: str, artist: str,
                    {"t": new, "a": a})
         db.execute(text("""INSERT INTO track_artists (track_id, artist_id, role)
                            VALUES (:t, :a, 'primary') ON CONFLICT DO NOTHING"""), {"t": new, "a": a})
-    if not collapsed and f["rec"]:
+    if f["rec"]:
         db.execute(text("""
             UPDATE track_mbids SET track_id = :new
              WHERE recording_mbid = CAST(:rec AS uuid) AND track_id = :old AND NOT imported
                AND NOT EXISTS (SELECT 1 FROM owned_files o
                                 WHERE o.track_id = :old AND o.recording_mbid = CAST(:rec AS uuid))"""), p)
+    if collapsed:
+        db.execute(text("""
+            DELETE FROM track_mbids tm WHERE tm.track_id = :old
+               AND NOT EXISTS (SELECT 1 FROM owned_files o
+                                WHERE o.track_id = :old AND o.recording_mbid = tm.recording_mbid)"""), p)
     db.execute(text("""
         UPDATE album_tracks at SET track_id = :new
           FROM album_variants av
@@ -1425,10 +1445,9 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
 
     `fresh` names the files ((table, id)) the caller wrote — an import's,
     across its commits: two positions on one track are a collapse to undo,
-    its bindings and stamps gone, only where two of them are older than the
-    import; a fresh file at a position its copy held already on that
-    track is no collapse, and the file whose place it changed keeps its
-    binding.
+    the bindings no file of it speaks for gone (_move), only where two of
+    them are older than the import; a fresh file at a position its copy held
+    already on that track is no collapse.
 
     `parted` names the copies another album's files just left
     (canon.album_titles): the positions a place was counted from were that
@@ -1510,6 +1529,7 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                 on[str(f["track_id"])].add(f["pos"])
                 if (f["tbl"], f["id"]) not in fresh:
                     older[str(f["track_id"])].add(f["pos"])
+            stood = _stood_for_two(files)
             touched = False
             for f in sorted(files, key=lambda f: f["pos"], reverse=True):
                 t, new = str(f["track_id"]), f["new"]
@@ -1524,8 +1544,8 @@ def settle_copies(db: Session, variant_ids: Optional[Sequence[int]] = None,
                 f["track_id"] = now
                 if f["track_artist_id"]:
                     left[f["track_artist_id"]].add(str(artist_uuid(f["to"][1])))
-                shared = len(on[t]) > 1 and f["pos"] != min(on[t])
-                _move(db, f, new, f["k"], *f["to"], shared and len(older[t]) > 1,
+                collapsed = len(on[t]) > 1 and f["pos"] != min(on[t]) and len(older[t]) > 1
+                _move(db, f, new, f["k"], *f["to"], collapsed, stood.pop(t, ()) if collapsed else (),
                       len(dest[t]) > 1 or f["v"] in parted and _shared_track(db, f), st)
                 moved_on |= {t, new}
                 on[t].discard(f["pos"])

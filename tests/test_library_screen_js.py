@@ -341,7 +341,7 @@ def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text(
     # NTFS the kernel's driver refused: the machine has no ntfs-3g, and the setup shows how to add it —
     # in the node's folder (B-303), a text the page escapes
     assert copies[1]["text"] == ("Win is an NTFS disk this machine could not open. On the machine, run "
-                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium setup: it shows how "
+                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium --steps: it shows how "
                                  "to add NTFS support. Then plug the disk in again.")
     # ...and one ntfs-3g itself refused is said as any failed mount
     assert copies[4]["text"] == ("Win is formatted as NTFS, which this machine could not open. "
@@ -1023,3 +1023,38 @@ def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
     assert f"_analyseAgainLine(lib.analyse_again, {kind})" in SOURCE
     assert "_analyseAgainLine(lib.analyse_again, localAnalysis)" in SOURCE
     assert SOURCE.count("_analyseAgainLine(") == 3
+
+
+QUIET_LINK = r"""
+'use strict';
+const escapeProfileHtml = s => String(s), noticeState = () => '';
+const drawn = enrich => {
+  const lib = { enrich }, analysisAvailable = true, enrichRunning = true, enrichCancelling = !!enrich.cancel_requested;
+%(actions)s
+  const at = enrichActions.match(/<div class="action-progress" data-enrich-quiet ([^>]*)>(.*?)<\/div>/);
+  return at && [at[1].trim() !== 'hidden', at[2].replace(/<[^>]+>/g, '')];
+};
+const woken = enrich => {
+  const lib = { enrich }, enrichProgress = enrich.progress, line = { hidden: null };
+  const root = { querySelector: sel => sel === '[data-enrich-quiet]' ? line : null };
+%(wake)s
+  return !line.hidden;
+};
+const waits = { progress: 'Waits for the quiet hours to end at 08:00', quiet: true };
+const works = { progress: 'Sonic pass: 3 / 40', quiet: false };
+console.log(JSON.stringify([drawn(waits), drawn(works)[0], drawn({ ...waits, cancel_requested: true })[0],
+                            woken(waits), woken(works)]));
+"""
+
+
+def test_an_analysis_that_waits_for_the_quiet_hours_says_where_they_are_changed():
+    """Analyse library pressed at night waits for the morning: under the line
+    that says so stands the way to the hours, drawn or come with a wake, and
+    it goes with the wait."""
+    script = QUIET_LINK % {"actions": _block("    const enrichActions = ", "\n    `;\n"),
+                           "wake": _block("      const enrichLine = ", "enrichQuiet.hidden = !lib.enrich.quiet;\n")}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [[True, "Change these hours in This machine › Quiet hours."], False, False,
+                                      True, False]
+    assert "onAction('[data-action=\"go-quiet\"]', () => navigate('more/machine'));" in SOURCE

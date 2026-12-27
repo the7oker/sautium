@@ -275,6 +275,8 @@
   }
   function unreachableCopy(err, notFound) {
     if (err && err.status === 404) return notFound;
+    // The page under the sign-in's own dialog (auth.js, showLoginGate)
+    if (err && err.status === 401) return unansweredWords('This browser is not signed in.');
     if (err && err.status) return `The node answered with an error (HTTP ${err.status}).`;
     return unansweredWords('The node is not answering right now — reconnecting…');
   }
@@ -4513,12 +4515,14 @@
     `;
     root.replaceChildren(screen);
 
+    const favSec = createHomeSection(screen, 'Favourite artists');
+    const recSec = createHomeSection(screen, 'Recommendations');
+    // Where his own albums will come: under the curated ones it moves nothing
+    // that is drawn already
     const why = document.createElement('div');
     why.className = 'home-why';
     why.addEventListener('click', homeWhyTap);
     screen.appendChild(why);
-    const favSec = createHomeSection(screen, 'Favourite artists');
-    const recSec = createHomeSection(screen, 'Recommendations');
     // Two shelves stay hidden until their first page proves there is something
     // to show: the owned collection (album_variants exist for scanned files,
     // never for phantoms) and past listening — a node living entirely on
@@ -4537,8 +4541,10 @@
     // With nothing on any of them one place says why (homeWhy); all four
     // unread, the error once. Until all are known, or one has something, what
     // stands on the screen stands: nothing is drawn to be replaced as the
-    // answers come in.
-    const shelves = [favSec, recSec, newSec, histSec];
+    // answers come in. The last two are the person's own, his music and his
+    // listening: with nothing on either, what the first two show is the
+    // curated albums alone, and the same place says that (B-703).
+    const shelves = [favSec, recSec, newSec, histSec], own = [newSec, histSec];
     const empty = homeWhy(why, async () => {
       await Promise.all([favSec, recSec, newSec].map(s => askAgain(s.row, '_owned')));
     });
@@ -4551,8 +4557,8 @@
       const silent = unread.length === shelves.length;
       known.forEach(s => { s.section.hidden = silent || s.stands === 'nothing'; });
       if (silent) empty.unread(how);
-      else if (some || unread.length) empty.over();
-      else empty.say();
+      else if (unread.length || own.some(s => s.stands === 'something')) empty.over();
+      else if (own.every(s => s.stands === 'nothing')) empty.say(some);
     };
 
     // The screen counts as painted once all four sections have settled —
@@ -4712,21 +4718,26 @@
                  attr: 'data-load-curated', label: 'Load again' },
     },
   };
-  function homeWhyHtml(said) {
-    const cards = [HOME_WHY.own[said.own], HOME_WHY.curated[said.curated]].filter(Boolean);
+  const HOME_SAMPLES = 'The artists and albums above are samples that come with Sautium.';
+  function homeWhyHtml(said, samples) {
+    const own = HOME_WHY.own[said.own];
+    if (samples) return homeWhyCard({ ...own, text: `${own.text} ${HOME_SAMPLES}` });
+    const cards = [own, HOME_WHY.curated[said.curated]].filter(Boolean);
     const underWay = cards.filter(card => !card.label && !card.later);
     // One filled button: his own music is the first step, the curated albums'
     // the second
     return (underWay.length ? underWay : cards).map((card, i) => homeWhyCard({ ...card, second: i > 0 })).join('');
   }
-  /* `say`: Home is empty. Why is asked, and asked again at each word that can
+  /* `say`: Home is empty, or (`samples`) shows the curated albums alone: his
+     own music's card stands under them, and calls them what they are — theirs
+     has nothing to add. Why is asked, and asked again at each word that can
      change it — the library's (a folder, a scan) and the notices' (the curated
      albums' import) —, in this screen's life alone. Music that is here and on
      no shelf yet came after they were read: they are read again first
      (`askShelves`), and nothing is drawn unless they still have none of it.
      `unread`: no shelf could be read. `over`: one has something. */
   function homeWhy(el, askShelves) {
-    let word = null, drawn = '', curated = null, asking = false, again = false;
+    let word = null, drawn = '', curated = null, samples = false, asking = false, again = false;
     const draw = html => {
       if (html === drawn) return;
       drawn = html;
@@ -4765,11 +4776,14 @@
       if (landed) await askShelves();
       if (done()) return;                 // one of them has something now
       curated = said.curated;
-      if (said.own !== 'here') draw(homeWhyHtml(said));
+      if (said.own !== 'here') draw(homeWhyHtml(said, samples));
     }
     return {
-      say() {
-        if (word) return;
+      say(shown) {
+        const same = samples === shown;
+        samples = shown;
+        if (samples && curated === null) curated = 'here';      // on the shelves as they were read
+        if (word) { if (!same) ask(); return; }
         word = libraryWake.on(ask);
         ['sautium:notices-changed', 'sautium:reached'].forEach(name => window.addEventListener(name, ask));
         ask();
@@ -4809,6 +4823,14 @@
     { id: 'tracks',  title: 'Tracks',  target: 'track',  layout: 'tracks'  },
     { id: 'genres',  title: 'Genres',  target: 'genre',  layout: 'genres'  },
   ];
+
+  // What an empty result of the names' search offers: the scopes that hide in
+  // Advanced filters, each by the chip it presses.
+  const DISCOVERY_JUMPS = [
+    ['#dEmptyMbBtn', '#discoveryMbChip'],
+    ['#dEmptySoundBtn', '#discoveryScopeRow [data-value="sound"]'],
+  ];
+  const scopeUsable = chip => !!chip && !chip.hidden && !chip.matches('.is-disabled, .is-pending');
 
   // Filter rows for the advanced panel. Each row has a label and a chip set;
   // selected value lives in the shared `discoveryFilters` state. Chip values
@@ -5194,6 +5216,8 @@
                user is looking. Hidden unless the MB chip is usable. -->
           <button class="btn btn-secondary" id="dEmptyMbBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);"></button>
+          <button class="btn btn-secondary" id="dEmptySoundBtn" type="button" hidden
+                  style="margin: 0 var(--space-4) var(--space-4);">Search by sound</button>
           <button class="btn btn-secondary" id="dMbNetBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);">
             Search the network</button>
@@ -5692,16 +5716,17 @@
         triggerDiscoverySearch(screen), DISCOVERY_DEBOUNCE_MS);
     });
 
-    // "No matches" → one tap into the MusicBrainz scope with the same
-    // query: flips the scope chip (its own handler updates the filter +
-    // scope UI) and re-runs the search.
-    const mbJump = screen.querySelector('#dEmptyMbBtn');
-    if (mbJump) mbJump.addEventListener('click', () => {
-      const chip = screen.querySelector('#discoveryMbChip');
-      if (!chip || chip.matches('.is-disabled, .is-pending')) return;
-      chip.click();
-      triggerDiscoverySearch(screen, true);
-    });
+    // "No matches" → one tap into another scope with the same query: flips
+    // its chip (whose own handler updates the filter + scope UI) and re-runs
+    // the search.
+    for (const [jump, chipOf] of DISCOVERY_JUMPS) {
+      screen.querySelector(jump).addEventListener('click', () => {
+        const chip = screen.querySelector(chipOf);
+        if (!scopeUsable(chip)) return;
+        chip.click();
+        triggerDiscoverySearch(screen, true);
+      });
+    }
     const mbNet = screen.querySelector('#dMbNetBtn');
     if (mbNet) mbNet.addEventListener('click', () =>
       triggerDiscoverySearch(screen, true));
@@ -5772,6 +5797,7 @@
     shuffle.hidden = true;
     results.hidden = false;
     empty.hidden = true;
+    for (const [jump] of DISCOVERY_JUMPS) empty.querySelector(jump).hidden = true;
     searching.hidden = false;
 
     DISCOVERY_BLOCKS.forEach(b => {
@@ -5802,8 +5828,6 @@
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent =
           'Artist search runs on shared volunteer nodes — press Enter or tap Search when the name is ready.';
-        const mbBtn = empty.querySelector('#dEmptyMbBtn');
-        if (mbBtn) mbBtn.hidden = true;
         const netBtn = empty.querySelector('#dMbNetBtn');
         if (netBtn) netBtn.hidden = false;
         empty.hidden = false;
@@ -5880,15 +5904,13 @@
                 emptyP.toggleAttribute('data-warming', !completion.unanswered && !completion.unavailable
                                        && !completion.limited && completion.warming);
               }
-              // Library miss + usable MB scope → offer the catalog jump
-              // right here (first-timers don't know the scope exists). A
-              // search that failed is no miss.
-              const mbBtn = empty.querySelector('#dEmptyMbBtn');
-              if (mbBtn) {
-                const chip = screen.querySelector('#discoveryMbChip');
-                mbBtn.hidden = !(query && !completion.unanswered && chip && !chip.hidden
-                  && !chip.matches('.is-disabled, .is-pending')
-                  && (filters.scope || 'names') !== 'mb');
+              // A library miss offers the other scopes that can be searched
+              // right here (first-timers don't know they exist). A search
+              // that failed is no miss.
+              const scope = filters.scope || 'names';
+              for (const [jump, chipOf] of DISCOVERY_JUMPS) {
+                empty.querySelector(jump).hidden = !(query && !completion.unanswered
+                  && (jump === '#dEmptyMbBtn' || scope === 'names') && scopeUsable(screen.querySelector(chipOf)));
               }
               empty.hidden = false;
             }
@@ -5920,10 +5942,6 @@
         renderMbBlock(screen, 'albums', 'Albums · MusicBrainz',
                       renderMbAlbumRow(albums), albums.length);
         if (!artists.length && !albums.length) {
-          // Already in the MB scope — the "search MusicBrainz" jump from a
-          // prior library miss must not linger here.
-          const mbBtn = empty.querySelector('#dEmptyMbBtn');
-          if (mbBtn) mbBtn.hidden = true;
           const emptyP = empty.querySelector('p');
           if (emptyP) emptyP.textContent = data.cooldown
             ? mbCooldownWords(data.cooldown, dumpsOffered())
@@ -5938,8 +5956,6 @@
         searching.hidden = true;
         console.warn('mb search failed:', err);
         // The search's result, said in its own empty block
-        const mbBtn = empty.querySelector('#dEmptyMbBtn');
-        if (mbBtn) mbBtn.hidden = true;
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent = err === 422
           ? 'The nodes reachable now search by two characters or more.'
@@ -21864,6 +21880,8 @@
     // An account with no password (a random key) is vouched for by its host's code
     const st = await window.Sautium.auth.status().catch(() => null);
     const noPassword = !!st && st.password_login === false;
+    // A key never made has no other door than the password that makes it
+    const again = another ? null : consoleCommandHtml('remove --data');
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -21892,6 +21910,7 @@
           ${another && !noPassword ? '<label class="pw-keep" hidden><input type="checkbox" data-key-keep> I understand, keep it</label>' : ''}
           <button class="profile-btn primary" data-go>${another ? 'Set up again' : 'Make the key'}</button>
           ${another ? '<button class="profile-btn destructive" data-make>Make a new identity</button>' : ''}
+          ${again ? `<p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">Password lost? Then set Sautium up again: on the machine, run ${again}, then ${consoleCommandHtml('')}. Its library, its analysis and its backups here go; your music files stay.</p>` : ''}
           <div data-line style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>`;
@@ -22442,6 +22461,18 @@
     }
   }
 
+  // Why no device of this machine is listed, by what the node is (the
+  // Library's word `console`): a container opens none, and the launcher,
+  // which does, is Windows' and macOS's.
+  function noNativeOutputWords() {
+    const { kind } = window.Sautium.console || {};
+    if (!['agent', 'linux', 'by_hand'].includes(kind)) return 'No audio device was found on this machine.';
+    const plays = 'This node runs in Docker and has no sound output of its own: '
+      + 'it plays through HQPlayer, a DLNA player or this browser.';
+    return kind === 'by_hand'
+      ? `${plays} On Windows and macOS the Sautium launcher plays to the machine's own devices.` : plays;
+  }
+
   function _renderOutputs(data) {
     const active = data.active || {};
     const hqp = (data.outputs || []).find(o => o.type === 'hqplayer') || {};
@@ -22565,7 +22596,7 @@
           <div class="row-stack-value">
             <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">WASAPI · ASIO · CoreAudio</span>
           </div>
-          <div class="row-stack-sub">No local audio devices on this backend — a Docker node plays through HQPlayer; run the launcher for native device output.</div>
+          <div class="row-stack-sub">${noNativeOutputWords()}</div>
         </div>`;
     }
 
@@ -23699,9 +23730,10 @@
 
   // The "AI models" row: the owner's switch, or why there is none to move.
   // A node the setup made Nano is told what it is and that nothing is
-  // missing before how to change it (the figures: the image and the models
-  // of desktop/machine_tier.py's NANO_BELOW_* rule, the disk the setup asks
-  // for the full node). A node set up by hand has no console step (B-318):
+  // missing before how to change it (the figures: what comes over the network,
+  // the image's 1.0 GB as counted on 2026-12-27 and the models' as the
+  // switch's own question says it; the disk the setup asks for the full
+  // node, desktop/machine_tier.py's NANO_BELOW_* rule). A node set up by hand has no console step (B-318):
   // its compose file builds the models in, so absent there is an image they
   // do not load in.
   function hwModelsRow(hw) {
@@ -23734,7 +23766,8 @@
           ? 'Off — this node was set up as Nano, without the AI models: sound features arrive from other '
             + 'Sautium nodes, and nothing is missing from your library. To analyse music on this machine '
             + `instead, run on it: ${full.said} (it downloads about `
-            + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
+            + '1 GB, and needs 25 GB of free disk and 8 GB of memory to work well). Then turn the models on here: '
+            + 'they download about 4 GB more.'
           : 'Off — this install was set up without the models. On the machine, run: ' + full.said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
         <div class="row-stack-sub">${escapeProfileHtml(why)}</div></div>`;
@@ -24220,7 +24253,7 @@
       ${machinePowerRows(hw.power)}
       ${hwProfileRow(hw)}
       <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d, hw.models_coming))}. ${hw.nano && !hw.models_coming
-        ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
+        ? `Nothing is analysed here${hw.models === 'absent' ? '' : ' while the AI models are off'}: sound features arrive from other Sautium nodes.`
         : 'Scales analysis, model pre-warm and background load.'}</div></div>
       ${headroom}${power.rows}` });
   }
@@ -25578,7 +25611,7 @@
                row: format || 'an unknown format', sub: reads };
     }
     if (d.format === 'NTFS' && d.driver === 'ntfs3') {
-      const how = `On the machine, run ${escapeHtml(window.Sautium.consoleCommand('setup').said)}: it shows how `
+      const how = `On the machine, run ${escapeHtml(window.Sautium.consoleCommand('--steps').said)}: it shows how `
         + 'to add NTFS support. Then plug the disk in again.';
       return { title, text: `${name} is an NTFS disk this machine could not open. ${how}`,
                row: 'NTFS, could not be read', sub: how };
@@ -25964,6 +25997,7 @@
         <button class="btn btn-danger" data-cancel-enrich ${enrichCancelling ? 'disabled' : ''}>${enrichCancelling ? 'Cancelling…' : 'Cancel analysis'}</button>
       </div>
       <div class="action-progress" data-progress-for="enrich">${escapeProfileHtml(enrichCancelling ? 'Finishing the current step… cancel will take effect at the next checkpoint.' : (lib.enrich.progress || 'Analysing…'))}</div>
+      <div class="action-progress" data-enrich-quiet ${lib.enrich.quiet && !enrichCancelling ? '' : 'hidden'}>Change these hours in <button class="btn-link" type="button" data-action="go-quiet">This machine › Quiet hours</button>.</div>
     ` : `
       <div class="btn-row single">
         <button class="btn btn-secondary" data-action="enrich" data-needs-models
@@ -26172,6 +26206,7 @@
           .finally(() => { _rereadWrites -= 1; }));
     });
     onAction('[data-action="go-background"]', () => navigate('more/machine'));
+    onAction('[data-action="go-quiet"]', () => navigate('more/machine'));
     // The line under it follows with the library event the write sends
     onAction('[data-action="toggle-instruments"]', e => {
       _instrumentsWrites += 1;
@@ -26311,6 +26346,8 @@
       if (enrichLine && enrichProgress && enrichLine.textContent !== enrichProgress) {
         enrichLine.textContent = enrichProgress;
       }
+      const enrichQuiet = root.querySelector('[data-enrich-quiet]');
+      if (enrichQuiet) enrichQuiet.hidden = !lib.enrich.quiet;
       _refreshLibraryNumbers(root, lib, scanRunning);
       paintLibraryFolders(lib);
       _refreshEnrichRow(root, 'embeddings', lib.embeddings_done, lib.analysable_tracks);
