@@ -25564,8 +25564,8 @@
   // under the list of places. null on a node with no such step.
   function unlistedFolderHtml() {
     const run = consoleCommandHtml('--music /path/to/your/music');
-    return run && `Is your music in a folder that is not listed here? On the machine that runs Sautium, run ${run}, `
-      + 'with the path of that folder. Then open this window again.';
+    return run && 'Is your music in a folder that is not listed here, or on a disk that does not appear? '
+      + `On the machine that runs Sautium, run ${run}, with the path of that folder: it then appears here.`;
   }
 
   /* The folder sheet of a node that reads its music under roots (backend

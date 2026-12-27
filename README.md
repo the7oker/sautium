@@ -139,9 +139,9 @@ git clone https://github.com/the7oker/sautium.git && cd sautium && ./sautium
 
 The console setup checks the machine, writes `.env`, downloads the node's image the release names (or builds
 it), installs the host agent that
-moves the node to signed releases, starts it, and prints its address with the setup code and a QR. Name the folder
-your music is in with `./sautium --music /path/to/your/music`, at the first run or at any later one, then add it in
-the Web UI: **More → Library → Add a folder**. A machine with
+moves the node to signed releases, starts it, and prints its address with the setup code and a QR. It asks for
+the folder your music is in; name it later, or another, with `./sautium --music /path/to/your/music`. Then add the
+folder in the Web UI: **More → Library → Add a folder**. A machine with
 little memory, whose Docker data lies on a memory card or a USB stick, or with under 25 GB free for it, becomes a
 **Nano** node, which analyses
 nothing itself and takes sound features from other nodes. It

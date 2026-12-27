@@ -1754,15 +1754,18 @@ def last_screen(m: dict, preset: Optional[str]) -> None:
             say(picture.rstrip("\n"))
         else:
             say(f"                 {url}#setup={code}")
-    elif (ROOT / "data" / "node_identity" / "node_info.json").exists():
+    elif any((ROOT / "data" / "node_identity" / name).exists() for name in ("account.json", "node_info.json")):
         say("  This node has its account already: sign in with its nickname and password.")
     else:
         say("  Setup code     in the node's log: docker compose logs backend")
-    if not keeps_music_line(agent.read_env(ROOT / ".env")) and \
-            set(held_roots(ROOT / ROOTS_OVERRIDE)) <= {AUTOMOUNT_BASE}:
-        # No folder named: the Web UI has none to offer, and cannot ask for one
-        say("  Your music     " + ("plug in its disk, or name its folder:" if automount_installed()
-                                   else "name its folder:") + " ./sautium --music /path/to/your/music")
+    if not keeps_music_line(agent.read_env(ROOT / ".env")):
+        named = [r for r in held_roots(ROOT / ROOTS_OVERRIDE) if r != AUTOMOUNT_BASE]
+        if not named:
+            # The Web UI has no folder to offer then, and cannot ask for one
+            say("  Your music     " + ("plug in its disk, or name its folder:" if automount_installed()
+                                       else "name its folder:") + " ./sautium --music /path/to/your/music")
+        elif code:
+            say(f"  Your music     {printable(named[0])}   then add it in Sautium: More › Library › Add a folder")
     say()
     if preset == "nano":
         say(f"  This machine: {machine_line(m, preset)}. Nothing is analysed here; sound features")
@@ -2608,6 +2611,30 @@ def automount_renewed(state: dict) -> bool:
     return True
 
 
+def first_music(args, state: dict, by_line: bool, docker_root: Optional[str]) -> Optional[str]:
+    """The music folder of a node that is being set up for the first time,
+    asked at the terminal: named before the node starts, it needs no second
+    run, whose restart may fall into the minutes in which a new account's key
+    is made. None: none named now, or nobody there to ask."""
+    if by_line or args.yes or state.get("done") or not sys.stdin.isatty() or \
+            set(held_roots(ROOT / ROOTS_OVERRIDE)) - {AUTOMOUNT_BASE}:
+        return None
+    say()
+    while True:
+        try:
+            typed = input("Where is your music on this machine? Type the whole path of its folder "
+                          "(Enter alone: name it later): ").strip()
+        except EOFError:
+            return None
+        if not typed:
+            return None
+        typed = os.path.expanduser(typed)
+        why = root_refusal(typed, docker_root=docker_root)
+        if why is None:
+            return typed
+        say(f"{printable(typed)}: {why}")
+
+
 def cmd_setup(args) -> int:
     refuse_root()
     check_checkout()
@@ -2650,23 +2677,6 @@ def cmd_setup(args) -> int:
         raise Stop("this install reads its music where MUSIC_LIBRARY_PATH in .env says, and --music is for an "
                    "install that picks its folder in Sautium. To change over, delete that line from .env and run "
                    "this again: Sautium then reads the whole library again from the folder you choose")
-    music, disk = args.music, None
-    if music and os.path.isdir(music):
-        # A folder on a disk no line of /etc/fstab mounts (a desktop mounted
-        # it, or a person by hand): the setup's own line for that disk, which
-        # mounts it under the folder the node reads disks in
-        real = os.path.realpath(music)
-        desktop = desktop_mounted(real) and desktop_automounter() and mounted_outside_fstab(real) is not None
-        disk = disk_of(real, systemd_version())
-        if disk is None and desktop:
-            raise Stop(f"--music {music}: it is on a disk this machine's desktop mounts only while you are "
-                       "signed in, and Sautium starts with the machine. Mount the disk at every start (a line of "
-                       "/etc/fstab: read-only, nofail) and name the folder where it then lies")
-        if disk is not None:
-            disk["desktop"], disk["real"] = desktop, real
-            disk["why"] = (f"{music} is on a disk this machine's desktop mounts only while you are signed in to it.\n"
-                           "Sautium starts with the machine, before that." if desktop
-                           else f"{music} is {on_a_mount(real)}: {SEEN_AT_START}")
     say(f"This machine: {machine_line(m, preset)}. Change it later in Sautium: More › This machine.")
     need = NEED_GB[preset]
     if not volume and m["docker_root_free_gb"] is not None and m["docker_root_free_gb"] < need:
@@ -2688,6 +2698,23 @@ def cmd_setup(args) -> int:
     refusal = build_refusal(state, chosen, image_plan(chosen))
     if refusal:
         raise Stop(refusal)
+    music, disk = args.music or first_music(args, state, by_line, m.get("docker_root")), None
+    if music and os.path.isdir(music):
+        # A folder on a disk no line of /etc/fstab mounts (a desktop mounted
+        # it, or a person by hand): the setup's own line for that disk, which
+        # mounts it under the folder the node reads disks in
+        real = os.path.realpath(music)
+        desktop = desktop_mounted(real) and desktop_automounter() and mounted_outside_fstab(real) is not None
+        disk = disk_of(real, systemd_version())
+        if disk is None and desktop:
+            raise Stop(f"--music {music}: it is on a disk this machine's desktop mounts only while you are "
+                       "signed in, and Sautium starts with the machine. Mount the disk at every start (a line of "
+                       "/etc/fstab: read-only, nofail) and name the folder where it then lies")
+        if disk is not None:
+            disk["desktop"], disk["real"] = desktop, real
+            disk["why"] = (f"{music} is on a disk this machine's desktop mounts only while you are signed in to it.\n"
+                           "Sautium starts with the machine, before that." if desktop
+                           else f"{music} is {on_a_mount(real)}: {SEEN_AT_START}")
     host = agent.host_dir(ROOT)
     host.mkdir(mode=0o700, exist_ok=True)
     root_steps(args, state, automount=not by_line, disk=disk)

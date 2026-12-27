@@ -304,9 +304,10 @@ def test_the_folder_sheet_says_how_a_folder_it_does_not_list_is_named():
     for places in ([], [{"kind": "disk", "path": "/media/sautium/x"}]):
         said = _sheet({"kind": "agent", "folder": "/srv/sautium"}, places)
         assert said["crumb"].startswith("Where is your music?" if places else "No disk is plugged in")
-        assert said["places"].startswith("Is your music in a folder that is not listed here? On the machine that runs "
-                                         f"Sautium, run <code>{step.replace('&', '&amp;')}</code> <button")
-        assert said["places"].endswith("</button>, with the path of that folder. Then open this window again.")
+        assert said["places"].startswith("Is your music in a folder that is not listed here, or on a disk that does not "
+                                         "appear? On the machine that runs Sautium, run "
+                                         f"<code>{step.replace('&', '&amp;')}</code> <button")
+        assert said["places"].endswith("</button>, with the path of that folder: it then appears here.")
         assert said["folder"] is None
     # A node with no such step says none
     assert _sheet({"kind": "by_hand", "folder": None})["places"] is None

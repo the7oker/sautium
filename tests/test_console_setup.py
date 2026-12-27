@@ -748,6 +748,44 @@ def test_the_first_run_asks_what_runs_before_env_names_a_music_folder(machine_re
     assert setup.agent.read_env(root / ".env")["MUSIC_LIBRARY_PATH"] == setup.NO_LIBRARY
 
 
+def test_a_first_run_at_a_terminal_asks_where_the_music_is(machine_ready, monkeypatch, tmp_path, capsys):
+    """Named by a second run instead, the folder restarts the node, perhaps
+    in the minutes in which the new account's key is made (2026-12-27)."""
+    music = tmp_path / "My Music"
+    music.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    asked, typed = [], [str(tmp_path / "none"), "~/My Music"]
+
+    def answer(prompt=""):
+        if not prompt.startswith("Where is your music on this machine?"):
+            return ""
+        asked.append(prompt)
+        return typed.pop(0)
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    override = machine_ready.root / "host" / "compose.roots.yml"
+    assert setup.main([]) == 0
+    assert len(asked) == 2 and f"{tmp_path / 'none'}: there is no such folder" in capsys.readouterr().out
+    assert setup.held_roots(override) == [str(music), setup.AUTOMOUNT_BASE]
+    # A node that is set up is asked no more
+    assert setup.main([]) == 0 and len(asked) == 2
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    assert setup.main([]) == 0 and len(asked) == 2
+    # Not with --yes, --music, or nobody at the terminal; Enter alone names none
+    setup.save_state({})
+    assert setup.main(["--yes"]) == 0 and len(asked) == 2
+    setup.save_state({})
+    typed.append("")
+    assert setup.main([]) == 0 and len(asked) == 3
+    assert setup.held_roots(override) == [setup.AUTOMOUNT_BASE]
+    setup.save_state({})
+    assert setup.main(["--music", str(music)]) == 0 and len(asked) == 3
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    setup.save_state({})
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: False, raising=False)
+    assert setup.main([]) == 0 and len(asked) == 3
+
+
 def _findmnt(answers):
     """setup.run with findmnt's answers of the test's own: {leading args: (exit, output)}."""
     def run(args, **kw):
@@ -3547,6 +3585,11 @@ def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout,
     assert said() == "Your music     plug in its disk, or name its folder: ./sautium --music /path/to/your/music"
     setup.write_roots(["/srv/music", setup.AUTOMOUNT_BASE])
     assert said() is None
+    # ... and the step that is left, beside the setup code of a node with no account yet
+    monkeypatch.setattr(setup, "setup_code", lambda: "ABCD-EFGH")
+    monkeypatch.setattr(setup, "qr", lambda text: None)
+    assert said() == "Your music     /srv/music   then add it in Sautium: More › Library › Add a folder"
+    monkeypatch.setattr(setup, "setup_code", lambda: None)
     # An install that reads its music by its .env line has no roots to name
     setup.write_roots([setup.AUTOMOUNT_BASE])
     (checkout / ".env").write_text("MUSIC_LIBRARY_PATH=/srv/music\n")
