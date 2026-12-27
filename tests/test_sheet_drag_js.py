@@ -739,6 +739,7 @@ const vm = require('node:vm');
 const { Window, Ev, finger } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const flush = () => new Promise(r => setImmediate(r));
+let sheetConsole = true;               // whether the node has ./sautium
 
 // A page that runs the openers as written; `answers` is the node: a path and
 // what it answers to a request (or a promise of it)
@@ -754,7 +755,9 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
     ADDABLE_CATEGORIES: [{ id: 'headphones', label: 'Headphones' }, { id: 'dac', label: 'DAC' }],
     ALBUMS_SORT_CHECK_SVG: '<svg></svg>', variantLabel: v => v.label,
     mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
-    openCompareByEar() {}, stepUpHostNote: () => '', parseHash: () => 'home', render() {},
+    openCompareByEar() {}, stepUpHostNote: () => '',
+    consoleCommandHtml: args => (sheetConsole ? `<code>./sautium ${args}</code>` : null),
+    parseHash: () => 'home', render() {},
     notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
     libraryWake: { on: () => ({ abort: () => aborted.push('library') }),
                    onEvent: (name, fn) => { words[name] = fn; return { abort() {} }; } },
@@ -1038,6 +1041,14 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     next.querySelector('[data-cancel]').click();
     await p.askAboutTheKey('interrupted');
     const third = p.document.querySelector('.add-gear-overlay');
+    const lost = overlay => { const line = [...overlay.querySelectorAll('p')].map(el => el.textContent).filter(t => /Password lost/.test(t)); return line[0] || null; };
+    const wayOut = { interrupted: lost(third), another: lost(o) };
+    third.querySelector('[data-cancel]').click();
+    sheetConsole = false;
+    await p.askAboutTheKey('interrupted');
+    wayOut.noConsole = lost(p.document.querySelector('.add-gear-overlay'));
+    sheetConsole = true;
+    out.wayOut = wayOut;
     out.identity = { handle: !!o.querySelector('.sheet-handle'), scrim, field, scrolled, dragged, asked,
                      byX: { closed: !next.parentNode, again: !!third && third !== next } };
   }
@@ -1253,6 +1264,16 @@ def test_the_terms_say_what_the_node_shares_already(family):
     assert "Accept these terms and this node also shares" in none and "already" not in none
     assert "You accepted version 1, so this node already shares" in before and "Accept version 2" in before
     assert "Accept these terms" not in before
+
+
+def test_a_password_lost_before_its_key_was_made_has_a_way_out_in_words(family):
+    """Finish your identity asked for the one thing the person did not have,
+    and so did Profile › Change (B-702). Said where the node has the command;
+    the question over a key already made keeps its own two ways."""
+    assert family["wayOut"] == {
+        "interrupted": "Password lost? Then set Sautium up again: on the machine, run ./sautium remove --data "
+                       "and after it ./sautium. Its library, its analysis and its backups here go; your music files stay.",
+        "another": None, "noConsole": None}
 
 
 def test_the_identity_sheets_drag_is_its_x_and_its_scrolled_body_scrolls_first(family):

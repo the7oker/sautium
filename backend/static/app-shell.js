@@ -21880,6 +21880,8 @@
     // An account with no password (a random key) is vouched for by its host's code
     const st = await window.Sautium.auth.status().catch(() => null);
     const noPassword = !!st && st.password_login === false;
+    // A key never made has no other door than the password that makes it
+    const again = another ? null : consoleCommandHtml('remove --data');
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -21908,6 +21910,7 @@
           ${another && !noPassword ? '<label class="pw-keep" hidden><input type="checkbox" data-key-keep> I understand, keep it</label>' : ''}
           <button class="profile-btn primary" data-go>${another ? 'Set up again' : 'Make the key'}</button>
           ${another ? '<button class="profile-btn destructive" data-make>Make a new identity</button>' : ''}
+          ${again ? `<p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">Password lost? Then set Sautium up again: on the machine, run ${again} and after it <code>./sautium</code>. Its library, its analysis and its backups here go; your music files stay.</p>` : ''}
           <div data-line style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>`;
