@@ -690,9 +690,10 @@ def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lamb
     existing: Dict[int, Tuple[str, str]] = {}
     for hd, mds in by_dir.items():
         batch_paths = {md.get("file_path") for md in mds}
-        beside = [e for e in existing_rows[hd] if e["file_path"] not in batch_paths]
-        gone = [e for e in beside if e["gone"] or missed(e["file_path"])]
-        others = [e for e in beside if e not in gone] if gone else beside
+        gone, others = [], []
+        for e in existing_rows[hd]:
+            if e["file_path"] not in batch_paths:
+                (gone if e["gone"] or missed(e["file_path"]) else others).append(e)
         files = [{"album": md.get("album"), "disc": md.get("disc_number"),
                   "track": md.get("track_number"),
                   "artist_key": md.get("album_artist") or md.get("artist"),
