@@ -3083,17 +3083,23 @@
     // The queue as an edit would leave it, drawn at the tap; gives back what
     // draws it as it was — unless the node's own word of it came meanwhile.
     // An edit made over one still out goes back past it, if that one fails.
+    // A list a row shorter has a nearer end: one scrolled past it moves, and
+    // goes back too — unless the person scrolled on.
     _drawAhead(tracks) {
       const edit = { tracks, before: this.tracks, over: null };
       if (this._edit && this._edit.tracks === this.tracks) this._edit.over = edit;
       this._edit = edit;
       this.tracks = tracks;
+      const stood = this.list.scrollTop;
       this.render();
+      const moved = this.list.scrollTop;
       return () => {
         if (edit.over) edit.over.before = edit.before;
         if (this.tracks !== tracks) return;
         this.tracks = edit.before;
+        const scrolled = this.list.scrollTop !== moved;
         this.render();
+        if (!scrolled) this.list.scrollTop = stood;
       };
     },
 
@@ -3109,12 +3115,17 @@
       // The slot's identity rides along: a queue that moved under us
       // (radio refill, another device) makes the server refuse rather
       // than remove whatever now sits at that index (409) — the refresh
-      // below shows it.
-      await drawnAhead(back, () => fetch('/api/player/remove', {
+      // below shows it. The track that plays stays (`playing`): its row may
+      // have become that one since it was drawn.
+      const r = await drawnAhead(back, () => fetch('/api/player/remove', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({index, track_id: (victim && victim.track_id) || null}),
       }), { key: 'queue.edit', title: 'Not removed', shown: [409] });
+      const { detail } = r.ok ? {} : await r.json().catch(() => ({}));
+      if (detail && detail.reason === 'playing') {
+        notices.toast({ kind: 'info', key: 'queue.edit', title: 'Not removed', text: escapeHtml(detail.message) });
+      }
       // Force a refresh — the SSE poller picks up the change
       // within ~1s but tapping refresh removes the visible delay.
       if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();

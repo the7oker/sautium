@@ -5234,6 +5234,16 @@ finished callback, and nothing watched the count of frames it took.
   one leaves what took its place, from its top. A Play, and on DLNA a landed
   stream the queue had gone on to, may come before the edit's word: each looks at
   the queue itself (2026-12-27).
+- **The track that plays stays in the queue (2026-12-27, QUEUE-NOW-1).** The
+  queue's page drew no × on it, and the server took it all the same: from a list
+  drawn a moment before, or another browser's. HQPlayer and DLNA then played it
+  to its end at no slot; the browser and the built-in player skipped at once, and
+  after the queue's last track began the one before it from the top. The owner's
+  rule, for every output: it is not removed; who does not want it presses Next.
+  The manager judges it — the slot, never the track — by the item the status
+  names, playing, paused or being opened, or by the start on its way; HQPlayer is
+  read once more in the removal's own sequence. A stopped slot goes, and Play
+  starts what took its place.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

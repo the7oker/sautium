@@ -36,6 +36,7 @@ from config import settings  # noqa: E402
 from hqplayer_client import format_time  # noqa: E402
 from playback import dlna_backend  # noqa: E402
 from playback import tracker  # noqa: E402
+from playback.base import SlotPlays  # noqa: E402
 from playback.dlna_backend import DlnaBackend  # noqa: E402
 from playback.queue import CanonicalQueue, QueueItem  # noqa: E402
 from streaming import service as streaming_service  # noqa: E402
@@ -4608,13 +4609,94 @@ def test_a_stop_while_a_refusal_is_on_its_way_ends_the_walk(tmp_path, proxy, ren
     assert (n.last.state, n.last.queue_index) == ("stopped", 2)
 
 
-# -- the playing track removed from the queue (B-633 b) ----------------------------
+# -- the track that plays stays in the queue ----------------------------------------
+
+
+def _stays(manager, r: FakeRenderer, slot: int) -> None:
+    """No removal takes the slot: nothing goes to the renderer that acts, and
+    the queue stands."""
+    acts = lambda: [name for name, _args in r.calls if not name.startswith("Get")]  # noqa: E731
+    held, sent = manager.queue.snapshot(), acts()
+    with pytest.raises(SlotPlays):
+        manager.remove(slot, held[slot - 1].track_id)
+    r.stage.rest()
+    assert acts() == sent and manager.queue.snapshot() == held
+
+
+@pytest.mark.parametrize("slot", [1, 2, 3], ids=["the first", "one amid the queue", "the last"])
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_the_track_a_renderer_plays_or_is_paused_on_stays_in_the_queue(
+        tmp_path, proxy, renderers, manager, quality, state, slot):
+    """The owner's rule of 2026-12-27: till then it left the queue and played
+    out. It plays on, its neighbours go, and what is left plays after it."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 4)])
+    if slot > 1:
+        assert manager.backend().select(slot)
+    plays_until(r, lambda: _shown(manager) == f"Track {slot}" and manager.latest_status["position"] >= 3,
+                what=f"slot {slot} playing")
+    if state == "paused":
+        assert manager.backend().pause()
+        wait_for(lambda: manager.latest_status["state"] == "paused", what="the pause said")
+    r.stage.rest()
+    _stays(manager, r, slot)
+    neighbour = 1 if slot > 1 else 2
+    assert manager.remove(neighbour)
+    r.stage.rest()
+    st = manager.latest_status
+    assert (st["state"], st["song"], st["track_index"]) == (state, f"Track {slot}", max(1, slot - 1))
+    if state == "paused":
+        assert manager.backend().play()
+        plays_until(r, lambda: _shown(manager) == f"Track {slot}", seconds=5, what="playing again")
+    _plays_next(r, manager, "Track 3" if slot < 3 else None)
+
+
+def test_the_track_a_renderer_is_being_handed_stays_in_the_queue(tmp_path, proxy, renderers, manager, quality):
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 4)])
+    _playing_at(manager, r, 1)
+    release = r.hold("SetAVTransportURI")
+    before = len(r.called("SetAVTransportURI"))
+    assert manager.backend().select(2)
+    wait_for(lambda: len(r.called("SetAVTransportURI")) > before, what="the hand-over")
+    with pytest.raises(SlotPlays):
+        manager.remove(2)
+    release()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=6, what="it plays")
+    assert len(manager.queue) == 3
+
+
+def test_the_slot_a_stopped_renderer_stood_on_is_removed(tmp_path, proxy, renderers, manager, quality):
+    """Nothing plays: Play starts what took its place."""
+    r = renderers(sink=AK_CONNECT_SINK)
+    _on_renderer(manager, r, [track(tmp_path, k, seconds=12.0) for k in range(1, 4)])
+    _playing_at(manager, r, 3)
+    assert manager.backend().stop()
+    wait_for(lambda: manager.latest_status["state"] == "stopped", what="the stop said")
+    r.stage.rest()
+    assert manager.remove(1)
+    r.stage.rest()
+    assert (manager.latest_status["state"], manager.latest_status["song"]) == ("stopped", "Track 2")
+    assert manager.backend().play()
+    plays_until(r, lambda: _shown(manager) == "Track 2", seconds=6, what="it plays")
+
+
+# -- the playing track out of the queue (B-633 b) -----------------------------------
+
+
+def _taken_out_as_it_begins(manager, slot: int) -> None:
+    """A removal takes no track that plays (SlotPlays). One it took is a track
+    the node read playing between the removal's look and its commit — or the
+    next a renderer had armed and moved on to before it was taken back
+    (test_an_armed_next_removed_too_late_plays_out_in_its_turn)."""
+    manager.queue.remove(slot)
+    manager.backend().queue_changed("remove")
 
 
 def _playing_out(tmp_path, renderers, manager, *, tracks: int = 5, slot: int = 2, seconds: float = 30.0,
                  preload: bool = True, events: bool = True, **knobs) -> FakeRenderer:
     """Slot `slot` of a queue plays, its next one armed at the renderer where
-    it takes one (`preload`), and the person removes it from the queue."""
+    it takes one (`preload`), and it is out of the queue."""
     r = renderers(sink=AK_CONNECT_SINK, **knobs)
     if not preload:
         r.faults["SetNextAVTransportURI"] = [602] * 50
@@ -4627,7 +4709,7 @@ def _playing_out(tmp_path, renderers, manager, *, tracks: int = 5, slot: int = 2
         wait_for(lambda: f">Track {slot + 1}<" in r.next_meta, what="the next armed")
     r.stage.rest()
     r.notifying = events
-    assert manager.remove(slot)
+    _taken_out_as_it_begins(manager, slot)
     r.stage.rest()
     return r
 
@@ -4876,7 +4958,7 @@ def test_a_track_removed_as_it_is_handed_over_is_followed_by_what_took_its_place
     before = len(r.called("SetAVTransportURI"))
     assert manager.backend().select(2)
     wait_for(lambda: len(r.called("SetAVTransportURI")) > before, what="the hand-over")
-    assert manager.remove(2)
+    _taken_out_as_it_begins(manager, 2)
     release()
     plays_until(r, lambda: _shown(manager) == "Track 2", seconds=6, what="it plays out")
     _plays_next(r, manager, "Track 3")
@@ -4890,7 +4972,7 @@ def test_a_seek_in_a_removed_opus_stream_loads_it_again_and_not_its_follower(
     manager.store["output.dlna_opus_seek"] = {r.udn.lower(): False}
     _on_renderer(manager, r, [track(tmp_path, k, seconds=30.0 + k) for k in range(1, 5)])
     _playing_at(manager, r, 3)
-    assert manager.remove(1)
+    _taken_out_as_it_begins(manager, 1)
     assert manager.backend().seek(20)
     wait_for(lambda: "ss=20" in r.uri and r.state == "PLAYING", what="reloaded at 20")
     plays_until(r, lambda: _shown(manager) and manager.latest_status["position"] >= 21.5, seconds=5, what="playing on")
@@ -4907,7 +4989,7 @@ def test_a_seek_once_stopped_on_a_removed_opus_stream_starts_what_took_its_place
     manager.store["output.dlna_opus_seek"] = {r.udn.lower(): False}
     _on_renderer(manager, r, [track(tmp_path, k, seconds=30.0 + k) for k in range(1, 5)])
     _playing_at(manager, r, 3)
-    assert manager.remove(1)
+    _taken_out_as_it_begins(manager, 1)
     assert manager.backend().stop()
     r.stage.rest()
     assert manager.backend().seek(20)

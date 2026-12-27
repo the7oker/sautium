@@ -19,6 +19,7 @@ if str(REPO_ROOT / "backend") not in sys.path:
 
 pytest.importorskip("sqlalchemy")
 import media_urls  # noqa: E402
+from playback.base import SlotPlays  # noqa: E402
 from playback.browser_backend import BrowserBackend  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
@@ -132,6 +133,14 @@ def output(monkeypatch):
     made = Output(monkeypatch, [_file(n) for n in range(1, 7)])
     yield made
     made.b._cancel_grace()
+
+
+def _taken_out_as_it_begins(output, slot: int) -> None:
+    """A removal takes no track that plays (SlotPlays): the one way left for
+    it to leave is a word of its tab's heard between the removal's look and
+    its commit."""
+    output.mgr.queue.remove(slot)
+    output.b.queue_changed("remove")
 
 
 def test_a_later_start_ends_the_one_parked_before_it(output):
@@ -271,6 +280,64 @@ def test_a_tab_that_moved_on_while_its_channel_was_down_is_not_taken_back(output
     tab.attach(event="timeupdate", slot=3, at=5.0, epoch=output.b._epoch, media="f3")
     assert [cmd for cmd, *_ in tab.take()] == ["queue"]
     assert output.said() == ("playing", 3, 5.0)
+
+
+def _stays(output, tab, slot) -> None:
+    """The slot is the one that plays, and no removal takes it: the tab is
+    told nothing, the queue and the status stand."""
+    said, held = output.said(), output.mgr.queue.snapshot()
+    with pytest.raises(SlotPlays):
+        output.mgr.remove(slot, held[slot - 1].track_id)
+    assert tab.take() == [] and (output.said(), output.mgr.queue.snapshot()) == (said, held)
+
+
+@pytest.mark.parametrize("slot", [1, 2, 6], ids=["the first", "one amid the queue", "the last"])
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_the_track_a_tab_plays_or_is_paused_on_stays_in_the_queue(output, listens, state, slot):
+    """The owner's rule of 2026-12-27. Till then the tab skipped at once, and
+    out of the queue's last track it started the one before it from 0:00.
+    Its neighbours go, and its number alone moves."""
+    tab = _playing(output, slot=slot)
+    if state == "paused":
+        tab.post("paused", slot, 41.0)
+    _stays(output, tab, slot)
+    if slot < 6:
+        assert output.mgr.remove(slot + 1)
+    if slot > 1:
+        assert output.mgr.remove(slot - 1)
+    at = max(1, slot - 1)
+    assert tab.words() == [] and output.said()[:2] == (state, at)
+    _stays(output, tab, at)
+    assert output.mgr.queue.item_at(at).track_id == f"t{slot}" and listens.rows() == []
+
+
+def test_the_track_a_tab_waits_for_stays_in_the_queue(output):
+    """The track before it ended, and its stream is still to come."""
+    tab, item, media = _ends_into(output)
+    tab.post("advanced", 3, 0.0, media=media)
+    tab.take()
+    _stays(output, tab, 3)
+    assert output.mgr.remove(2)
+    tab.take()
+    _lands(output, item)
+    tab.post("playing", 2, 1.0, media=media)
+    assert tab.words() == [] and output.said() == ("playing", 2, 1.0)
+
+
+@pytest.mark.parametrize("by", ["a Stop", "a track that did not open"])
+def test_the_slot_a_stopped_tab_stood_on_is_removed(output, by):
+    """Nothing plays: the page shows what took its place, and Play starts it."""
+    tab = _playing(output)
+    if by == "a Stop":
+        assert output.b.stop()
+    else:
+        tab.post("error", 2, 41.0)
+    assert output.said()[:2] == ("stopped", 2)
+    assert output.mgr.remove(2, "t2")
+    assert output.said() == ("stopped", 2, 0.0) and output.mgr.latest_status["song"] == "T3"
+    tab.take()
+    assert output.b.play()
+    assert tab.words() == [("load", 2, True, 0.0)]
 
 
 def test_a_tab_that_missed_an_edit_of_the_queue_stands_where_its_track_does(output):
@@ -635,13 +702,14 @@ def test_a_play_after_a_tap_that_waits_for_the_channel_is_of_that_start(output, 
 
 @pytest.mark.parametrize("media", ["f2", "ptok-2.t2"])
 def test_a_tab_whose_track_left_the_queue_is_not_taken_by_its_number(output, media):
-    """Paused on slot 2, its channel down, and slot 2 removed: the number
+    """Paused on slot 2, out of hearing, and slot 2 removed: the number
     names the next track now, which the page then showed over the old one."""
     if media != "f2":
         output.items[1].play = {"kind": "proxy", "token": "tok-2", "lane": True}
     tab = _playing(output, media=media)
     tab.post("paused", 2, 41.0, media=media)
     tab.drop()
+    output.b._grace_expired()
     assert output.mgr.remove(2)
     tab.attach(event="paused", slot=2, at=41.0, epoch=output.b._epoch, media=media)
     (load,) = [d for d in tab.told if d["cmd"] == "load"]
@@ -860,12 +928,12 @@ def test_the_window_keeps_the_bytes_of_what_plays_out(output, monkeypatch):
 
 
 def test_play_of_a_slot_the_tab_holds_again_goes_on_in_it(output):
-    """The paused track removed over a slot whose stream was still coming;
+    """The paused track gone over a slot whose stream was still coming;
     then a page primed with it. Play from another page is a plain "play"."""
     item = _coming(output, 3)
     tab = _playing(output)
     tab.post("paused", 2, 41.0)
-    assert output.mgr.remove(2)
+    _taken_out_as_it_begins(output, 2)
     _lands(output, item)
     page = Tab(output, "tab-2").attach()
     assert ("load", 2, False, 0.0) in page.take()
@@ -1086,7 +1154,7 @@ def test_an_edit_under_the_wait_moves_it_or_starts_what_took_its_place(output):
     assert output.said()[:2] == ("loading", 2)
     assert (tab.told[-1]["at"], tab.told[-1]["holds"]) == (2, media)
     tab.take()
-    assert output.mgr.remove(2)
+    _taken_out_as_it_begins(output, 2)
     assert tab.words() == [("load", 2, True, 0.0)] and output.said() == ("playing", 2, 0.0)
 
 
@@ -1799,7 +1867,8 @@ def test_a_pause_a_phone_did_not_hear_outlives_the_removal_of_its_track(output):
     tab = _playing(output)
     tab.hears = False
     before = output.b._epoch
-    assert output.b.pause() and output.mgr.remove(2)
+    assert output.b.pause()
+    _taken_out_as_it_begins(output, 2)
     assert output.said() == ("paused", 2, 0.0)
     held = tab.post("timeupdate", 2, 41.0, epoch=before)["directive"]
     assert (held["cmd"], held["queue_index"], held["media"], held["play"]) == ("load", 2, "f3", False)

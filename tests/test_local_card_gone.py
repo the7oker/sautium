@@ -23,6 +23,7 @@ if str(REPO_ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "backend"))
 
 pytest.importorskip("sqlalchemy")
+from playback.base import SlotPlays  # noqa: E402
 from playback.local import devices  # noqa: E402
 from playback.local import engine as engine_mod  # noqa: E402
 from playback.local.backend import LocalBackend  # noqa: E402
@@ -567,6 +568,90 @@ def test_the_default_card_that_went_while_nothing_played_is_the_default_no_more(
 
 
 # -- the spot while it is held ------------------------------------------------------------
+
+def _stays(rig, slot):
+    """The slot is the one that plays, and no removal takes it: the card plays
+    on, the queue stands."""
+    held, at, streams = rig.mgr.queue.snapshot(), rig.at(), list(rig.audio.streams)
+    with pytest.raises(SlotPlays):
+        rig.mgr.remove(slot, held[slot - 1].track_id)
+    rig.tick()
+    assert (rig.mgr.queue.snapshot(), rig.at(), rig.audio.streams) == (held, at, streams)
+
+
+@pytest.mark.parametrize("slot", [1, 2, 4], ids=["the first", "one amid the queue", "the last"])
+@pytest.mark.parametrize("state", ["playing", "paused"])
+def test_the_track_the_card_plays_or_is_paused_on_stays_in_the_queue(rig, settle, state, slot):
+    """The owner's rule of 2026-12-27. Till then the engine skipped at once,
+    and out of the queue's last track it started the one before it from 0:00.
+    Its neighbours go, and its number alone moves."""
+    rig.play(slot=slot, at=60.0, seconds=3)
+    if state == "paused":
+        rig.e.post("pause")
+        rig.tick()
+    _stays(rig, slot)
+    assert rig.mgr.remove(slot - 1 if slot > 1 else 2)
+    rig.tick()
+    at = max(1, slot - 1)
+    assert rig.at() == (state, at, 63.0) and rig.st["song"] == f"T{slot}" and rig.opened == [DAC]
+    _stays(rig, at)
+    assert settle() == []
+
+
+def test_the_track_the_card_is_being_opened_for_stays_in_the_queue(rig, monkeypatch):
+    """The engine reads the file it starts, seconds from a sleeping drive: the
+    status still names the track before it. Neither goes, and a track played
+    next goes behind the one that comes."""
+    rig.play(slot=1, seconds=3)
+    refused, read = [], engine_mod._probe
+
+    def slowly(src):
+        for slot in (3, 1):
+            with pytest.raises(SlotPlays):
+                rig.mgr.remove(slot)
+            refused.append(slot)
+        assert rig.mgr.remove(2)
+        assert rig.mgr.append([QueueItem(track_id="t9", media_file_id=9, title="T9", artist="A",
+                                         source={"kind": "file", "path": "/music/9.flac", "format": "FLAC"},
+                                         duration_seconds=LENGTH)], position="next") == 1
+        monkeypatch.setattr(engine_mod, "_probe", read)
+        return read(src)
+    monkeypatch.setattr(engine_mod, "_probe", slowly)
+    rig.e.post("select", item=rig.mgr.queue.item_at(3))
+    rig.tick()
+    rig.tick(4, plays=0.25)
+    assert refused == [3, 1] and rig.at() == ("playing", 2, 1.0) and rig.st["song"] == "T3"
+    assert [it.track_id for it in rig.mgr.queue.snapshot()] == ["t1", "t3", "t9", "t4"]
+    assert rig.mgr.remove(1)                    # the one it left is no more the one that plays
+
+
+def test_the_track_whose_stream_the_card_waits_for_stays_in_the_queue(rig):
+    rig.mgr.queue.item_at(3).play = {"kind": "pending"}
+    rig.e.post("select", item=rig.mgr.queue.item_at(3))
+    rig.tick()
+    assert rig.at()[:2] == ("loading", 3)
+    _stays(rig, 3)
+
+
+@pytest.mark.parametrize("by", ["a Stop", "a track that did not open"])
+def test_the_slot_a_stopped_card_stood_on_is_removed(rig, monkeypatch, by):
+    """Nothing plays: the page shows what took its place, and Play starts it."""
+    if by == "a Stop":
+        rig.play(slot=2, seconds=3)
+        rig.e.post("stop")
+        rig.tick()
+    else:
+        rig.audio.busy = True
+        rig.play(slot=2, seconds=0)
+        rig.audio.busy = False
+    assert rig.at() == ("stopped", 2, 0.0)
+    assert rig.mgr.remove(2)
+    rig.tick()
+    assert rig.at() == ("stopped", 2, 0.0) and rig.st["song"] == "T3"
+    rig.e.post("play")
+    rig.tick()
+    assert (rig.st["state"], rig.st["track_index"], rig.st["song"]) == ("playing", 2, "T3")
+
 
 def _held(rig):
     rig.play(slot=2, at=60.0, seconds=3)

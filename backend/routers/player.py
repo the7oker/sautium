@@ -32,7 +32,7 @@ from ensemble_instruments import present_instruments
 from lrclib import LrclibService
 from playback import queue as queue_mod
 from playback import sessions
-from playback.base import OutputRefused, ReorderPlan, new_id
+from playback.base import OutputRefused, ReorderPlan, SlotPlays, new_id
 from playback.dlna_backend import AnswerRefused, read_answer
 from playback import hqp_link
 from playback.hqp_link import Building, Dropped, NotAnswering
@@ -2335,8 +2335,9 @@ def remove(req: RemoveRequest):
     own entry for it (a gap of HQPlayer's has none). The play_count for the
     removed slot is unaffected —
     tracking records past plays, not pending queue contents. 409 is the
-    slot no longer holding `track_id`; a removal the output refused is a
-    503 in its words (_output_error), the slot still in the queue."""
+    slot no longer holding `track_id`, or, with `reason` playing, the slot
+    that plays: that one stays (SlotPlays). A removal the output refused is
+    a 503 in its words (_output_error), the slot still in the queue."""
     if req.index < 1:
         raise HTTPException(status_code=400, detail="index must be >= 1")
     try:
@@ -3464,7 +3465,8 @@ def _output_refusal(e: Exception) -> tuple[int, str]:
     while HQPlayer builds a setting or takes the connection and says nothing,
     and for a command its link no longer sends (a newer intent came first,
     the output was switched away) — busy, not broken: the UI must not send
-    the owner to the Output picker — 503 when it cannot take it. A backend
+    the owner to the Output picker — and for the slot that plays, which no
+    removal takes (SlotPlays); 503 when it cannot take it. A backend
     detached by the hold that an intent took just before refuses with a
     plain ConnectionError — the hold names it."""
     hold = manager.held
@@ -3472,7 +3474,7 @@ def _output_refusal(e: Exception) -> tuple[int, str]:
         return 409, str(e)
     if hold is not None and isinstance(e, ConnectionError):
         return 409, str(OutputHeld(hold))
-    if isinstance(e, (Building, NotAnswering, Dropped)):
+    if isinstance(e, (Building, NotAnswering, Dropped, SlotPlays)):
         return 409, str(e)
     return 503, str(e)
 
@@ -3485,7 +3487,8 @@ def _output_error(e: Exception, refusal: Optional[tuple[int, str]] = None) -> HT
     committed with its output down (PlaybackManager.replace_queue, B-485)
     is still a refusal, 503 — structured (`output_down`, `queued`): the
     status says the queue that waits, so the page says nothing more, and
-    the assistant says it was queued."""
+    the assistant says it was queued. The slot that plays has its `reason`
+    too (`playing`): the page tells it from a queue that changed."""
     if isinstance(e, NotHere):
         return _not_here(e.why, e.album or None)
     if isinstance(e, OutputDown) and e.queued:
@@ -3493,7 +3496,9 @@ def _output_error(e: Exception, refusal: Optional[tuple[int, str]] = None) -> HT
                              detail={"reason": "output_down", "queued": True, "message": str(e)})
     status, why = refusal or _output_refusal(e)
     said = said_with(e)
-    return HTTPException(status_code=status, detail=f"{why} — {said}" if said else why)
+    words = f"{why} — {said}" if said else why
+    return HTTPException(status_code=status, detail=(
+        {"reason": "playing", "message": words} if isinstance(e, SlotPlays) else words))
 
 
 def _streaming_503(msg: str) -> HTTPException:
