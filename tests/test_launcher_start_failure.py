@@ -7,6 +7,7 @@ says where the log is when the report itself cannot be made."""
 import ast
 import logging
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -147,8 +148,21 @@ def test_a_download_asked_for_in_the_set_up_is_remembered_until_it_starts(data_d
         api_client=types.SimpleNamespace(mb_dump_start=lambda: answers["mb"], lb_dump_start=lambda: answers["lb"]),
         _progress_text=types.SimpleNamespace(configure=lambda text: said.append(text)))
     app._keep_config = lambda: launcher.LauncherApp._keep_config(app)
-    start = launcher.LauncherApp._start_wished_downloads
+    on_tk, askers = queue.SimpleQueue(), []
+    app.ui_call = on_tk.put
+    for ask in ("mb_dump_start", "lb_dump_start"):      # the window waits for neither answer
+        answer = getattr(app.api_client, ask)
+        setattr(app.api_client, ask,
+                lambda answer=answer: (askers.append(threading.current_thread()), answer())[1])
+
+    def start(app):
+        launcher.LauncherApp._start_wished_downloads(app)
+        for thread in [t for t in threading.enumerate() if t.name == "wished-downloads"]:
+            thread.join(10)
+        while not on_tk.empty():
+            on_tk.get()()
     start(app)
+    assert askers and threading.current_thread() not in askers
     assert saved == [] and said == [
         "The music catalogue did not start downloading: 4 GB free, 30 GB needed. Sautium asks again at its next start.",
         "The listening statistics did not start downloading: Sautium's node did not answer. "

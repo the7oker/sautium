@@ -6,9 +6,11 @@ system's word that a network changed, and the Quit button stays in the window.
 Needs customtkinter and a display (Xvfb on Linux), as test_wizard_layout does:
 the lab image has neither."""
 
+import gc
 import json
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -314,3 +316,47 @@ def test_a_restore_looks_for_the_backup_where_this_node_puts_them(app, tmp_path,
     dialog._choose()
     dialog.destroy()
     assert asked == [str(tmp_path / "Sautium" / "backup")]
+
+
+class _Left(tkinter.StringVar):
+    """A closed window's variable, in a ring with it, as a dialog leaves one."""
+    ended_on: list = []
+
+    def __del__(self):
+        self.ended_on.append(threading.current_thread())
+        super().__del__()
+
+
+def test_what_a_closed_window_left_is_collected_on_the_tk_thread_alone(app, monkeypatch):
+    """A worker's collection met such a variable, whose __del__ waits for the
+    Tk thread, while the worker held the import lock and the Tk thread was
+    importing: neither went on (a Mac, 2026-12-27)."""
+    monkeypatch.setattr(_Left, "ended_on", [])
+    alive = []
+
+    def run(one=None):                       # the launcher's own start, without its files and signals
+        monkeypatch.setattr(app.launcher, "LauncherApp", lambda one: app)
+        monkeypatch.setattr(app, "mainloop", lambda: alive.append(gc.isenabled()))
+        app.launcher._run(one, app.launcher.Path(os.environ["XDG_DATA_HOME"]))
+
+    monkeypatch.setattr(app.launcher.logging, "basicConfig", lambda **kw: None)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    try:
+        run()
+        assert alive == [False]
+        gc.collect()
+        dialog = tkinter.Toplevel(app)
+        left = _Left(dialog)
+        left.window, dialog.left = dialog, left
+        dialog.destroy()
+        del left, dialog
+        worker = threading.Thread(target=lambda: [[] for _ in range(3 * gc.get_threshold()[0])].append(None))
+        worker.start()
+        worker.join(10)
+        rubbish = [[] for _ in range(3 * gc.get_threshold()[0])]
+        assert not worker.is_alive() and _Left.ended_on == []
+        app._drain_ui_queue()
+        assert _Left.ended_on == [threading.main_thread()] and rubbish
+        assert gc.get_count()[0] <= gc.get_threshold()[0]
+    finally:
+        gc.enable()
