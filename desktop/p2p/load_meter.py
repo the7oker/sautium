@@ -109,6 +109,12 @@ QUIET_CHANNEL = "sautium_quiet"
 # the music with them
 HOURS_CHANNEL = "sautium_hours"
 
+
+def says_quiet(line: Optional[str]) -> bool:
+    """A pass's line says that the quiet hours hold it — the page puts the
+    way to them beside such a line."""
+    return QUIET_WAIT.partition("{")[0] in (line or "")
+
 _current: Optional["LoadMeter"] = None
 
 

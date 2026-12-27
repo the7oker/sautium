@@ -25964,6 +25964,7 @@
         <button class="btn btn-danger" data-cancel-enrich ${enrichCancelling ? 'disabled' : ''}>${enrichCancelling ? 'Cancelling…' : 'Cancel analysis'}</button>
       </div>
       <div class="action-progress" data-progress-for="enrich">${escapeProfileHtml(enrichCancelling ? 'Finishing the current step… cancel will take effect at the next checkpoint.' : (lib.enrich.progress || 'Analysing…'))}</div>
+      <div class="action-progress" data-enrich-quiet ${lib.enrich.quiet && !enrichCancelling ? '' : 'hidden'}>Change these hours in <button class="btn-link" type="button" data-action="go-quiet">This machine › Quiet hours</button>.</div>
     ` : `
       <div class="btn-row single">
         <button class="btn btn-secondary" data-action="enrich" data-needs-models
@@ -26172,6 +26173,7 @@
           .finally(() => { _rereadWrites -= 1; }));
     });
     onAction('[data-action="go-background"]', () => navigate('more/machine'));
+    onAction('[data-action="go-quiet"]', () => navigate('more/machine'));
     // The line under it follows with the library event the write sends
     onAction('[data-action="toggle-instruments"]', e => {
       _instrumentsWrites += 1;
@@ -26311,6 +26313,8 @@
       if (enrichLine && enrichProgress && enrichLine.textContent !== enrichProgress) {
         enrichLine.textContent = enrichProgress;
       }
+      const enrichQuiet = root.querySelector('[data-enrich-quiet]');
+      if (enrichQuiet) enrichQuiet.hidden = !lib.enrich.quiet;
       _refreshLibraryNumbers(root, lib, scanRunning);
       paintLibraryFolders(lib);
       _refreshEnrichRow(root, 'embeddings', lib.embeddings_done, lib.analysable_tracks);
