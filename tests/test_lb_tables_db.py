@@ -86,6 +86,8 @@ def test_a_count_is_the_sum_over_the_users_and_the_pin_says_what_is_packed(scrat
     for name, rows, listens in (("recordings", 3, 10), ("artists", 2, 12)):
         text = _text(pack, f"{name}.tsv.zst")
         assert pin[name] == {"rows": rows, "listens": listens, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+    with tarfile.open(pack) as tar:             # no hour of the making in it
+        assert {m.mtime for m in tar} == {datetime(2026, 12, 15, 0, 0, 3, tzinfo=timezone.utc).timestamp()}
     notice = _texts(pack)["NOTICE"].decode()
     assert VERSION in notice and "CC0 1.0" in notice and "{" not in notice.replace("{artist MBIDs}", "")
     assert sorted(p.name for p in out.iterdir()) == ["lb_tables.json", pack.name]
