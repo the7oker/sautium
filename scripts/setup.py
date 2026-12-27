@@ -1387,12 +1387,12 @@ def backend_remade() -> bool:
 # While the account's key is one of these a start again loses it: the node
 # holds in memory the one being made, and the one it asks the person about
 KEY_IN_MEMORY = ("deriving", "another_identity")
-KEY_WAIT = ("Your account's key is being made: it takes some minutes, once{took}. Sautium has to start again "
-            "for\nthis, which would cut the key short, so the setup waits for it. Sautium plays and scans meanwhile.")
-KEY_NOW = ("Type now and press Enter to start it again without waiting: the key is then made from the beginning,\n"
-           "and Sautium asks for the account's password to do it.")
-KEY_ASKED = ("The key is made, and it is not the one this node's records name: Sautium asks you about it on its\n"
-             "page (Another identity). Answer there; the setup waits for that.")
+KEY_WAIT = ("Making your account's key takes {took}. Sautium has to restart, and that would lose the key,\n"
+            "so the setup waits.")
+KEY_NOW = ("To restart without waiting, type now and press Enter: Sautium then asks for your password and makes\n"
+           "the key from the start.")
+KEY_ASKED = ("The key is made, but it is not the identity this node had before. Answer the question on Sautium's\n"
+             "page; the setup waits.")
 KEY_MADE = "The key is made."
 
 
@@ -1401,19 +1401,25 @@ def let_the_key_finish() -> None:
     making, minutes of work no start again keeps, is waited for (B-705) — on
     the node's own word, the identity event of its stream — or left at the
     person's: with nobody at the terminal the key alone is waited for, never
-    an answer to the node's question. A node with no such key is not held a
-    moment, and one whose stream ends has nothing left to cut."""
+    an answer to the node's question. The key's file ends the wait whatever
+    the state says: an older node, or one whose database was away, may leave
+    "deriving" behind it. A node with no such key is not held a moment, and
+    one whose stream ends has nothing left to cut."""
     import select
     import threading
     stream = signed_open("/api/events", timeout=90)       # its keepalives come far within
     if stream is None:
         return
     told, tell = os.pipe()
+    laid = ROOT / "data" / "node_identity" / "node_ed25519.key"
 
     def listen() -> None:
         with stream, os.fdopen(tell, "wb", buffering=0) as pipe:
             try:
                 for line in iter(lambda: stream.readline(SMALL_FILE), b""):
+                    if laid.exists():                     # on the stream's own lines, its keepalives too: no polling
+                        pipe.write(b'{"status": "made"}\n')
+                        return
                     if line.startswith(b'data: {"t": "identity"'):
                         pipe.write(json.dumps(json.loads(line[6:])["d"]).encode() + b"\n")
             except (OSError, http.client.HTTPException):
@@ -1428,7 +1434,10 @@ def let_the_key_finish() -> None:
                 typed = sys.stdin.readline()
                 if typed.strip().lower() == "now":
                     return
-                asks = bool(typed)                        # a terminal gone types no more
+                if not typed:                             # a terminal gone answers no question either
+                    asks, held_for = False, KEY_IN_MEMORY[:1]
+                    if status not in (None, *held_for):
+                        return
                 continue
             news = os.read(told, 65536).splitlines()
             was, held = status, json.loads(news[-1]) if news else {}
@@ -1441,7 +1450,7 @@ def let_the_key_finish() -> None:
                 continue
             took = held.get("expected_s")
             say(KEY_ASKED if status == "another_identity" else KEY_WAIT.format(
-                took=f" (about {max(1, round(took / 60))} on this machine)" if isinstance(took, int) else ""))
+                took=f"about {max(2, round(took / 60))} minutes" if isinstance(took, int) else "some minutes"))
             if asks:
                 say(KEY_NOW)
     finally:
@@ -1881,9 +1890,9 @@ def last_screen(m: dict, preset: Optional[str], born: Optional[str] = None) -> N
     if tailnet:
         say(f"  With Tailscale http://{tailnet}:{WEB_PORT}/")
     if keyless:
-        say("  This node has its account already: sign in with its nickname and password.")
-        say("  Password lost? The account has no key yet, so its sign-in page can begin it anew, and your")
-        say(f"                 library stays. It asks for the setup code: {code}")
+        say("  This node has its account: sign in with its nickname and password.")
+        say("  Password lost? The account has no key yet, so you can start over on the sign-in page, and")
+        say(f"                 your library stays. The setup code it asks for: {code}")
     elif code:
         say(f"  Setup code     {code:<32} asked once, when you create your account")
         picture = qr(f"{url}#setup={code}")
@@ -3025,7 +3034,7 @@ def signed_open(path: str, timeout: float):
     opener = urllib.request.build_opener(agent._NoRedirect, urllib.request.ProxyHandler({}))
     try:
         return opener.open(request, timeout=timeout)
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
         return None
 
 
@@ -3157,8 +3166,8 @@ def cmd_status(args) -> int:
     for line in out(run(agent.compose_cmd(ROOT) + ["ps", "--format", "{{.Name}}\t{{.Status}}"])).splitlines():
         say("  " + line)
     if setup_code() and (ROOT / "data" / "node_identity" / "account.json").exists():
-        say("Account: it has no key yet. If its password is lost, the sign-in page begins the account anew, and your "
-            "library stays: it asks for the setup code, in data/node_identity/setup_code.txt.")
+        say("Account: no key yet. Password lost? Start over on the sign-in page, and your library stays: it asks for "
+            "the setup code in data/node_identity/setup_code.txt.")
     say(f"Host agent: {'installed' if (agent.host_dir(ROOT) / 'bin' / 'sautium-host-agent').exists() else 'not installed'}"
         f" · lingering {'on' if lingering() else 'off (updates run only while you are signed in)'}")
     hqp = hqp_held()
@@ -3975,6 +3984,8 @@ def main(argv: List[str]) -> int:
     remove = sub.add_parser("remove", help="take Sautium off this machine")
     remove.add_argument("--data", action="store_true", help="the database, the identity and the backups too")
     args = parser.parse_args(argv)
+    if sys.stdin is None:                      # closed by the caller (`<&-`): nobody at the terminal
+        sys.stdin = open(os.devnull)
     command = {None: cmd_setup, "setup": cmd_setup, "status": cmd_status, "roots": cmd_roots,
                "pair": cmd_pair, "identity": cmd_identity, "update": cmd_update,
                "remove": cmd_remove, "hqplayer": cmd_hqplayer, "power": cmd_power}[args.command]

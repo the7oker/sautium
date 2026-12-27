@@ -1677,7 +1677,8 @@ class _Events:
                 said.asked.set()
                 for word in iter(said.words.get, None):
                     self.chunk(b": keepalive\n\n")
-                    self.chunk(b"data: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
+                    if word:
+                        self.chunk(b"data: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
                 self.wfile.write(b"40\r\ndata: ")        # as a node that goes: cut in the middle of a word
                 self.close_connection = True
 
@@ -1690,6 +1691,10 @@ class _Events:
 
     def say(self, status, **more):
         self.words.put({"status": status, "detail": None, **more})
+
+    def breathe(self):
+        """A keepalive alone: the node has nothing to say."""
+        self.words.put({})
 
     def end(self):
         self.words.put(None)
@@ -1750,9 +1755,9 @@ def test_a_start_that_would_cut_the_accounts_key_waits_for_it(checkout, monkeypa
     started = _waiting(setup.start)
     assert events.asked.wait(20), "the node was started again and nobody asked it for its key"
     events.say("deriving", expected_s=430)
-    said = _said(capsys, "waits for it")
+    said = _said(capsys, "the setup waits")
     assert compose.asked == [] and started.is_alive()
-    assert "it takes some minutes, once (about 7 on this machine)" in said and "Type now" not in said
+    assert "takes about 7 minutes." in said and "type now" not in said
     events.say("made")
     started.join(20)
     assert compose.asked[-1].startswith("up") and not started.is_alive()
@@ -1773,7 +1778,7 @@ def test_the_person_may_go_on_without_the_key(events, terminal, capsys):
     waits = _waiting(setup.let_the_key_finish)
     events.say("deriving")
     said = _said(capsys, setup.KEY_NOW)
-    assert "once. Sautium has to start again" in said                    # the node named no time
+    assert "takes some minutes." in said                                 # the node named no time
     terminal.write("ls\n")
     terminal.flush()
     events.say("deriving")
@@ -1819,10 +1824,75 @@ def test_with_nobody_at_the_terminal_an_answer_is_not_waited_for(events, monkeyp
     monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
     waits = _waiting(setup.let_the_key_finish)
     events.say("deriving")
-    _said(capsys, "waits for it")
+    _said(capsys, "the setup waits")
     events.say("another_identity")
     waits.join(20)
     assert not waits.is_alive() and capsys.readouterr().out == ""
+
+
+def test_the_keys_file_ends_the_wait_whatever_the_state_says(checkout, events, monkeypatch, capsys):
+    """"deriving" outlives the key where nobody moves it on: an older node
+    with P2P off, still running as the new script starts it again, or one
+    whose database was away as the key landed. The setup waited for ever."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    laid = checkout / "data" / "node_identity" / "node_ed25519.key"
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, "the setup waits")
+    events.breathe()
+    waits.join(0.5)
+    assert waits.is_alive()
+    laid.write_text("a key")                              # as it lands, unsaid
+    events.breathe()
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == setup.KEY_MADE + "\n"
+    events.say("deriving")                                # and as it stood before the setup asked
+    waits = _waiting(setup.let_the_key_finish)
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("asked_already", [False, True])
+def test_a_terminal_that_ends_waits_for_no_answer(events, terminal, capsys, asked_already):
+    """Ctrl-D: nobody is there any more to answer, nor to say `now`."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    if asked_already:
+        events.say("another_identity")
+        _said(capsys, setup.KEY_NOW)
+    terminal.write("\x04")
+    terminal.flush()
+    if not asked_already:
+        waits.join(0.5)
+        assert waits.is_alive()                           # the key alone is waited for still
+        events.say("another_identity")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+def test_a_closed_stdin_is_nobody_at_the_terminal(monkeypatch):
+    """`./sautium update <&-`: Python has no stdin at all then."""
+    asked = []
+    monkeypatch.setattr(setup.sys, "stdin", None)
+    monkeypatch.setattr(setup, "cmd_update", lambda args: asked.append(sys.stdin.isatty()) or 0)
+    assert setup.main(["update"]) == 0 and asked == [False]
+    sys.stdin.close()
+
+
+def test_an_answer_that_is_not_http_is_no_answer(checkout, monkeypatch):
+    import socket
+    (checkout / "data" / "node_identity" / ".api_secret").write_text("the-nodes-secret\n")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setattr(setup, "NODE_API", f"http://127.0.0.1:{server.getsockname()[1]}")
+
+        def answer():
+            with server.accept()[0] as peer:
+                peer.recv(4096)
+                peer.sendall(b"SSH-2.0-something else\r\n")
+        other = _waiting(answer)
+        setup.let_the_key_finish()
+        other.join(20)
 
 
 def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, monkeypatch, capsys):
@@ -3559,7 +3629,7 @@ def test_status_says_what_is_there_and_changes_nothing(installed, monkeypatch, c
     (identity / "setup_code.txt").write_text("ABCD-EFGH\n")
     assert setup.main(["status"]) == 0
     said = capsys.readouterr().out
-    assert "Account: it has no key yet." in said and "in data/node_identity/setup_code.txt" in said
+    assert "Account: no key yet." in said and "in data/node_identity/setup_code.txt" in said
     assert "ABCD" not in said
     assert sorted(p.name for p in (installed.root / "host").iterdir()) == before
     asked = [" ".join(a) for a in installed.asked]
@@ -4101,9 +4171,9 @@ def test_the_last_screen_tells_an_account_without_its_key_from_no_account(checko
     assert "Setup code ABCD-EFGH asked once, when you create your account" in said() and len(drawn) == 1
     (identity / "account.json").write_text('{"username": "owner", "pubkey": null}')
     keyless = said()
-    assert "This node has its account already: sign in with its nickname and password." in keyless
-    assert ("Password lost? The account has no key yet, so its sign-in page can begin it anew, and your library "
-            "stays. It asks for the setup code: ABCD-EFGH") in keyless
+    assert "This node has its account: sign in with its nickname and password." in keyless
+    assert ("Password lost? The account has no key yet, so you can start over on the sign-in page, and your library "
+            "stays. The setup code it asks for: ABCD-EFGH") in keyless
     assert "create your account" not in keyless and "#setup=" not in keyless and len(drawn) == 1
     (identity / "setup_code.txt").unlink()                             # its key is there
     assert "Password lost?" not in said()
