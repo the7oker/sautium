@@ -86,6 +86,7 @@ def junctions(monkeypatch):
         os.symlink(target, link)
 
     monkeypatch.setattr(pg_path, "_short", lambda path: path)
+    monkeypatch.setattr(pg_path, "_own_folder", lambda folder: folder.mkdir(mode=0o700))
     monkeypatch.setitem(__import__("sys").modules, "_winapi", types.SimpleNamespace(CreateJunction=create))
     return made
 
@@ -153,10 +154,20 @@ def test_a_junction_of_no_use_is_replaced(node, junctions, monkeypatch, trouble)
     assert again != held and len(junctions) == 2
 
 
+def test_the_junctions_folder_names_the_account_itself():
+    """A start with an administrator's full rights makes what the
+    Administrators own, and PostgreSQL's programs lay those rights down: with
+    the owner in the account's place no database was made (Windows Sandbox,
+    0.3.23, 2026-12-27)."""
+    assert pg_path._only("S-1-5-21-1-2-3-1001") == (
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-5-21-1-2-3-1001)")
+
+
 def test_a_folder_with_no_such_name_is_said_before_any_download(node, monkeypatch):
     def refused(target, link):
         raise OSError(1, "Incorrect function")
     monkeypatch.setattr(pg_path, "_short", lambda path: path)
+    monkeypatch.setattr(pg_path, "_own_folder", lambda folder: folder.mkdir(mode=0o700))
     monkeypatch.setitem(__import__("sys").modules, "_winapi", types.SimpleNamespace(CreateJunction=refused))
     monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("downloaded"))
     monkeypatch.setattr(downloads, "fetch", lambda *a, **k: pytest.fail("downloaded"))

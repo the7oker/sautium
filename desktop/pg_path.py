@@ -77,11 +77,80 @@ def _junction(target: Path) -> Path:
             why = str(e)
         logger.warning("The junction to %s an earlier start made is of no use (%s): another is made", target, why)
     import _winapi
-    # 0o700: this account and the administrators alone (CPython since 3.12.4)
     folder = Path(os.environ["PROGRAMDATA"]) / f"Sautium-{secrets.token_hex(8)}"
-    folder.mkdir(mode=0o700)
+    _own_folder(folder)
     link = folder / "data"
     _winapi.CreateJunction(str(target), str(link))
     record.write_text(str(link), encoding="utf-8")
     logger.info("The disk keeps no short names: PostgreSQL's programs reach %s by %s", target, link)
     return link
+
+
+def _own_folder(folder: Path) -> None:
+    """A new folder for this account, the administrators and the system alone.
+
+    The account by its own name, never as the folder's owner (which is what
+    `mkdir(mode=0o700)` writes): what a start with an administrator's full
+    rights makes is owned by the Administrators, and PostgreSQL's programs
+    lay those rights down before they look at a path — initdb then found "data"
+    neither there nor to be made ("File exists", 2026-12-27). So the next
+    start without them may use it too."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Attributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            _only(_account()), 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        private = Attributes(ctypes.sizeof(Attributes), descriptor, False)
+        if not kernel32.CreateDirectoryW(str(folder), ctypes.byref(private)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _only(account: str) -> str:
+    """A folder's access list in Windows' own words: all rights to the system,
+    the administrators and `account`, for what is made in it too, and nothing
+    taken from the folder above."""
+    return "D:P" + "".join(f"(A;OICI;FA;;;{who})" for who in ("SY", "BA", account))
+
+
+def _account() -> str:
+    """The SID of the account this process runs as."""
+    import ctypes
+    from ctypes import wintypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    token, size, said = wintypes.HANDLE(), wintypes.DWORD(), ctypes.c_void_p()
+    query, user = 0x0008, 1                             # TOKEN_QUERY, TokenUser
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), query, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        advapi32.GetTokenInformation(token, user, None, 0, ctypes.byref(size))
+        held = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, user, held, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        sid = ctypes.c_void_p.from_buffer(held)         # TOKEN_USER begins with the SID's address
+        if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(said)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(token)
+    try:
+        return ctypes.wstring_at(said.value)
+    finally:
+        kernel32.LocalFree(said)

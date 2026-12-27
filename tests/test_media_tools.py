@@ -305,6 +305,21 @@ def test_node_comes_from_nodejs_orgs_tarball_on_a_mac(mac, monkeypatch):
     assert utils.get_npm_executable() == node / "bin" / "npm"
 
 
+def test_node_is_unpacked_in_a_folder_whose_access_every_later_start_has(mac, monkeypatch):
+    """tempfile's folder is its owner's alone, and on Windows a start as
+    administrator makes the Administrators the owner: node/ moved out of it
+    was closed to every ordinary start after. One a cut start left goes."""
+    monkeypatch.setattr(utils, "detect_node_version", lambda: None)
+    monkeypatch.setattr(db_init.platform, "machine", lambda: "arm64")
+    _pin(monkeypatch, "node-macos-arm64", _tar(mac.tmp / "node.tar.xz", {"node-v22.23.2-darwin-arm64/bin/node": "#!/bin/sh\n"}))
+    left = mac.tree / "_node_unpacked" / "node-v1-left"
+    left.mkdir(parents=True)
+    import tempfile
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **k: pytest.fail("a folder of tempfile's"))
+    assert db_init.install_node(lambda said: None)
+    assert sorted(p.name for p in mac.tree.iterdir()) == ["node"]
+
+
 def test_the_backend_finds_the_node_the_launcher_unpacked_on_no_path_of_its_own(tmp_path, monkeypatch):
     """nodejs.org's Windows zip puts node.exe at <root>/node's top, on no PATH
     the backend has: its AI screens ask desktop/utils as the wizard does, so a

@@ -500,7 +500,7 @@ def generate_env_file(config: dict, env_path: Path) -> None:
         f"P2P_IDENTITY_DIR={identity_dir}",
         f"P2P_LISTEN_PORT={config.get('p2p', {}).get('listen_port', 0)}",
         "",
-        "# Node backups (Settings > Library > Backup) and the PostgreSQL client",
+        "# Node backups (More > Profile > Backup) and the PostgreSQL client",
         "# tools that write them — the bin dir the launcher runs the cluster from.",
         f"BACKUP_DIR={get_data_dir() / 'backup'}",
         f"EXPORT_DIR={get_data_dir() / 'export'}",
