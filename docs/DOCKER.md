@@ -185,7 +185,12 @@ the node's identity folder: `data/node_identity` (under
 and with or without its hyphen (the last screen of `./sautium` shows it, with a QR that carries it);
 past five wrong tries the form waits out a growing delay, and the code stays the same. The form's
 optional email, once verified, gives the node its network identity at once — the only way to one
-on a Nano node, which never earns it by computing. The code dies with the account's creation. To
+on a Nano node, which never earns it by computing. The code dies when the account's key is there, some
+minutes after the account (since 2026-12-27). **A password lost before that costs the account alone**: the
+sign-in page, "Finish your identity" and Profile offer to begin the account anew with this code, and the
+library, its analysis, the history, the settings and the music folders stay. Starting the node again cuts
+the key being made, and its password is then asked once more: `./sautium` waits for the key before a step
+that would (type `now` to go on without it); `docker compose` does not. To
 start over, stop the stack, move that folder aside and start it again: the
 node writes a new code. Keep the folder: it opens this node's backups. A node whose database names the key it signed with —
 every node that started with one — then asks for that identity's nickname and
