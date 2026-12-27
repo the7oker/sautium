@@ -255,6 +255,27 @@ def test_a_wheel_a_break_cut_short_is_laid_again_whole_and_the_laid_one_is_not(s
     assert (folder / "beta" / "__init__.py").read_text() == "B = 2\n"
 
 
+def test_each_wheel_gets_the_folders_access_before_it_is_moved_in(stand, monkeypatch):
+    """On Windows pip leaves a wheel its owner's alone, the Administrators'
+    after a start as administrator: no ordinary start could import it (B-714)."""
+    opened = []
+    monkeypatch.setattr(ml_stack, "_open_to_the_account",
+                        lambda laid: opened.append(sorted(p.name for p in laid.iterdir() if "." not in p.name)))
+    assert stand.run()["phase"] == "done"
+    assert opened == [["alpha"], ["beta"]]
+
+
+@pytest.mark.parametrize("platform, code", [("win32", 0), ("win32", 5), ("linux", 0)])
+def test_the_access_is_windows_own_word(monkeypatch, caplog, platform, code):
+    ran = []
+    monkeypatch.setattr(ml_stack, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(ml_stack, "subprocess", SimpleNamespace(
+        CREATE_NO_WINDOW=1, run=lambda cmd, **how: ran.append(cmd) or SimpleNamespace(returncode=code)))
+    ml_stack._open_to_the_account(Path("ml/tmp"))
+    assert ran == ([["icacls", str(Path("ml/tmp")), "/reset", "/T", "/C", "/Q"]] if platform == "win32" else [])
+    assert ("may not read the packages" in caplog.text) == bool(code)       # said, and the install goes on
+
+
 def test_the_download_goes_on_while_hqplayer_plays_and_the_unpack_waits_for_a_pause(stand):
     stand.music.set(True)
     assert ml_stack.start()

@@ -11818,15 +11818,16 @@
       hqpRow.hidden = out.type !== 'hqplayer';
       this.el.querySelector('#outputHint').textContent = out.label || '';
     },
-    // "Offline databases" is drawn only where this machine is offered them
-    // (dumpsOffered): at once from the answer the page holds, then from the
-    // node's own — read at the drawer's build and again at each open, for a
+    // "Offline databases" is dimmed where this machine is not offered them
+    // (dumpsOffered), and leads to its page all the same, which says why (the
+    // owner, 2026-12-27: a missing tile left an empty cell and no word): at
+    // once from the answer the page holds, then from the node's own — read at the drawer's build and again at each open, for a
     // dump loaded or removed meanwhile. The databases' own answer, never the
     // hardware profile's: what the models are, or will be, moves no tile (B-556).
     async _syncDatabasesTile(fresh) {
       const tile = this.el.querySelector('[data-go="more/databases"]');
-      tile.hidden = !dumpsOffered();
-      tile.hidden = !dumpsOffered(await nodeDatabases(fresh));
+      tile.classList.toggle('is-not-here', !dumpsOffered());
+      tile.classList.toggle('is-not-here', !dumpsOffered(await nodeDatabases(fresh)));
     },
     // The hardware answer names the board, read at the same moments
     async _readHardware(fresh) {
