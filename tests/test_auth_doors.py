@@ -581,6 +581,7 @@ def test_a_fresh_node_is_set_up_only_with_the_code_it_wrote_at_its_start(fresh_n
     with pytest.raises(device_auth.AccountExists):
         asyncio.run(device_auth.create_account("other", "a password amber lanterns ford", code))
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(device_auth, "_key_arrived", lambda pubkey: None)
     births.finish()
     assert not path.exists() and (fresh_node / "node_ed25519.key").exists()
@@ -2070,6 +2071,7 @@ def test_the_setup_takes_an_empty_password_as_a_random_key_at_once(fresh_node, b
     arrived = []
     monkeypatch.setattr(device_auth, "_key_arrived", arrived.append)
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(p2p_router, "_publish_identity_state", lambda state: None)
     device_auth.prepare_setup()
     made = asyncio.run(device_auth.create_account("owner", "", device_auth._setup_code))

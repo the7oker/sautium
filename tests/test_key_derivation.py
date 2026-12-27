@@ -78,6 +78,7 @@ def test_the_launcher_and_a_docker_node_make_one_key_from_one_password(tmp_path,
     monkeypatch.setattr(device_auth, "_identity_dir", lambda: docker)
     monkeypatch.setattr(device_auth, "_holds_identity", lambda pubkey=None: False)
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(device_auth, "_key_arrived", lambda pubkey: made.setdefault("docker", pubkey))
     account = ni.new_account("owner", unicodedata.normalize("NFD", PASSWORD), source="form")
     ni.write_account(docker, account)
@@ -271,6 +272,7 @@ def unborn(tmp_path, births, monkeypatch):
     monkeypatch.setattr(device_auth, "_expected_pubkey",
                         lambda: ni.pubkey_on_disk(tmp_path) if (tmp_path / "node_ed25519.key").exists() else None)
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(device_auth, "launcher_mode", lambda: False)
     monkeypatch.setattr(device_auth, "_held", None)
     said, arrived = [], []
@@ -307,6 +309,7 @@ def test_a_key_the_launcher_made_is_followed_once(tmp_path, monkeypatch):
     arrived = []
     monkeypatch.setattr(device_auth, "_expected_pubkey", lambda: key["pub"])
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(device_auth, "_key_arrived", arrived.append)
     monkeypatch.setattr(device_auth, "_followed", None)
     device_auth._born_elsewhere()                      # the listener's first connect: no key yet
