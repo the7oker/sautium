@@ -192,6 +192,9 @@ class _Elsewhere:
     def start_slot(self) -> None:
         return None
 
+    def live_start(self) -> None:
+        return None
+
     def queue_replace(self, items, *, play, start=None) -> list:
         return list(items)
 

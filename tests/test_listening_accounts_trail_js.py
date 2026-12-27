@@ -86,6 +86,7 @@ function page({ tasks, lastfm = false }) {
     escapeHtml: s => String(s ?? ''), escapeProfileHtml: s => String(s ?? ''), countryName: () => '',
     PROFILE_ICONS: new Proxy({}, { get: () => '' }), identityCodeHTML: () => '',
     emailRowHTML: () => '<div class="form-row" data-row="email" data-guide="verify_email"></div>',
+    accountAnewRowHTML: () => '',
     sectionFrame: (root, title, { head }) => {
       root.innerHTML = `<div class="screen">${head}<div class="body"></div></div>`;
       return root.querySelector('.body');
