@@ -14516,7 +14516,8 @@
     ab.soundSeq = said.seq;
     const snd = ab.sounding = said.sounding;
     if (!snd || !snd.which) { ab.sound = null; return; }
-    if (!ab.sound || ab.sound.play !== snd.play) ab.sound = { ...snd, share: 0 };
+    // the same play said again: its moment is a truer one, what was drawn stays
+    ab.sound = { ...snd, share: ab.sound && ab.sound.play === snd.play ? ab.sound.share : 0 };
     if (!ab.heard.includes(snd.which)) ab.heard.push(snd.which);
   }
 

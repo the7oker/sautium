@@ -1719,8 +1719,9 @@ the owner's design.
   HQPlayer's Status position is no substitute: on 6.3.3 it moves in 0.04 s
   steps and read 0.0 at every pause of the lab run. The resume waits for
   the meter's first frame (the build's end). The onset and the end are a
-  frame's own time in its read plus Status's `output_delay` for the
-  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM, the spread between plays
+  frame's own time in its read (since 2026-12-28 the onset of a play begun
+  with no lead is read off its first 0.5 s of frames: below) plus Status's
+  `output_delay` for the filter — to σ 12–23 ms in PCM, ~0.1 s in SDM, the spread between plays
   and never the distance from the truth (see below: `output_delay` is a
   reckoned figure); a read the reader came to
   late reads late (a check long: since AB-3 a pair round uncounted), and
@@ -1743,19 +1744,66 @@ the owner's design.
   adapter, 1.000 s and the filter's own (1.001315 s, 3.229092 s). Against
   the capture's own clock (PCM 16x, engines 6.3.3 and 6.4.2, a network
   adapter into a loopback device) the sound left about 0.4 s after the
-  moment the sitting reckons for a resumed fragment and about 0.1 s after
-  it for one begun with no lead, whose first frame reaches the meter about
-  0.3 s late (HQPlayer fills its buffers at a Play). What another way to
-  the DAC adds or takes is not measured. An error that is the way's own is the same for every
+  moment the sitting reckons for a resumed fragment and, until 2026-12-28,
+  about 0.1 s after it for one begun with no lead, whose first frame
+  reaches the meter about 0.3 s late (HQPlayer fills its buffers at a
+  Play). What another way to the DAC adds or takes is not measured. An error that is the way's own is the same for every
   filter, so it falls out of the silence between two fragments; it moves
   the sheet's bar, and the first silence after a tap. No fragment is cut
   by it: a fragment's end is the meter's quiet and Status stopped, never a
   reckoned moment (in those captures at least 1.3 s after the sound was
   out on 6.4.2; on 6.3.3, for a short filter, 0.04–0.09 s).
+- **At a play's start Status may say another filter's `output_delay`**
+  (2026-12-28, AB-DELAY-1, the lab's Status series read again). A filter
+  changed over a running stream (engine 6.2.4, 7 of 7 changes): the
+  answers name the new filter and its rate at once and give the delay of
+  the filter before beside them for up to 0.76 s; `track_serial` does not
+  move. After a Stop and a Play (6.2.4, and ~170 plays of 6.3.3): a delay of 0
+  first, beside the old name and then the new one, for up to 1.7 s of a
+  long build, then the filter's own, there by the first sound on the meter
+  in each of 50 plays begun with no lead. So the delay comes last, and no
+  field of an answer (name, rate, serial) says it has come. On engine
+  6.5.0 (Linux arm64, ALSA; 2026-12-27) the bar of a filter whose own
+  delay is ~1.0 s ran 3.0 s behind its sound in every play, beside 0.7 s
+  for the other filter's: a delay near 3.27 s taken
+  once, at its warm-up. No Status series of 6.5.0 with a change of filter
+  exists, so that it keeps the old delay after a Stop too is an inference.
+- **A play's delay is what Status says last of it** (since 2026-12-28,
+  AB-DELAY-1; until then the first answer after the first frame stood for
+  the whole sitting, a 0 too). Status is asked at the meter's reads, 0.1 s
+  apart at least, from the play's first frame until its sound has left the
+  output, then each second; an answer counts that names the filter set,
+  gives a delay over 0 and is not of a stopped HQPlayer, and the last one
+  stands, its output rate with it. A play heard goes by the sitting's
+  figure until its own answers differ: the bar's moment is then said again
+  for the same `play` and the page follows it (never back), and the filter's
+  `d`, `r`, `tail` and rate are corrected for every play after. The pair's
+  check of a silence is made at the play's end, with the play's own delay:
+  a round that ran by a wrong one is a slip and does not count. The passage
+  learned, with no figure yet, says nothing sounding until its first
+  answer. A warm-up with no such answer is played again, three times in
+  all; then a candidate leaves with the timing's reason ("late"), and
+  without their own filter's the sitting ends in the words an HQPlayer 5
+  gets. `gap_first_s`, `gap_second_s` and `silence_s` of rows written
+  before may be off by the error of a delay; nothing reads them back into
+  a decision (the backup's merge copies them).
+- **A play begun with no lead is timed by its frames' pace** (since
+  2026-12-28, AB-DELAY-1): its onset is the earliest its first 0.5 s of
+  frames agree on, each its own time less its place after the first, for
+  its first frame is 0.27–0.39 s late (each of 92 such plays, PCM and SDM,
+  6.3.3 and 6.4.2). Against the captures (a network adapter) the reckoned
+  moment is then early by 0.42–0.46 s for a Play as it is for a resume
+  (0.40–0.54 s), where it was 0.06–0.14; and the chain's silence, said
+  0.27 s too long in PCM and 0.47 s in SDM, is 0.05 s short and 0.11 s long of
+  the captured (medians). A resume's onset stays its first frame's own time: the lead
+  plays that stretch out before the music (0.02–0.06 s of difference).
+  What is left is the way from HQPlayer's output to the DAC, another on
+  each output and unmeasured on ALSA.
 - **The sheet's bar** (since 2026-12-26, AB-BAR-1): each fragment heard has
   a number and the moment its sound leaves the output on the sitting's
   clock (`sounding`: `play`, `at_s`, `length_s`), said when its first
-  sound shows on the meter, in the hold's progress on the status stream
+  sound shows on the meter (and again where its delay is corrected), in
+  the hold's progress on the status stream
   and in the view, each with that clock's time as it is made (`clock_s`).
   The page bounds the distance between the two clocks by when each reading
   was asked for and came, so the bar needs no answer to start, a slow link

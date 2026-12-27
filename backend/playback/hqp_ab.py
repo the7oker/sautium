@@ -93,6 +93,12 @@ and keeps the person's answers.
   on the sitting's clock (`sounding`); the status and the view each say it
   with that clock's time when they are made, so the page sets its bar by the
   sound, whenever and however late it reads either.
+- **A play's output delay is what Status says last of it** (AB-DELAY-1,
+  2026-12-28): at a play's start Status may give the delay of the filter
+  before, or 0, so Status is asked until the sound is out (_play_out) and
+  what the play goes by follows its answers — the bar at once, the silence
+  and its check at the play's end. A warm-up a lag outlasts is corrected by
+  the filter's first play heard (_mend).
 - **Replays on demand** (AB-3): while a step waits for its answer, either
   side or both is played again — the pair's at the round's P at least, the
   chain's unaligned — as often as the
@@ -200,7 +206,7 @@ WARM_S = 1.0
 # own gap between runs of sound
 QUIET_S = hqp_meter.RUN_GAP_S
 # Deadlines of an event that does not come: HQPlayer building (Play to its
-# first frame), a sound after the resume, a tail, Status naming a delay
+# first frame), a sound after the resume, a tail
 FIRST_FRAME_S = 90.0
 # Their own filter HQPlayer does not play, or does not start within the
 # benchmark's build limit, at the sitting's setting: nothing can be compared
@@ -211,8 +217,14 @@ OWN_SLOW_START = ("Your filter, {name}, took over a minute to start at this sett
 
 SOUND_S = 15.0
 END_S = 90.0
-DELAY_S = 15.0
 STATUS_TICK_S = 0.25
+# Between two asks of what Status says of a play while its sound is on the way
+# to the output, at the meter's reads (_play_out): the pace of the lab's records
+TOLD_S = 0.1
+# Of a play begun with no lead, the stretch its first sound's time is read
+# over (_paced): HQPlayer fills its buffers at a start, so the first ~0.3 s of
+# the source reach the meter at once, the first frame late by that much
+PACE_S = 0.5
 # How long the sitting's own link waits on one answer before it asks again on
 # a new connection — but for the Pause sent at Play's answer, which HQPlayer
 # answers only once the build is over: that one waits FIRST_FRAME_S, the
@@ -229,6 +241,8 @@ SLIP_STEP_S = 0.1
 # gives the output back: it never holds listening hostage
 IDLE_S = 20 * 60
 _DB_EPS = 0.05
+# A play HQPlayer's Status said no output delay of (HQPlayer 5's has none)
+NO_DELAY = "HQPlayer did not report its output delay (HQPlayer 6 does)"
 # A HQPlayer whose pause never takes hold before the music — the first filter's
 # every warm-up try, or every try of the test's first step, by the mark: the
 # cause is HQPlayer's, not a filter's (AB-2 §13 Q8)
@@ -954,9 +968,11 @@ class Sitting:
         manager.update_hold(phase=self.phase, seq=self.seq, **self._sounds_when())
 
     def _sounds(self, which: Optional[str], out_onset: float) -> None:
-        """A fragment's sound shown on the meter: said once, with when it
-        leaves the output."""
-        self.plays += 1
+        """A fragment's sound shown on the meter, said with when it leaves
+        the output — and again, the same play, where Status says a truer
+        output delay than the one it was reckoned by (_play_out)."""
+        if not (self.sounding and self.sounding["which"]):
+            self.plays += 1
         self.sounding = {"which": which, "play": self.plays, "at_s": round(out_onset, 3),
                          "length_s": self.length_s}
         self._publish()
@@ -1487,7 +1503,8 @@ class Sitting:
                     try:
                         played = self._fragment(name, None, warm=True, since=ended)
                         break
-                    except _WarmLate:
+                    except _WarmLate as e:
+                        untold = e.cause == "untold"
                         ended = time.monotonic()
                     except _FilterRefused as e:
                         if not (leaving and self._refused_now(e)):
@@ -1501,14 +1518,15 @@ class Sitting:
                         ended = self._settle_on_own(time.monotonic())
                         break
                 else:
-                    if not self._held:
+                    if not self._held and not untold:
                         raise Refused(NEVER_HOLDS)
                     if name == self.yours and name in self.timings:
                         self._own_again = False     # its re-measure: the first timing stands
                         self.warmed = (i, len(names))
                         continue
                     if name == self.yours:
-                        raise Refused("HQPlayer's timing kept missing your filter here, so it cannot "
+                        raise Refused(NO_DELAY if untold else
+                                      "HQPlayer's timing kept missing your filter here, so it cannot "
                                       "be compared")
                     self._leave("late", name)
                     ended = self._settle_on_own(ended)   # its rate unknown: the next pays no switch
@@ -2070,10 +2088,8 @@ class Sitting:
         start = max(paused, first) - began
         late = False
         if warm:
-            d, rate = self._delay()
             resume = time.monotonic()
         else:
-            d, rate = timing.d, timing.rate
             resume = anchor + silence_s - (lead + timing.r)
             late = began + start > resume
             if late:
@@ -2096,23 +2112,26 @@ class Sitting:
         if before is not None:
             self._not_held(name, before, warm, anchor, resume, silence_s)
         self._held = True
-        onset = self._wait(lambda: self._onset(resumed), SOUND_S + lead, "sound of the passage")
-        out_onset = onset + d
-        gap, missed = None, False
-        if not warm:
-            gap = out_onset - anchor
-            missed = late or abs(gap - silence_s) > self.tolerance
-            self.fragments.append({"anchor": anchor, "resume": resume, "out_onset": out_onset,
-                                   "silence_s": silence_s, "slipped": missed})
-            self._sounds(label, out_onset)
-            if missed and not late:     # a late one's silence is long by its lateness, not a second slip
-                self._slip(name, "check", r=out_onset - resumed - lead)
-        last, ended = self._end()
-        end_out = last + d
-        self.sounding = None
+        fragment = {"anchor": anchor, "resume": resume, "out_onset": None, "silence_s": silence_s, "slipped": late}
+
+        def heard(onset: float, d: float) -> None:
+            if fragment["out_onset"] is None:
+                self.fragments.append(fragment)
+            fragment["out_onset"] = onset + d
+            self._sounds(label, onset + d)
+        onset, d, rate, last, ended = self._play_out(
+            name, timing, lambda over: self._onset(resumed), None if warm else heard)
+        out_onset, end_out = onset + d, last + d
         t = search.Timing(d=d, start=start, r=out_onset - resumed - lead,
                           tail=max(ended - end_out, 0.0), rate=rate)
-        return Played(out_onset, end_out, ended, t, gap=gap, slipped=missed)
+        if warm:
+            return Played(out_onset, end_out, ended, t)
+        self._mend(name, t)
+        gap = out_onset - anchor
+        fragment["slipped"] = late or abs(gap - silence_s) > self.tolerance
+        if fragment["slipped"] and not late:    # a late one's silence is long by its lateness, not a second slip
+            self._slip(name, "check", r=t.r)
+        return Played(out_onset, end_out, ended, t, gap=gap, slipped=fragment["slipped"])
 
     def _unaligned(self, name: str, timing: Optional[search.Timing], anchor: Optional[float],
                    label: Optional[str], began: float, played_at: float, *, warm: bool,
@@ -2128,36 +2147,106 @@ class Sitting:
         held in the music it starts the passage late), and the lead costs
         more than the zeros the pause skips. A play with no `timing` yet —
         the warm-up's, or the passage learned before one — measures the
-        filter's start (the cap), output delay and rate."""
+        filter's start (the cap), output delay and rate. With no lead the
+        first frame of its sound is no onset (_paced)."""
         link = self.link
         self.sounding = None if warm else {"which": None}
         self._publish()
         if not link("play"):
             raise Refused(f"HQPlayer did not play the passage ({link.refusal()})")
         first = self._first(name, played_at, timing is None)
-        d, rate = self._delay() if timing is None else (timing.d, timing.rate)
-        onset = self._wait(lambda: self._onset(played_at), SOUND_S + self.lead_s, "sound of the passage")
-        out_onset = onset + d
-        gap = None
-        if not warm:
-            gap = out_onset - anchor
-            self.fragments.append({"anchor": anchor, "resume": None, "out_onset": out_onset,
-                                   "silence_s": None, "slipped": False})
+        fragment = {"anchor": anchor, "resume": None, "out_onset": None, "silence_s": None, "slipped": False}
+        gaps, longest = list(self.gaps), self.longest or 0.0
+
+        def heard(onset: float, d: float) -> None:
+            if fragment["out_onset"] is None:
+                self.fragments.append(fragment)
+            fragment["out_onset"] = onset + d
             if kept:
                 # the pair's learn play (`kept` False) is no silence of its
                 # record: the row's silence_s is the pair's longest P
-                self.gaps.append(round(gap, 2))
-                self.longest = max(self.longest or 0.0, gap)
+                gap = onset + d - anchor
+                self.gaps, self.longest = gaps + [round(gap, 2)], max(longest, gap)
                 self._note_row(silence_s=self.longest)
-            self._sounds(label, out_onset)
-        last, ended = self._end()
-        end_out = last + d
+            self._sounds(label, onset + d)
+        onset, d, rate, last, ended = self._play_out(
+            name, timing, lambda over: self._paced(played_at, over), None if warm else heard)
+        out_onset, end_out = onset + d, last + d
+        # `r`, a resume's way to the output, is the pair's: no chain play resumes
+        t = search.Timing(d=d, start=max(first - began, 0.0), r=0.0, tail=max(ended - end_out, 0.0), rate=rate)
+        if timing is not None:
+            # `r` of a pair's passage learned again, after its warm-ups
+            self._mend(name, replace(t, r=timing.r + d - timing.d if timing.r else 0.0))
+        return Played(out_onset, end_out, ended, t, gap=None if warm else out_onset - anchor)
+
+    def _play_out(self, name: str, timing: Optional[search.Timing], begun: Callable[[bool], Optional[float]],
+                  heard: Optional[Callable[[float, float], None]]) -> Tuple[float, float, int, float, float]:
+        """`name`'s play from its first frame (its resume) to its end: when
+        its sound began on the meter (`begun`, None until the frames say;
+        asked with True once the play is over), its output delay and output
+        rate, its last sounding frame's own time and when its end showed
+        (_end). The delay is what Status says last of the play: at a start
+        it may say another or none (_told), and no field of an answer tells
+        such a figure from the filter's own — so Status is asked as the
+        meter reads on (TOLD_S) until the sound has left the output, then at
+        every second, and the last word stands. Until the play says one the
+        sitting's own figure does (`timing`); with neither, it has none yet.
+        `heard` is told the beginning and the delay the play goes by as soon
+        as both are known, and again where the delay changes."""
+        from hqplayer_client import PlaybackState
+        said = None if timing is None else (timing.d, timing.rate)
+        onset = by = None
+        unheard = "HQPlayer's meter showed no sound of the passage"
+        deadline = time.monotonic() + SOUND_S + self.lead_s
+
+        def tell(over: bool = False) -> None:
+            nonlocal onset, by
+            if onset is None:
+                with self._cv:
+                    onset = begun(over)
+                if onset is None and (over or time.monotonic() > deadline):
+                    raise Refused(unheard)
+            if onset is not None and said is not None and said[0] != by:
+                by = said[0]
+                if heard is not None:
+                    heard(onset, by)
+
+        def told(status) -> bool:
+            nonlocal said
+            said = self._told(status, name) or said
+            tell()
+            return ((status is None or status.state != PlaybackState.STOPPED)
+                    and (by is None or time.monotonic() < onset + by))
+        last, ended = self._end(told=told)
+        tell(over=True)
         self.sounding = None
-        if timing is None:
-            # `r`, a resume's way to the output, is the pair's: no chain play resumes
-            timing = search.Timing(d=d, start=max(first - began, 0.0), r=0.0,
-                                   tail=max(ended - end_out, 0.0), rate=rate)
-        return Played(out_onset, end_out, ended, timing, gap=gap, slipped=False)
+        if said is None:
+            if heard is None:
+                raise _WarmLate("untold")
+            raise Refused(NO_DELAY)
+        return onset, said[0], said[1], last, ended
+
+    def _told(self, status, name: str) -> Optional[Tuple[float, int]]:
+        """What a Status answer says of `name`'s play: its output delay and
+        output rate, or None. Over a stream begun anew HQPlayer says a delay
+        of 0 until it has the filter's; over one still running it names the
+        new filter and its rate at once and, beside them, the delay of the
+        filter before, for up to 0.8 s (docs/HQPLAYER_INTEGRATION.md).
+        HQPlayer 5 says none at all."""
+        from hqplayer_client import PlaybackState
+        if (status is None or status.state == PlaybackState.STOPPED or status.active_filter != name
+                or not status.output_delay or not status.active_rate):
+            return None
+        return status.output_delay, status.active_rate
+
+    def _mend(self, name: str, seen: search.Timing) -> None:
+        """A heard play whose output delay or rate is not the one the sitting
+        held for its filter (a warm-up is a second long, and Status may lag
+        through all of it): what was reckoned from that one is `seen` now,
+        for every play after it."""
+        old = self.timings.get(name)
+        if old is not None and (old.d, old.rate) != (seen.d, seen.rate):
+            self.timings[name] = replace(old, d=seen.d, r=seen.r, tail=seen.tail, rate=seen.rate)
 
     def _not_held(self, name: str, cause: str, warm: bool, anchor: Optional[float],
                   resume: float, silence_s: Optional[float]) -> None:
@@ -2263,32 +2352,25 @@ class Sitting:
         i = self.index[name]
         return (self.before_nx, i) if self.ctx["slot"] == "1x" else (i, self.before_x1)
 
-    def _delay(self) -> Tuple[float, int]:
-        """The filter's output delay and output rate, from Status — read
-        until it gives the delay (Status lags a long filter's start)."""
-        end = time.monotonic() + DELAY_S
-        while True:
-            status = self.link("get_status")
-            if status is not None and status.output_delay is not None and status.active_rate:
-                return status.output_delay, status.active_rate
-            if time.monotonic() > end:
-                raise Refused("HQPlayer did not report its output delay (HQPlayer 6 does)")
-            self._pause(STATUS_TICK_S)
-
-    def _end(self, theirs: bool = False) -> Tuple[float, float]:
+    def _end(self, theirs: bool = False,
+             told: Optional[Callable[[Any], bool]] = None) -> Tuple[float, float]:
         """The fragment's end: its last sounding frame's own time, and when
         the end showed — the meter quiet for QUIET_S and Status stopped.
         Status is read at every second of the wait as well: an entry that is
-        not the sitting's playing is another controller's. A Stop once the
-        last sound has left the output ends it no sooner (AB-3's lab
-        evening: the end shows ~1.9 s after the sound left either way)."""
+        not the sitting's playing is another controller's. `told` hears each
+        answer, and while it says so the next is asked for at the meter's
+        first read TOLD_S on. A Stop once the last sound has left the output
+        ends it no sooner (AB-3's lab evening: the end shows ~1.9 s after
+        the sound left either way)."""
         from hqplayer_client import PlaybackState
         deadline = time.monotonic() + END_S
         # What the person heard sends frames through its tail: before the
         # tap's session opened, no read is the meter not there yet, not quiet
         heard = theirs and self.was_playing
+        due = 0.0 if told is not None else None
         while True:
-            quiet = self._quiet(1.0, heard=heard)
+            quiet = self._quiet(1.0, heard=heard, due=due)
+            asked = time.monotonic()
             status = self.link("get_status")
             if quiet and status is not None and status.state == PlaybackState.STOPPED:
                 with self._cv:
@@ -2297,16 +2379,18 @@ class Sitting:
             if (not theirs and status is not None and status.state != PlaybackState.STOPPED
                     and status.uri and not any(t in status.uri for t in self._tokens)):
                 raise _Left(TAKEN, taken=True)
+            if told is not None:
+                due = asked + TOLD_S if told(status) else None
             if time.monotonic() > deadline:
                 raise Refused("HQPlayer did not finish the passage")
             if quiet:
                 self._pause(STATUS_TICK_S)
 
-    def _quiet(self, most: float, heard: bool = False) -> bool:
+    def _quiet(self, most: float, heard: bool = False, due: Optional[float] = None) -> bool:
         """Whether the meter has been quiet for QUIET_S, waited for at most
-        `most` seconds — `heard`: with no read yet, counted from the tap's
-        session's open (a tail over before it connected sends nothing), and
-        not before it opened."""
+        `most` seconds, or until it reads again at `due` or after — `heard`:
+        with no read yet, counted from the tap's session's open (a tail over
+        before it connected sends nothing), and not before it opened."""
         until = time.monotonic() + most
         opened = self._session_opened() if heard else 0.0
         with self._cv:
@@ -2323,7 +2407,7 @@ class Sitting:
                 now = time.monotonic()
                 if now >= quiet_at:
                     return True
-                if now >= until:
+                if now >= until or (due is not None and last_read >= due):
                     return False
                 self._cv.wait(min(quiet_at, until) - now)
 
@@ -2360,6 +2444,30 @@ class Sitting:
                     if lv > MARK_MAX:
                         return at - (len(levels) - 1 - k) * hop
         return None
+
+    def _paced(self, after: float, over: bool = False) -> Optional[float]:
+        """The first sound of a play begun with no lead, at the pace the
+        output plays: the earliest its frames agree on over PACE_S of them
+        (over fewer where the play is `over`), each its own time (_onset)
+        less its place after the first — None until they are there. A first
+        frame's own time is not that at a start: HQPlayer, filling its
+        buffers, sends the first of the source at once, so it is late by
+        0.27–0.39 s (each of the 92 such plays of the lab's records of
+        2026-11-17 and 2026-12-08, PCM and SDM). A resume's is not: the pair's lead
+        plays that stretch out before its music."""
+        first, k = None, 0
+        for at, hop, levels in self._reads:
+            if at <= after:
+                continue
+            for i, lv in enumerate(levels):
+                if first is None and lv <= MARK_MAX:
+                    continue
+                own = at - (len(levels) - 1 - i) * hop - k * hop
+                first = own if first is None else min(first, own)
+                k += 1
+                if k * hop >= PACE_S:
+                    return first
+        return first if over else None
 
     def _last_sound(self) -> Optional[float]:
         for at, hop, levels in reversed(self._reads):
