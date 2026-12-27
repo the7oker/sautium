@@ -3019,6 +3019,19 @@ Valerii's call, track level only.
   block for the minutes the aggregation takes. Reading stops at the end of
   the recordings member (22 % of the archive). The counts are LOWER BOUNDS
   by construction, and every consumer treats them as a rank.
+- **The sums are made once, for every node** (2026-12-27, LB-READY-1, B-723).
+  A node took 25 GB, 0.7 MB/s a connection, for 0.95 GB of tables, and every
+  one of them the same. The two members are summed in the lab
+  (`scripts/lb-tables.py`, that loader's reader and `GROUP BY`) and a node
+  loads the rows: 164 MB, in the order of the artists, who repeat (227 MB in
+  the order of the recordings). The 48 % of recordings with one listener stay:
+  ListenBrainz's own dump says who they are, ours says less, and an artist's
+  page keeps its rare tail.
+  No scheduled job: the all-time numbers in every dump from 2026-10-25 to
+  2026-12-15 are the same, and `look` asks for two small pages whether there
+  are new ones. A road that a node could take to MetaBrainz's archive when the
+  package is gone was not built: the statistics are optional, slices bring what
+  a page needs, and a second road that nobody walks is a second set of faults.
 - **One completion marker**, `listenbrainz.db_version` — the only value
   signed into a slice and the only "loaded here" truth. The MB loader's
   VERSION-file + DB-key pair is what let its signed version and its serve

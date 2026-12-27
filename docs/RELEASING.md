@@ -251,9 +251,14 @@ the Linux side can reach (on WSL that needs `usbipd`):
         WHERE relkind = 'r' AND (relname LIKE 'mb\_%' OR relname LIKE 'lb\_%')
         GROUP BY 1;
 
-   The archives' sizes are the mirrors' listings', the spool's the load's own
-   log lines ("spooled …"). ListenBrainz's two tables are both built beside
-   the old ones, so its `twice` is its `tables`.
+   The MusicBrainz archives' size is the mirror's listing's, the spool's the
+   load's own log lines ("spooled …"). ListenBrainz's archive is the `size` in
+   `desktop/lb_tables.json`, and its two tables are both built beside the old
+   ones, so its `twice` is its `tables`.
+
+   `python3 scripts/lb-tables.py look` says whether ListenBrainz has new
+   numbers. Its last line begins with MAKE when a package is due (below, "The
+   listening statistics").
 2. The agent CLIs the release carries (`backend/agents/`):
 
        python scripts/agent_pins.py check
@@ -842,6 +847,41 @@ is as fresh as the release: build one for each release that has the time.
 3. Publish from that checkout, before the release is tagged:
 
        COMMONS_DIR=<folder> scripts/commons-publish.sh
+
+## The listening statistics
+
+How often each recording and artist was listened to on ListenBrainz, every node
+that wants all of it reads from one package (`backend/lb_dump_load.py`), the
+asset of a GitHub release `lb-tables-<version>`, never in the tree. The tree
+carries its pin, `desktop/lb_tables.json`: the version, which is the
+ListenBrainz dump's it was made from, the address, the size, the SHA-256 of the
+package, of the dump's archive and of the two texts in it, their rows and
+listens. A node takes no other: the signed release vouches for the bytes, and a
+newer package reaches a node with a newer Sautium.
+
+Nothing here runs by itself. ListenBrainz makes a dump twice a month and new
+all-time numbers when it can: from 2026-10-25 to 2026-12-15 every dump had the
+same ones. A package is made when `look` says MAKE:
+
+1. Fetch the archive it names and the `.sha256` beside it, 20 to 25 GB. That
+   server gives about 0.7 MB/s a connection.
+2. Make the package in an empty throwaway PostgreSQL (some 6 GB go into it):
+
+       python3 scripts/lb-tables.py make --archive <file> --dsn <the database> --out <folder>
+
+   It checks the archive, ends with the pin, and refuses a package whose rows
+   or listens fell by over a tenth against the tree's: find out why, then
+   `--smaller-is-right`. The same archive gives the same two texts anywhere, so
+   whoever doubts a package makes it again and compares two sums.
+3. Copy `<folder>/lb_tables.json` to `desktop/lb_tables.json`, set `archive` in
+   `desktop/dump_sizes.py` if the size moved, and commit.
+4. Publish from that checkout, before the release is tagged:
+
+       LB_TABLES_DIR=<folder> scripts/lb-tables-publish.sh --dry-run
+       LB_TABLES_DIR=<folder> scripts/lb-tables-publish.sh
+
+   The newest three packages stay and the older releases go. A Sautium that
+   names one that is gone says so on its row, and keeps the tables it has.
 
 ## Rotation and recovery
 

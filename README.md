@@ -47,7 +47,7 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   OpenAI-compatible endpoints).
 - **Metadata enrichment** — Last.fm bios, tags, similar artists and genre
   descriptions in normalized tables (node-local: Last.fm's terms don't allow
-  redistributing its answers); ListenBrainz listening statistics from the
+  redistributing its answers); ListenBrainz listening statistics made from the
   public CC0 dump, whole on a dump node or as signed per-artist slices over
   P2P; an optional local MusicBrainz dump as the canonicalization spine;
   bio-derived classifiers (gender, vocalist). Idempotent and incremental.
@@ -286,7 +286,8 @@ line below says. What leaves, and where:
   Wikimedia Commons (artist photos: the node fetches the picture of an artist you look at, once; which
   artist has one it knows from a list it downloads whole, from this project's GitHub) and LRCLIB (the lyrics of
   each track you play, by its title, artist, album and length — of every track in your library once you switch
-  **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
+  **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz dump and the ListenBrainz listening
+  statistics, ready tables from this project's GitHub, are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
 - **Beyond your library** — music you do not own plays through the demo channel, YouTube, a Google service: one full
   listen a track, then it does not stream again. Opening the page of an album you do not own already searches YouTube

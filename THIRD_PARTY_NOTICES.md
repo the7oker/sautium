@@ -257,10 +257,13 @@ them there. Source: https://github.com/quodlibet/mutagen.
   Clause 3 limits the data to non-commercial use, which is where Sautium's
   own licence already sits.
 - **ListenBrainz** (MetaBrainz Foundation) — listening statistics, and the
-  person's own account. A node that opts in downloads the public statistics dump
-  (`data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport/`, CC0)
-  with a contact `User-Agent`, and aggregates the users' top-1000 lists into
-  per-recording and per-artist listen counts. Being CC0, those counts are
+  person's own account. The project makes per-recording and per-artist listen
+  counts of the public statistics dump
+  (`data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport/`, CC0) by
+  summing the users' top-1000 lists (`scripts/lb-tables.py`), and publishes
+  them, CC0 too, with a notice of their source inside, as an asset of its own
+  GitHub releases: a node that opts in downloads that (until 2026-12-27 each
+  such node took the dump itself). Being CC0, the counts are also
   redistributed between Sautium nodes as signed per-artist slices. No API
   key, no account; the popularity API is not used (its answers include the
   non-commercial MLHD+ dataset). Credited on the Artist and Genre screens

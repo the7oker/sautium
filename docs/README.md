@@ -155,7 +155,7 @@ sautium/
 │   ├── lastfm.py / covers.py       # enrichment (through the Last.fm Worker) + artist/album artwork
 │   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
 │   ├── lastfm_scrobbles.py         # the listens' outbox to Last.fm, sent in batches at its lane's pace
-│   ├── lb_dump_load.py             # ListenBrainz statistics dump loader
+│   ├── lb_dump_load.py             # ListenBrainz statistics loader
 │   ├── audio_analysis.py           # librosa features + the instruments record
 │   ├── ensemble_instruments.py     # AST + PaSST instrument tagger
 │   ├── zero_shot.py                # moods, vocal score, danceability: derived in SQL from the segments
@@ -270,7 +270,8 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |
 | `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` | MusicBrainz by MBID, its kept answers, the canon's premises | DATABASE_ARCHITECTURE |
 | `backend/mb_dump_load.py` + `backend/metabrainz_key.py` + `worker/mirror.js` | the MusicBrainz dump: its loader, MetaBrainz's signature of it, and the project's mirror | HARDWARE-TIERS § 7 |
-| `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` | the ListenBrainz dump loader; the dumps' shared mechanics and job | DATABASE_ARCHITECTURE |
+| `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` | the ListenBrainz statistics loader; the dumps' shared mechanics and job | DATABASE_ARCHITECTURE |
+| `scripts/lb-tables.py` + `desktop/lb_tables.json` | ListenBrainz's dump made into the ready tables, and the package a release names | RELEASING § The listening statistics |
 | `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
 | `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |
 | `backend/lastfm.py` + `backend/lastfm_scrobbles.py` + `worker/lastfm.js` | the node's one road to Last.fm, its outbox, and the network's Worker that holds the key | DATABASE_ARCHITECTURE § External services |
