@@ -284,6 +284,17 @@ def test_a_blip_of_the_mirrors_does_not_cost_a_version_nobody_else_has(two):
     assert two.mirror.archives()[-1] == 4 * CHUNK
 
 
+def test_what_the_mirror_brings_between_starts_the_tries_anew(two):
+    """Five tries, a piece of the archive, and five more: no eight in a row."""
+    two.mirror.drops = CHUNK
+
+    def back(n):
+        if n in (6, 12):
+            two.mirror.fails, two.mirror.drops = None, CHUNK if n == 6 else None
+    hold = _Waits(back)
+    assert Path(mb.download(OFFERED, hold=hold)).read_bytes() == CORE and hold.waits == 12
+
+
 def test_a_mirror_gone_for_good_gives_its_version_up(two):
     two.mirror.drops = 4 * CHUNK
     hold = _Waits()
@@ -320,10 +331,12 @@ def paced(two, monkeypatch):
     return run
 
 
-def test_a_slow_line_of_metabrainzs_is_left_for_the_mirror(two, paced):
+@pytest.mark.parametrize("blips", [1, 2])
+def test_a_slow_line_of_metabrainzs_is_left_for_the_mirror(two, paced, blips):
     """Whatever took the download to the slow server, the next connection asks the mirror first."""
-    two.mirror.blips = 1
-    assert paced(lambda source, *_: FAST if source == "mirror" else TRICKLE) == ([0, 1], [0])
+    two.mirror.blips = blips
+    assert paced(lambda source, *_: FAST if source == "mirror" else TRICKLE) == \
+        ([*range(blips), blips], [*range(blips)])
 
 
 def test_a_mirror_behind_a_poor_road_is_left_after_two_slow_connections(two, paced):
@@ -332,7 +345,7 @@ def test_a_mirror_behind_a_poor_road_is_left_after_two_slow_connections(two, pac
 
 def test_a_mirror_whose_line_stalls_each_time_is_left_the_same_way(two, paced):
     two.mirror.stalls = CHUNK
-    assert paced(lambda source, *_: TRICKLE if source == "mirror" else FAST) == ([0, 1], [2])
+    assert paced(lambda source, nth, chunks: TRICKLE if source == "mirror" and chunks else FAST) == ([0, 1], [2])
 
 
 @pytest.mark.parametrize("ends", [False, True])
@@ -349,7 +362,7 @@ def test_a_mirror_left_for_its_road_is_asked_again_only_where_the_other_gives_no
 def test_one_slow_moment_sends_nobody_to_metabrainzs(two, paced):
     """Two of them, and a stretch at the line's pace between."""
     slow = {(1, 0), (2, 7)}
-    mirrors, metabrainzs = paced(lambda source, nth, chunks: TRICKLE if (nth, chunks) in slow else FAST)
+    mirrors, metabrainzs = paced(lambda source, nth, chunks: 3 * TRICKLE if (nth, chunks) in slow else FAST)
     assert len(mirrors) == 3 and metabrainzs == []
 
 
