@@ -407,7 +407,7 @@ def test_the_records_of_a_lost_identity_are_asked_about_all_the_same(node, web):
     _ended(node)
     assert device_auth.key_state() == "another_identity"
     status = web.status()
-    assert status["begin_anew"] is True and status["identity_missing"] is True
+    assert status["begin_anew"] == "code" and status["identity_missing"] is True
     assert web("owner", LOST, anew=True)[0] == 200
     with pytest.raises(device_auth.NothingHeld):           # the typo's key went with its account
         asyncio.run(device_auth.decide_new_identity(True))
