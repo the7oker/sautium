@@ -1678,7 +1678,8 @@ class _Events:
                 for word in iter(said.words.get, None):
                     self.chunk(b": keepalive\n\n")
                     self.chunk(b"data: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
-                self.close_connection = True            # as a node that goes: no last chunk
+                self.wfile.write(b"40\r\ndata: ")        # as a node that goes: cut in the middle of a word
+                self.close_connection = True
 
             def log_message(self, *a):
                 pass
@@ -1815,14 +1816,20 @@ def test_with_nobody_at_the_terminal_an_answer_is_not_waited_for(events, monkeyp
     assert not waits.is_alive() and capsys.readouterr().out == ""
 
 
-@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
-def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, capsys):
+def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, monkeypatch, capsys):
+    import threading
+    broke = []
+    monkeypatch.setattr(threading, "excepthook", broke.append)
     waits = _waiting(setup.let_the_key_finish)
     events.say("deriving")
     _said(capsys, setup.KEY_NOW)
     events.end()
     waits.join(20)
     assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+    for thread in threading.enumerate():
+        if thread.name == "key-wait":
+            thread.join(20)
+    assert broke == []
     (checkout / "data" / "node_identity" / ".api_secret").unlink()       # nothing to sign with: nobody to ask
     setup.let_the_key_finish()
 

@@ -1418,7 +1418,7 @@ def let_the_key_finish() -> None:
                         pipe.write(json.dumps(json.loads(line[6:])["d"]).encode() + b"\n")
             except (OSError, http.client.HTTPException):
                 return                                    # the node or this wait is over: the pipe's end says it
-    threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=listen, daemon=True, name="key-wait").start()
     asks, status = sys.stdin.isatty(), None
     held_for = KEY_IN_MEMORY if asks else KEY_IN_MEMORY[:1]
     try:
