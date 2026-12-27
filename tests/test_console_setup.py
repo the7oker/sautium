@@ -800,6 +800,37 @@ def test_a_folder_behind_a_closed_one_is_not_said_to_be_missing(machine_ready, m
     assert "there is no such folder" in said and "── " not in said       # before any step is printed
 
 
+def test_a_folder_a_person_mounted_for_themselves_alone_is_refused(checkout, monkeypatch, tmp_path):
+    """rclone's and sshfs's own mounts: the setup took one, and from then on
+    Docker refused to start the node, `./sautium` run again included."""
+    said = {}
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, said["mount"], b""))
+    alone = b"rw,nosuid,nodev,relatime,user_id=1000,group_id=1000,default_permissions"
+    for mount, refused in ((b"fuse " + alone, True), (b"fuse.rclone " + alone, True),
+                           (b"fuse.rclone " + alone + b",allow_other", False),
+                           (b"fuseblk ro,user_id=0,group_id=0,allow_other,blksize=4096", False),      # ntfs-3g's
+                           (b"fuse.mergerfs rw,user_id=0,group_id=0", False), (b"ext4 rw,relatime", False), (b"", False)):
+        said["mount"] = mount + b"\n"
+        why = setup.root_refusal(str(tmp_path), checkout)
+        assert (why or "").startswith("it is mounted for this user alone, and Docker may not open it") is refused, mount
+
+
+def test_a_start_a_music_folder_stops_names_the_way_to_start_without_it(checkout, monkeypatch):
+    """The folder may close after it was named: a mount made again another way."""
+    docker = (b"Error response from daemon: invalid mount config for type \"bind\": stat /home/a/cloud music: "
+              b"permission denied\n")
+    monkeypatch.setattr(setup, "backend_container", lambda: "")
+    monkeypatch.setattr(setup.agent, "_through_steps", lambda root, said: False)
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", docker))
+    setup.write_roots(["/home/a/cloud music", setup.AUTOMOUNT_BASE])
+    with pytest.raises(setup.Stop, match="(?s)permission denied\nTo start without that folder: ./sautium roots "
+                                         "--forget '/home/a/cloud music', then ./sautium$"):
+        setup.start()
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    with pytest.raises(setup.Stop, match="Its log: docker compose logs backend$"):
+        setup.start()
+
+
 def test_a_music_folder_closed_to_the_node_is_said_with_the_step_that_opens_it(
         machine_ready, monkeypatch, tmp_path, capsys):
     """A NAS's shared folder, open to a group: the person reads it, the node

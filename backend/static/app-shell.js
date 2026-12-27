@@ -25594,10 +25594,10 @@
         <div class="add-gear-row">
           <div data-crumb style="font-size:calc(12.5*var(--px));color:var(--color-text-muted);line-height:1.5;"></div>
           <div data-list></div>
-          <p data-unlisted style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;" hidden>${unlistedFolderHtml() || ''}</p>
           <div data-standing style="font-size:calc(12*var(--px));line-height:1.45;color:var(--color-text-muted);" hidden></div>
           <button class="profile-btn primary" data-use hidden>Add this folder</button>
           <div data-msg style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
+          <p data-unlisted style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;" hidden>${unlistedFolderHtml() || ''}</p>
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;">
             Sautium reads the disks listed here and writes to none of them.
           </p>
@@ -25639,6 +25639,7 @@
       }
       at = data.under;
       msg.textContent = at ? '' : why;
+      msg.style.color = `var(--color-${why ? 'negative' : 'text-dim'})`;
       unlisted.hidden = !!at || !unlisted.innerHTML;
       if (!at) {
         crumb.textContent = data.places.some(p => p.kind !== 'unread')

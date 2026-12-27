@@ -785,6 +785,12 @@ def root_refusal(path: str, checkout: Path = ROOT, docker_root: Optional[str] = 
         closed = next((p for p in reversed(Path(real).parents) if p.is_dir() and not os.access(p, os.X_OK)), None)
         return (f"{printable(str(closed))}, on the way to it, does not let this user in" if closed
                 else "there is no such folder")
+    # A mount a person makes with FUSE (rclone, sshfs) is theirs alone, root's
+    # neither: Docker cannot bind it, and the node named with it never starts
+    kind, _, options = out(run(["findmnt", "-n", "-o", "FSTYPE,OPTIONS", "-T", real])).partition(" ")
+    if kind.startswith("fuse") and re.search(r"\buser_id=[1-9]", options) and "allow_other" not in options:
+        return ("it is mounted for this user alone, and Docker may not open it: mount it with the option allow_other "
+                "(user_allow_other in /etc/fuse.conf permits it)")
     parts = Path(real).parts
 
     def holds_or_is(own: str) -> bool:
@@ -1361,8 +1367,11 @@ def start() -> None:
             agent.trim_logs(ROOT)
     if result.returncode != 0:
         why = result.stderr.decode("utf-8", "replace").strip().splitlines()[-6:]
+        closed = next((r for r in held_roots(ROOT / ROOTS_OVERRIDE) if any(f"{r}: permission denied" in line
+                                                                          for line in why)), None)
         raise Stop("Sautium did not start:\n    " + "\n    ".join(why)
-                   + "\nIts log: docker compose logs backend")
+                   + (f"\nTo start without that folder: ./sautium roots --forget {shlex.quote(closed)}, then ./sautium"
+                      if closed else "\nIts log: docker compose logs backend"))
 
 
 # -- the last screen -------------------------------------------------------------------
