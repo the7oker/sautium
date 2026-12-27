@@ -587,7 +587,7 @@ def test_the_machines_own_devices_are_said_missing_by_what_the_node_is(out):
     """A Linux node was sent to "the launcher", which is Windows' and macOS's
     alone (B-703)."""
     plays = ("This node runs in Docker and has no sound output of its own: "
-             "it plays through HQPlayer, a DLNA player or this device.")
+             "it plays through HQPlayer, a DLNA player or this browser.")
     said = {kind: re.search(r"CoreAudio</span>\s*</div>\s*<div class=\"row-stack-sub\">([^<]*)</div>", html)[1]
             for kind, html in out["native"].items()}
     here = "No audio device was found on this machine."

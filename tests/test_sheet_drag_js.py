@@ -1272,7 +1272,7 @@ def test_a_password_lost_before_its_key_was_made_has_a_way_out_in_words(family):
     the question over a key already made keeps its own two ways."""
     assert family["wayOut"] == {
         "interrupted": "Password lost? Then set Sautium up again: on the machine, run ./sautium remove --data "
-                       "and after it ./sautium. Its library, its analysis and its backups here go; your music files stay.",
+                       "and after it, in the same folder, ./sautium. Its library, its analysis and its backups here go; your music files stay.",
         "another": None, "noConsole": None}
 
 
