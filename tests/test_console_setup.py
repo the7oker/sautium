@@ -786,6 +786,20 @@ def test_a_first_run_at_a_terminal_asks_where_the_music_is(machine_ready, monkey
     assert setup.main([]) == 0 and len(asked) == 3
 
 
+def test_a_folder_behind_a_closed_one_is_not_said_to_be_missing(machine_ready, monkeypatch, tmp_path, capsys):
+    vault = tmp_path / "vault"
+    (vault / "music").mkdir(parents=True)
+    is_dir, access = os.path.isdir, os.access
+    monkeypatch.setattr(setup.os.path, "isdir", lambda p: "vault/" not in str(p) and is_dir(p))
+    monkeypatch.setattr(setup.os, "access", lambda p, mode: str(p) != str(vault) and access(p, mode))
+    assert setup.main(["--music", str(vault / "music"), "--yes"]) == 1
+    said = capsys.readouterr().out
+    assert f"--music {vault / 'music'}: {vault}, on the way to it, does not let this user in" in said
+    assert setup.main(["--music", str(tmp_path / "none"), "--yes"]) == 1
+    said = capsys.readouterr().out
+    assert "there is no such folder" in said and "── " not in said       # before any step is printed
+
+
 def test_a_music_folder_closed_to_the_node_is_said_with_the_step_that_opens_it(
         machine_ready, monkeypatch, tmp_path, capsys):
     """A NAS's shared folder, open to a group: the person reads it, the node

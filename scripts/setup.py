@@ -782,7 +782,9 @@ def root_refusal(path: str, checkout: Path = ROOT, docker_root: Optional[str] = 
     if re.search(r"[:$]", real) or not real.isprintable():
         return "the folder it leads to has a character the setup cannot carry (a colon, a $ or a control character)"
     if not os.path.isdir(real):
-        return "there is no such folder"
+        closed = next((p for p in reversed(Path(real).parents) if p.is_dir() and not os.access(p, os.X_OK)), None)
+        return (f"{printable(str(closed))}, on the way to it, does not let this user in" if closed
+                else "there is no such folder")
     parts = Path(real).parts
 
     def holds_or_is(own: str) -> bool:
@@ -2444,7 +2446,8 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         path = shlex.quote(folder)
         block("Let Sautium read your music",
               f"The permissions of {printable(folder)} keep Sautium out: it reads as {user}, without\n"
-              f"{user}'s other groups. This lets it read the folder, and what is added to it later.",
+              f"{user}'s other groups. This lets it read the folder and what is made there later. Albums\n"
+              "moved in from elsewhere on the same disk keep their own permissions: run it again for them.",
               ([] if shutil.which("setfacl") else ["sudo apt-get install -y acl"] if shutil.which("apt-get") else [])
               + [f"sudo setfacl -R -m u:{uid}:rX,d:u:{uid}:rX {path}"],
               [f"sudo setfacl -R -x u:{uid},d:u:{uid} {path}"])
@@ -2734,6 +2737,8 @@ def cmd_setup(args) -> int:
     if refusal:
         raise Stop(refusal)
     music, disk = args.music or first_music(args, state, by_line, m.get("docker_root")), None
+    if music and not os.path.isdir(music):
+        chosen_roots(music, [], m.get("docker_root"))       # said before any step is printed
     if music and os.path.isdir(music):
         # A folder on a disk no line of /etc/fstab mounts (a desktop mounted
         # it, or a person by hand): the setup's own line for that disk, which
