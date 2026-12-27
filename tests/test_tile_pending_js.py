@@ -10,7 +10,7 @@ on tests/dom_page.js:
   models: while the stage runs, as it lands or fails with the drawer open, on
   a strong machine with no models at all. "Offline databases" follows its own
   answer — the machine's (the owner, 2026-12-22) — and a machine too small for
-  them has eight from the start.
+  them has its tile dimmed from the start, and the page behind it says why.
 - Discovery's three AI scopes stand in their places while the models are on
   their way, dimmed and breathing (`is-pending`, `aria-disabled`); a tap says
   the stage's own line and picks nothing; they turn ordinary where they stand
@@ -175,6 +175,9 @@ const chip = (p, v) => p.document.querySelector(`#discoveryScopeRow .f-chip[data
     p.more.open();
     out[name] = [tiles(p)];
     await settled(); out[name].push(tiles(p));
+    p.document.querySelector('[data-go="more/databases"]').click();
+    out[name + ' tap'] = [p.document.querySelectorAll('.more-tile.is-not-here')
+      .map(t => t.querySelector('.more-tile-label').textContent), p.navigated];
   }
 
   // -- Discovery's scopes through the stage
@@ -322,7 +325,6 @@ def run():
 
 NINE = ["Library", "Beyond your library", "Offline databases", "Profile", "My gear", "AI assistant", "Network",
         "This machine", "Support"]
-EIGHT = [t for t in NINE if t != "Offline databases"]
 
 
 def test_more_has_its_nine_tiles_whatever_becomes_of_the_models(run):
@@ -336,8 +338,12 @@ def test_more_has_its_nine_tiles_whatever_becomes_of_the_models(run):
     assert run["failed"] == [NINE] * 2 and run["strong"] == [NINE] * 2
 
 
-def test_a_machine_too_small_for_the_databases_has_eight_tiles_from_the_start(run):
-    assert run["small"] == [EIGHT] * 2
+def test_a_machine_too_small_for_the_databases_has_their_tile_dimmed_and_its_page_says_why(run):
+    """Hidden, it left an empty cell and no word (the owner in a Sandbox of
+    4 GB, 2026-12-27)."""
+    assert run["small"] == [NINE] * 2
+    assert run["small tap"] == [["Offline databases"], ["more/databases"]]
+    assert run["strong tap"] == [[], ["more/databases"]]
 
 
 ORDINARY, PENDING = "ordinary  false", "pending true false"
