@@ -41,6 +41,7 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import ipaddress
 import json
@@ -1399,8 +1400,9 @@ def let_the_key_finish() -> None:
     """Before the running node is started again: an account's key it is
     making, minutes of work no start again keeps, is waited for (B-705) — on
     the node's own word, the identity event of its stream — or left at the
-    person's. A node with no such key is not held a moment, and one whose
-    stream ends has nothing left to cut."""
+    person's: with nobody at the terminal the key alone is waited for, never
+    an answer to the node's question. A node with no such key is not held a
+    moment, and one whose stream ends has nothing left to cut."""
     import select
     import threading
     stream = signed_open("/api/events", timeout=90)       # its keepalives come far within
@@ -1414,10 +1416,11 @@ def let_the_key_finish() -> None:
                 for line in iter(lambda: stream.readline(SMALL_FILE), b""):
                     if line.startswith(b'data: {"t": "identity"'):
                         pipe.write(json.dumps(json.loads(line[6:])["d"]).encode() + b"\n")
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 return                                    # the node or this wait is over: the pipe's end says it
     threading.Thread(target=listen, daemon=True).start()
     asks, status = sys.stdin.isatty(), None
+    held_for = KEY_IN_MEMORY if asks else KEY_IN_MEMORY[:1]
     try:
         while True:
             ready = select.select([told] + ([sys.stdin] if asks else []), [], [])[0]
@@ -1430,8 +1433,8 @@ def let_the_key_finish() -> None:
             news = os.read(told, 65536).splitlines()
             was, held = status, json.loads(news[-1]) if news else {}
             status = held.get("status")
-            if status not in KEY_IN_MEMORY:
-                if was and status not in (None, "interrupted"):
+            if status not in held_for:
+                if was and status not in (None, "interrupted", "another_identity"):
                     say(KEY_MADE)
                 return
             if status == was:

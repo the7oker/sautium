@@ -1661,15 +1661,24 @@ class _Events:
         said = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def chunk(self, data):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
             def do_GET(self):
                 assert self.path == "/api/events" and self.headers["X-Sautium-Sig"]
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                self.wfile.write(b'data: {"t": "hello"}\n\ndata: {"t": "library", "d": "' + b"x" * 9000 + b'"}\n\n')
+                self.chunk(b'data: {"t": "hello"}\n\n')
+                self.chunk(b'data: {"t": "library", "d": "' + b"x" * 9000 + b'"}\n\n')
                 said.asked.set()
                 for word in iter(said.words.get, None):
-                    self.wfile.write(b": keepalive\n\ndata: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
+                    self.chunk(b": keepalive\n\n")
+                    self.chunk(b"data: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
+                self.close_connection = True            # as a node that goes: no last chunk
 
             def log_message(self, *a):
                 pass
@@ -1795,6 +1804,18 @@ def test_a_node_making_no_key_holds_nobody(events, terminal, capsys, status):
     assert capsys.readouterr().out == ""
 
 
+def test_with_nobody_at_the_terminal_an_answer_is_not_waited_for(events, monkeypatch, capsys):
+    """The page asks a person; a run from a script has none to wait for."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, "waits for it")
+    events.say("another_identity")
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == ""
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
 def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, capsys):
     waits = _waiting(setup.let_the_key_finish)
     events.say("deriving")
