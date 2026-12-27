@@ -1,9 +1,9 @@
 """The Latin form beside a name in another script, in the Web UI (LATIN-NAME-1,
 B-656), run under Node on a page that runs app-shell's code as written
-(tests/dom_page.js): every tile and list of artists shows it in brackets
-after the name, each in a `<bdi>` of its own, and an artist with none looks
-as he did — no empty pair; on his own page it is a line under the name, with
-no brackets. A name and a form with markup in them are text. A suggestion
+(tests/dom_page.js): every tile and list of artists shows it beside the
+name, each in a `<bdi>` of its own and with no brackets, and an artist with
+none looks as he did — no empty pair; on his own page it is a line under the
+name. A name and a form with markup in them are text. A suggestion
 picked for the filter makes a chip of the name alone. Skipped where Node is
 not."""
 
@@ -130,8 +130,8 @@ def drawn():
 
 
 @pytest.mark.parametrize("tile", TILES)
-def test_a_tile_shows_the_form_in_brackets_after_the_name(drawn, tile):
-    assert drawn["other"][tile] == {"name": "川井憲次", "form": "(Kenji Kawai)", "paired": True,
+def test_a_tile_shows_the_form_beside_the_name(drawn, tile):
+    assert drawn["other"][tile] == {"name": "川井憲次", "form": "Kenji Kawai", "paired": True,
                                     "bdi": ["川井憲次", "Kenji Kawai"], "inside": True, "brought": 0}
 
 
@@ -144,11 +144,11 @@ def test_a_tile_with_no_form_is_the_name_alone(drawn, tile):
 @pytest.mark.parametrize("tile", TILES)
 def test_a_name_and_a_form_with_markup_in_them_are_text(drawn, tile):
     name, latin = ARTISTS["markup"]
-    assert drawn["markup"][tile] == {"name": name, "form": f"({latin})", "paired": True, "bdi": [name, latin],
+    assert drawn["markup"][tile] == {"name": name, "form": latin, "paired": True, "bdi": [name, latin],
                                      "inside": True, "brought": 0}
 
 
-def test_on_his_own_page_the_form_is_a_line_with_no_brackets(drawn):
+def test_on_his_own_page_the_form_is_a_line_of_the_heading(drawn):
     name, latin = ARTISTS["markup"]
     assert drawn["page"] == {
         "other": {"text": "川井憲次Kenji Kawai", "line": "Kenji Kawai", "bdi": ["川井憲次", "Kenji Kawai"], "brought": 0},
@@ -161,9 +161,9 @@ def test_on_his_own_page_the_form_is_a_line_with_no_brackets(drawn):
 def test_the_filters_suggestions_show_it_and_a_chip_is_the_name(drawn):
     name, latin = ARTISTS["markup"]
     assert drawn["suggested"] == [
-        {"text": "川井憲次 (Kenji Kawai)", "bdi": ["川井憲次", "Kenji Kawai"], "paired": True},
+        {"text": "川井憲次 Kenji Kawai", "bdi": ["川井憲次", "Kenji Kawai"], "paired": True},
         {"text": "<i>Sade</i>", "bdi": [], "paired": False},
-        {"text": f"{name} ({latin})", "bdi": [name, latin], "paired": True}]
+        {"text": f"{name} {latin}", "bdi": [name, latin], "paired": True}]
     assert drawn["picked"] == {"chips": ["川井憲次"], "artists": ["a-0"]}
 
 

@@ -286,16 +286,20 @@ body.sautium-base {
   text-overflow: ellipsis;
 }
 
-/* A name in another script and its Latin form after it (artistNameHtml): on
-   one line where both fit, else the form under the name, which gives up no
-   room for it. Of the two it is the form that is cut. */
+/* A name in another script and its Latin form (artistNameHtml): the form
+   under the name on a tile, always, so a row of tiles reads alike; after it
+   in the filter's list, or under it where the two do not fit. The name gives
+   up no room for the form: of the two it is the form that is cut. */
 .name-pair {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: baseline;
-  column-gap: calc(4 * var(--px));
+  flex-direction: column;
+  align-items: center;
   max-width: 100%;
+}
+.genre-suggest-item .name-pair {
+  flex-flow: row wrap;
+  align-items: baseline;
+  column-gap: calc(6 * var(--px));
 }
 .latin-name {
   min-width: 0;
