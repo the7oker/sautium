@@ -274,12 +274,14 @@ def test_nothing_verifies_an_ed25519_signature_but_the_one_verify():
     or `load_*_public_key` made — in the call or bound to a name first — but
     the one. release_verify checks release tags against the keys the
     installed tree lists (desktop/release_signers), the owner's, with no
-    peer's key in reach."""
+    peer's key in reach; metabrainz_key checks MetaBrainz's dumps by one RSA
+    key pinned in its source."""
     import ast
     repo = BACKEND.parent
     allowed = {("desktop/release_verify.py", "Ed25519PublicKey"),
                ("desktop/release_verify.py", "from_public_bytes.verify"),
-               ("desktop/node_identity.py", "VerifyKey.verify")}
+               ("desktop/node_identity.py", "VerifyKey.verify"),
+               ("backend/metabrainz_key.py", "load_pem_public_key.verify")}
     bindings = {"crypto_sign_open", "crypto_sign_verify_detached"}
     makers = {"VerifyKey", "from_public_bytes", "public_key", "load_pem_public_key",
               "load_der_public_key", "load_ssh_public_key"}

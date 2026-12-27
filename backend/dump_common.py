@@ -19,7 +19,7 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from config import running_version
 from desktop import machine_tier, node_backup, tls_trust
@@ -328,15 +328,21 @@ _written_here: set = set()
 
 def silent(e: Optional[BaseException]) -> bool:
     """Whether `e` is a mirror that does not answer: the line or the name
-    service gone, a 5xx of the server's own. A certificate that is not the
-    mirror's is an answer, and not from it."""
+    service gone, a 5xx of the server's own, or a 429, its word to ask later.
+    A certificate that is not the mirror's is an answer, and not from it."""
     import httpx
     if isinstance(e, httpx.HTTPStatusError):
-        return e.response.status_code >= 500
+        return e.response.status_code >= 500 or e.response.status_code == 429
     silence = isinstance(e, (httpx.TransportError, ConnectionError))
     while e is not None and not isinstance(e, ssl.SSLCertVerificationError):
         e = e.__cause__ or e.__context__
     return silence and e is None
+
+
+def absent(e: BaseException) -> bool:
+    """Whether `e` is a server's word that it has no such file."""
+    import httpx
+    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
 
 
 def _pause(tries: int) -> float:
@@ -353,10 +359,12 @@ def _hang_up(response) -> None:
 
 def answered(ask: Callable, hold: Hold):
     """What the mirror answers to `ask`, waited for while it does not
-    (Hold.offline): `ask` raises then, or has no answer to give."""
+    (Hold.offline): `ask` raises then, or has no answer to give. A Cancel is
+    heard before each asking: between two of them there may be no wait."""
     import httpx
     tries = 0
     while True:
+        hold.cancelled()
         try:
             got, silence = ask(), None
         except httpx.HTTPError as e:
@@ -371,7 +379,7 @@ def answered(ask: Callable, hold: Hold):
 
 
 def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
-                       label: str, attempts: int = 5,
+                       label: str, behind: Sequence[str] = (), attempts: int = 5,
                        headers: Optional[Dict[str, str]] = None,
                        hold: Hold = NO_HOLD) -> None:
     """Resumable streaming download of ``url`` into ``path``. Retries while
@@ -394,11 +402,24 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     While the music plays (``hold``) the connection is closed at a chunk's
     end and the transfer resumes by Range at the stop — an idle connection
     held open for a listen would be dropped by the mirror — and that costs no
-    attempt."""
+    attempt.
+
+    ``behind``: where the same bytes are, for the caller's checksum to say so.
+    A connection that brings nothing is followed at once by one to the next of
+    them, from the byte the file ends at, and each new one asks ``url`` first
+    again. A try has then brought nothing where none of them has; and where
+    one of them answers that it has no such file (`absent`) the network is
+    there, so the silence of the others is waited out for ``attempts`` such
+    tries and no longer. Two connections in a row to the one asked first that
+    trickle, under half of PACE_AT_FIRST whatever the line gave before, are a
+    poor road to it: it is the last one asked from then on."""
     import httpx
+    sources = [url, *behind]
+    said: List[httpx.HTTPError] = []        # by the sources asked in this try, in their order
+    trickles = left_behind = 0
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
-    fruitless = 0
+    fruitless = missed = 0                  # tries in a row, and those of them in which a source had no such file
     if path not in _written_here:
         _written_here.add(path)
         if os.path.exists(path):
@@ -407,14 +428,19 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     expected = float(PACE_AT_FIRST)
     while True:
         hold()
+        if trickles >= 2 and not said and left_behind < len(behind):
+            sources.append(sources.pop(0))
+            trickles, left_behind = 0, left_behind + 1
+            logger.info("%s download: %s is asked first from here on", label, sources[0])
         have = os.path.getsize(path) if os.path.exists(path) else 0
         hdrs = dict(headers or {})
         if have:
             hdrs["Range"] = f"bytes={have}-"
         left = ""
         done = have
+        window, in_window = time.monotonic(), 0
         try:
-            with httpx.stream("GET", url, headers=hdrs,
+            with httpx.stream("GET", sources[len(said)], headers=hdrs,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
                               follow_redirects=True, verify=tls_trust.context()) as r, \
                     hold.ended_by(lambda: _hang_up(r)):
@@ -446,22 +472,37 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                             slow = pace < expected / 2
                             expected = max(pace, expected * 0.75)
                             window, in_window = now, 0
+                            if not said:
+                                trickles = trickles + slow if pace < PACE_AT_FIRST / 2 else 0
                             if slow and done != total:
                                 left = f"takes another connection (this one gave {pace / 1e6:.2f} MB/s)"
                                 break
             if left:
                 logger.info("%s download %s at %d bytes", label, left, done)
+                furthest, fruitless, missed, said = max(furthest, done), 0, 0, []
                 continue
             logger.info("%s download done in %.0fs (%.2f GB)", label,
                         time.monotonic() - t0, os.path.getsize(path) / 1e9)
             return
         except httpx.HTTPError as e:
-            if not silent(e):
-                raise
+            stood = time.monotonic() - window
+            if not said and in_window and stood > PACE_WINDOW_S:        # a few bytes, and then a stall
+                trickles += in_window / stood < PACE_AT_FIRST / 2
+            said.append(e)
             if done > furthest:
-                furthest, fruitless = done, 0
+                furthest, fruitless, missed = done, 0, 0
+            elif len(said) < len(sources):
+                logger.warning("%s download: %s gives nothing at %d bytes (%s), %s is asked", label,
+                               sources[len(said) - 1], done, e, sources[len(said)])
+                continue
             else:
                 fruitless += 1
+                missed += any(map(absent, said))
+            if not any(map(silent, said)):
+                raise
+            if missed >= attempts:
+                raise next(filter(absent, said))
+            said = []
             logger.warning("%s download interrupted at %d bytes (%d of %d tries in a row brought "
                            "nothing): %s", label, done, fruitless, attempts, e)
             pause = _pause(max(0, fruitless - 1))

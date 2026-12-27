@@ -290,7 +290,14 @@ them there. Source: https://github.com/quodlibet/mutagen.
   musicbrainz-server's `Constants.pm` holds (`SPECIAL_ARTIST_GIDS`). The
   English names of 29 of its languages, by their ids
   (`backend/artist_kin.py`, `LANGUAGE_NAMES`; since 2026-12-09), are its CC0
-  core data's.
+  core data's. Since 2026-12-27 a node loads the dump from the project's own
+  mirror (`worker/mirror.js`), MetaBrainz's server behind it: two of
+  MetaBrainz's archives, unmodified and free of charge, `mbdump.tar.bz2` (CC0
+  1.0) and `mbdump-derived.tar.bz2` (annotations, ratings and tags: CC
+  BY-NC-SA 3.0 US), each with its licence inside as `COPYING` and named beside
+  it (`/musicbrainz/NOTICE`), and MetaBrainz's `SHA256SUMS` with its signature.
+  The public key of that signature is in `backend/metabrainz_key.py`. The
+  mirror is not connected with the MetaBrainz Foundation or endorsed by it.
 - **Cover Art Archive** — album art, fetched by the node and served to its
   clients from there.
 - **Wikidata and Wikimedia Commons** — artist photos (since 2026-12-22).
@@ -311,8 +318,9 @@ them there. Source: https://github.com/quodlibet/mutagen.
   video's thumbnail stands in for a cover Cover Art Archive lacks.
   A terms-of-service matter for the user, not anti-circumvention.
 - **Cloudflare Workers** — the project's verification/notary service
-  (`worker/verify.js`) and, since 2026-12-10, its Last.fm Worker
-  (`worker/lastfm.js`), both operated by the maintainer, Cloudflare
+  (`worker/verify.js`), since 2026-12-10 its Last.fm Worker
+  (`worker/lastfm.js`) and, since 2026-12-27, its mirror of the MusicBrainz
+  dump (`worker/mirror.js`), all operated by the maintainer, Cloudflare
   processing what passes through them as his processor; **Resend** delivers
   the mails the notary sends (verification codes, invites).
 - **HQPlayer** (Signalyst) — a separate commercial product the node drives

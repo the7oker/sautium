@@ -99,7 +99,8 @@ Sautium node
 │   └── p2p/               sync server, DHT, chat, NAT traversal, account identity,
 │                          the shared sync walk both surfaces import
 └── Cloudflare Workers     email-verification CA, signed invites, notary timestamps;
-                           the network's one road to Last.fm (its key, its budget)
+                           the network's one road to Last.fm (its key, its budget);
+                           the mirror of the MusicBrainz dump
 ```
 
 The backend serves plain HTTP on `0.0.0.0:8800` (LAN access from phones is
@@ -189,7 +190,8 @@ sautium/
 │   └── support_desk.py             # what the two share: signed HTTP, node_text
 ├── worker/
 │   ├── verify.js                   # Cloudflare Worker (email CA, invites, notary)
-│   └── lastfm.js                   # Cloudflare Worker: the network's Last.fm proxy
+│   ├── lastfm.js                   # Cloudflare Worker: the network's Last.fm proxy
+│   └── mirror.js                   # Cloudflare Worker: the MusicBrainz dump's mirror (R2)
 ├── docs/
 │   ├── design/                     # POSITIONING, INFORMATION-ARCHITECTURE, BACKUP,
 │   │                               # P2P-SYNC-INTEGRITY, HARDWARE-TIERS, GEAR-ADVISOR…
@@ -267,6 +269,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/agent_install.py` | Claude Code fetched on demand, checked against the lockfile | NODE-RUNTIME |
 | `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |
 | `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` | MusicBrainz by MBID, its kept answers, the canon's premises | DATABASE_ARCHITECTURE |
+| `backend/mb_dump_load.py` + `backend/metabrainz_key.py` + `worker/mirror.js` | the MusicBrainz dump: its loader, MetaBrainz's signature of it, and the project's mirror | HARDWARE-TIERS § 7 |
 | `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` | the ListenBrainz dump loader; the dumps' shared mechanics and job | DATABASE_ARCHITECTURE |
 | `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
 | `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |

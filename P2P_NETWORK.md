@@ -2269,7 +2269,7 @@ already imported stay (`ON CONFLICT DO NOTHING`), only the url rows are new.
 Serving is gated on the whole wire table set (`local_dump_available`): a
 dump node whose dump predates the tables advertises no dump and answers
 `missing` until `download_and_load` adds them (the same version's archive when
-the mirror still has it, else the next full update), so a requester that
+the mirror or MetaBrainz's server still has it, else the next full update), so a requester that
 updates first simply keeps its names pending. A load's end and a dump's
 deletion serve or withdraw the dump on both runtimes at once (`NOTIFY
 sautium_mb_dump`, since 2026-12-01; the ListenBrainz family's

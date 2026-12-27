@@ -795,17 +795,19 @@ class DumpJob:
                 return False
             version = latest[0] if isinstance(latest, tuple) else latest
             st = loader.stats()
-            if (loader.loaded_version() == version and st.get("loaded")
+            # The mirror may be behind what the node took from MetaBrainz's own server
+            if ((loader.loaded_version() or "") >= version and st.get("loaded")
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False
             bad = self._read(f"{self.prefix}.dump_refused")
-            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] == version):
+            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] >= version):
                 # Its archive was no good (dump_common.refusing): not 25 GB of
                 # it each night, nor the one kept for a second try twice in a
                 # night. A person's Update tries it again. One kept of an
-                # older version stops the night too, and the newest was not tried
-                self._record_check("refused" if bad["version"] == version else "failed")
+                # older version stops the night too, and the newest was not tried.
+                # Newer than the mirror's: had from MetaBrainz's own server
+                self._record_check("refused" if bad["version"] >= version else "failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after
