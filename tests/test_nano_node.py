@@ -825,7 +825,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-mb._MIRROR = f"http://127.0.0.1:{server.server_port}"
+mb._METABRAINZ = f"http://127.0.0.1:{server.server_port}"
+mb._MIRROR = mb._METABRAINZ + "/none"
 mb._DATA, mb.VERSION_PATH = data, os.path.join(data, "VERSION")
 mb.disk_budget = lambda: {"can_fit": True, "required_gb": 0, "free_gb": 1, "download_gb": 0}
 profile = hardware_profile.resolve()

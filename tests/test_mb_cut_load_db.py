@@ -418,20 +418,22 @@ def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypat
 
 
 def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
-    """A file begun before may have been spoiled on this disk, so it is fetched whole once more."""
+    """A file begun before may have been spoiled on this disk, so it is fetched whole once more, and the last word is
+    MetaBrainz's own server's."""
     sums, fetched = node.publish(NEW), []
     core = Path(mb._dump_path("mbdump", NEW))
     whole = core.read_bytes()
     core.write_bytes(whole[:100])
     _mirror(monkeypatch, NEW, {**sums, "mbdump": "0" * 64})
-    monkeypatch.setattr(mb, "download_resumable",
-                        lambda url, path, *a, **k: (fetched.append(url), Path(path).write_bytes(whole)))
-    for refused in (None, NEW):
-        assert _refused(node) is None
-        job.start()
-        assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
-        assert _refused(node) == refused
-    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 2 and mb.loaded_version() == OLD
+
+    def fetch(url, path, *a, **k):
+        fetched.append((url.startswith(mb._MIRROR), bool(k.get("behind")), os.path.exists(path)))
+        Path(path).write_bytes(whole)
+    monkeypatch.setattr(mb, "download_resumable", fetch)
+    job.start()
+    assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
+    assert fetched == [(True, True, True), (True, True, False), (False, False, False)] and _refused(node) == NEW
+    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 3 and mb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("ends", ["kill -9 $$", "exit 1", "head -c 40 \"$1\"; exit 1"],

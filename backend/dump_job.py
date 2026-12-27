@@ -795,7 +795,8 @@ class DumpJob:
                 return False
             version = latest[0] if isinstance(latest, tuple) else latest
             st = loader.stats()
-            if (loader.loaded_version() == version and st.get("loaded")
+            # The mirror may be behind what the node took from MetaBrainz's own server
+            if ((loader.loaded_version() or "") >= version and st.get("loaded")
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
                 return False

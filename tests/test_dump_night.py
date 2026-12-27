@@ -1069,7 +1069,8 @@ def test_only_a_mirror_that_does_not_answer_has_no_version(monkeypatch, mirror, 
     """A 404 is an answer: waited for, it would be waited for for good."""
     httpx = pytest.importorskip("httpx")
     loader = pytest.importorskip(name)
-    monkeypatch.setattr(loader, "_MIRROR" if name == "mb_dump_load" else "_FULLEXPORT", mirror.url)
+    monkeypatch.setattr(loader, "_METABRAINZ" if name == "mb_dump_load" else "_FULLEXPORT", mirror.url)
+    monkeypatch.setattr(loader, "_mirrors_version", lambda: None, raising=False)
     monkeypatch.setattr(loader, "time", SimpleNamespace(sleep=lambda s: None))
     mirror.fails = fails
     if fails == 404:
