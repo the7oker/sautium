@@ -1814,8 +1814,9 @@ def _give_up_names(db: Session, moves: Dict[int, List[Tuple[int, str, str, Optio
     it waits under an id nobody asks for, as canon.identity.rename_albums has
     it wait, so whoever goes first, no card is met that is about to go itself,
     and the rating, the evenings and the picks of each stay with its files.
-    One stands that holds MusicBrainz's tracklist, another copy or the rest of
-    a copy's files, or that the seed picked and that comes apart.
+    One stands that is a record without them (ALBUM_STANDS), or holds another
+    copy or the rest of a copy's files, or that the seed picked and that comes
+    apart.
 
     Where one of a trade stands, it is a trade of copies: the album that goes
     to that name would be merged into the card, one of two ratings gone, and
@@ -1847,9 +1848,9 @@ def _give_up_names(db: Session, moves: Dict[int, List[Tuple[int, str, str, Optio
         return leaving, {}
     going, standing, album_of = set(), set(), {}
     for part in id_batches(sorted(left | comes.keys())):
-        for album, copies, listed, picked in db.execute(text("""
-                SELECT a.id::text, coalesce(array_agg(av.id) FILTER (WHERE av.id IS NOT NULL), '{}'),
-                       EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = a.id),
+        for album, copies, listed, picked in db.execute(text(f"""
+                SELECT a.id::text, coalesce(array_agg(av.id) FILTER (WHERE av.id IS NOT NULL), '{{}}'),
+                       {ALBUM_STANDS.format(al='a')},
                        EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = a.id)
                   FROM albums a LEFT JOIN album_variants av ON av.album_id = a.id
                  WHERE a.id = ANY(CAST(:a AS uuid[]))
@@ -1889,9 +1890,10 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
     the folder's shape did) move to the album of their new group, by the
     folder rule (_Albums.resolve). A copy all of whose files move to one
     group moves whole (_merge_album_variants), and an album left with no
-    other copy and no tracklist follows it (_update_album_uuid: sessions'
-    album origins, descriptions, genres with it) — so a title fixed in all
-    an album's files renames the album rather than leaving an empty one. A copy
+    other copy follows it (_update_album_uuid: sessions' album origins,
+    descriptions, genres with it), but for a record that stands without one
+    (ALBUM_STANDS) — so a title fixed in all an album's files renames the
+    album rather than leaving an empty one. A copy
     all of whose files leave for several groups goes itself with one of them —
     the group the album is already named by, else the largest — and the others
     leave first, file by file: the owner's rating and the sessions started from
@@ -1965,18 +1967,19 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                 if minted:
                     _ensure_album(db, target, title, credit)
                 if target != v.album_id:
-                    # An album that holds MusicBrainz's tracklist stays
-                    # behind its re-tagged copy; one that held only the
-                    # copy goes into the target whole.
-                    alone = v.album_id not in standing and not db.execute(text("""
-                        SELECT EXISTS (SELECT 1 FROM album_variants WHERE album_id = :a AND id <> :v)
-                            OR EXISTS (SELECT 1 FROM album_tracks at WHERE at.album_id = :a)"""),
+                    # A record that stands without its copy stays behind it
+                    # when it is re-tagged; an album that held only the copy
+                    # goes into the target whole.
+                    alone = v.album_id not in standing and not db.execute(text(f"""
+                        SELECT EXISTS (SELECT 1 FROM album_variants WHERE album_id = al.id AND id <> :v)
+                            OR {ALBUM_STANDS.format(al='al')} FROM albums al WHERE al.id = :a"""),
                         {"a": v.album_id, "v": vid}).scalar()
                     if alone:
                         # the old album's credits are its raw tags' (or the
-                        # canon's of them): the target keeps its own
-                        db.execute(text("DELETE FROM album_artists WHERE album_id = :a"),
-                                   {"a": v.album_id})
+                        # canon's of them), its slots nobody's tracklist: the
+                        # target keeps its own
+                        for t in ("album_artists", "album_tracks"):
+                            db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": v.album_id})
                         if title == LOOSE:
                             db.execute(text("""UPDATE albums SET musicbrainz_id = NULL,
                                                       mb_match_confidence = NULL,
@@ -2220,6 +2223,8 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     is called what MusicBrainz calls it, and is not asked.
     Tags that spell the shared name two ways give one id: it is spelled as the
     first of them by the alphabet.
+    A card those files make a leftover goes first (canon.identity.
+    fold_left_cards), so it is met by no name.
     ``shared_only`` is the one-time step's, which changes a name and nothing
     more: an album is renamed only where its discs' tags share another name
     than it has, for all its copies, and no card has that name — anyone's,
@@ -2228,8 +2233,10 @@ def name_by_discs(db: Session, album_ids: Iterable[str], touched_albums: Optiona
     none is no better a name, and a spelling is no other name. Returns how many
     albums were renamed."""
     from canon.album_titles import _sessions_follow
-    from canon.identity import _merge_album_variants, rename_albums
+    from canon.identity import _merge_album_variants, fold_left_cards, rename_albums
     from transliterate import latinize
+    if not shared_only:
+        fold_left_cards(db, files_of=album_ids)
     due = _disc_names_due(db, album_ids, shared_only)
     # the cards that stood under the name already
     met = rename_albums(db, {album: to[0][:2] for album, (_title, to) in due.items()}, retagged=True)
@@ -4365,6 +4372,22 @@ def _still_missing(file_ids: Sequence[int], asked_uncut: Set[int],
 ALBUM_HELD_BY_NOTHING = """NOT EXISTS (SELECT 1 FROM album_variants h_av WHERE h_av.album_id = {al}.id)
            AND NOT EXISTS (SELECT 1 FROM album_tracks h_at WHERE h_at.album_id = {al}.id)
            AND NOT EXISTS (SELECT 1 FROM seed_picks h_sp WHERE h_sp.album_id = {al}.id)"""
+
+# An album that stays a card when its last copy moves to another, correlated as
+# above: a record listed with its tracklist whoever owns it — of a release
+# group, another node's, a pick of the seed's — or one that keeps a song no
+# file here has and somebody heard or analysed (a stream's). Any other is no
+# record: a tracklist is MusicBrainz's and comes with a group, and its slots an
+# earlier release wrote of its files' tags. Left behind, it was offered as
+# missing with the owner's own songs on it (B-727).
+ALBUM_STANDS = """(EXISTS (SELECT 1 FROM album_tracks s_at WHERE s_at.album_id = {al}.id)
+           AND ({al}.musicbrainz_id IS NOT NULL OR {al}.imported
+                OR EXISTS (SELECT 1 FROM seed_picks s_sp WHERE s_sp.album_id = {al}.id)
+                OR EXISTS (SELECT 1 FROM album_tracks s_at WHERE s_at.album_id = {al}.id
+                              AND NOT EXISTS (SELECT 1 FROM owned_files s_f WHERE s_f.track_id = s_at.track_id)
+                              AND (EXISTS (SELECT 1 FROM embeddings s_e WHERE s_e.track_id = s_at.track_id)
+                                   OR EXISTS (SELECT 1 FROM listening_history s_l WHERE s_l.track_id = s_at.track_id)
+                                   OR EXISTS (SELECT 1 FROM demo_plays s_d WHERE s_d.track_id = s_at.track_id)))))"""
 
 
 class _DiscOf(NamedTuple):
