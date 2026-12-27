@@ -66,11 +66,14 @@ EMAIL_ROAD = ("This machine cannot compute its network identity: a verified emai
 # and why, in sight
 EMAIL_SUMMARY = "Verify it after setup in the Web UI (More › Profile) to invite friends by email."
 
-# An account begun anew, its password lost before its key was made (B-702):
+# An account begun anew, its password lost before it had a key (B-702):
 # what stays and what goes, said before the press by the launcher's window
 # and the Web UI's form
-ANEW_WHY = ("The key of {username} was never made, so nothing was signed with it and nobody in the network "
-            "knows this account. Another can take its place.")
+ANEW_LOST = "Password lost? This account has no key yet, so it can be begun anew, and your library stays."
+ANEW_IN_WINDOW = ("In Sautium's window, on the computer that runs it: Settings & Tools › Backup & Restore › "
+                  "Begin anew….")
+ANEW_WHY = ("The account {username} has no key yet: nothing was signed by it, and nobody in the network knows "
+            "it. Another account can take its place.")
 ANEW_STAYS = ("Stays: your library and its analysis, your listening history, playlists and chats, the settings, "
               "the music folders, HQPlayer.")
 ANEW_GOES = ("Goes: the nickname and password of this account, the key being made for it, and every browser "
@@ -106,5 +109,6 @@ def page_words(launcher: bool) -> dict:
         "email": [EMAIL_PAGE, email_more(where)],
         "email_road": list(EMAIL_ROAD),
         "email_sender": EMAIL_SENDER,
-        "anew": {"why": ANEW_WHY, "stays": ANEW_STAYS, "goes": ANEW_GOES, "named": ANEW_NAMED},
+        "anew": {"lost": ANEW_LOST, "in_window": ANEW_IN_WINDOW, "why": ANEW_WHY, "stays": ANEW_STAYS,
+                 "goes": ANEW_GOES, "named": ANEW_NAMED, "too_late": ANEW_TOO_LATE},
     }

@@ -1145,9 +1145,8 @@ class LauncherApp(ctk.CTk):
                 dialog.destroy()
                 self.begin_anew()
 
-            ctk.CTkLabel(dialog, wraplength=430, text_color="gray", font=ctk.CTkFont(size=12), text=(
-                "Password lost? Its key was never made, so the account can be begun anew here, "
-                "and your library stays.")).pack(padx=20, pady=(2, 4))
+            ctk.CTkLabel(dialog, wraplength=430, text_color="gray", font=ctk.CTkFont(size=12),
+                         text=setup_words.ANEW_LOST).pack(padx=20, pady=(2, 4))
             ctk.CTkButton(dialog, text="Begin anew…", width=140, command=lost,
                           fg_color="transparent", border_width=1).pack()
         field.bind("<Return>", lambda _e: finish())

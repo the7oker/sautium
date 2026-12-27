@@ -204,7 +204,8 @@ async def auth_status() -> dict:
     pairing PIN is currently outstanding."""
     configured = device_auth.account_configured()
     onboarding = not configured and not device_auth.identity_key_on_disk()
-    begin_anew = device_auth.begin_anew_open()
+    begin_anew = device_auth.begin_anew_at()
+    form = onboarding or begin_anew == "code"
     older = device_auth.older_identity()
     return {
         # An anonymous account (wizard, random password nobody has seen) is
@@ -225,11 +226,12 @@ async def auth_status() -> dict:
         # offers to create one. Never open over a key on disk, named or not.
         "onboarding": onboarding,
         # An account whose key has never existed: a lost password loses the
-        # account alone, which the setup code begins anew
+        # account alone, which is begun anew by the setup code ("code") or in
+        # the launcher's window ("window")
         "begin_anew": begin_anew,
         # No identity, while the database says the node had one: the setup
         # brings that one back, and makes another only when told to
-        "identity_missing": (onboarding or begin_anew) and device_auth.identity_missing(),
+        "identity_missing": form and device_auth.identity_missing(),
         # A key with no account beside it: nothing here can sign a browser in
         "unnamed_key": not configured and device_auth.identity_key_on_disk(),
         "pairing_open": device_auth.pin_state() is not None,
@@ -244,7 +246,7 @@ async def auth_status() -> dict:
         # While the setup form is open: this node never earns its identity
         # by computing (it runs no model — routers/p2p._email_road), so the
         # form's optional email is the way to one, and says so
-        "email_road": (onboarding or begin_anew) and _runs_no_model(),
+        "email_road": form and _runs_no_model(),
         # The setup's and the password block's sentences, one source with the
         # launcher's wizard (desktop/setup_words): here, so a form has them
         # before any sealed exchange — a node not yet accepted answers none

@@ -739,7 +739,8 @@ const vm = require('node:vm');
 const { Window, Ev, finger } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const flush = () => new Promise(r => setImmediate(r));
-let sheetConsole = true;               // whether the node has ./sautium
+let beginAnew = 'code';                // where an account with no key is begun anew (the status's word)
+const anewAsked = [];
 
 // A page that runs the openers as written; `answers` is the node: a path and
 // what it answers to a request (or a promise of it)
@@ -756,7 +757,6 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
     ALBUMS_SORT_CHECK_SVG: '<svg></svg>', variantLabel: v => v.label,
     mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
     openCompareByEar() {}, stepUpHostNote: () => '',
-    consoleCommandHtml: args => (sheetConsole ? `<code>${`./sautium ${args}`.trim()}</code>` : null),
     parseHash: () => 'home', render() {},
     notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
     libraryWake: { on: () => ({ abort: () => aborted.push('library') }),
@@ -774,7 +774,9 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
   };
   win.confirmDestructive = async () => false;
   win.Sautium = { auth: {
-    status: async () => ({ password_login: true }),
+    status: async () => ({ password_login: true, begin_anew: beginAnew }),
+    words: () => ({ anew: { lost: 'Password lost?', in_window: 'In its window.' } }),
+    showLoginGate: asked => anewAsked.push(asked),
     passwordField: (v, id, ac, attr) => `<div class="pw-field"><input class="add-gear-input" type="password" ${attr}></div>`,
     NEW_IDENTITY_COSTS: 'A new identity starts with no friends.',
   } };
@@ -1041,13 +1043,19 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     next.querySelector('[data-cancel]').click();
     await p.askAboutTheKey('interrupted');
     const third = p.document.querySelector('.add-gear-overlay');
-    const lost = overlay => { const line = [...overlay.querySelectorAll('p')].map(el => el.textContent).filter(t => /Password lost/.test(t)); return line[0] || null; };
+    const lost = overlay => ({ says: (overlay.querySelector('[data-lost]') || { textContent: null }).textContent,
+                               door: !!overlay.querySelector('[data-anew]') });
     const wayOut = { interrupted: lost(third), another: lost(o) };
-    third.querySelector('[data-cancel]').click();
-    sheetConsole = false;
-    await p.askAboutTheKey('interrupted');
-    wayOut.noConsole = lost(p.document.querySelector('.add-gear-overlay'));
-    sheetConsole = true;
+    third.querySelector('[data-anew]').click();
+    wayOut.pressed = { asked: anewAsked.slice(), sheets: p.document.querySelectorAll('.add-gear-overlay').length };
+    for (const at of ['window', null]) {
+      beginAnew = at;
+      await p.askAboutTheKey('interrupted');
+      const sheet = p.document.querySelector('.add-gear-overlay');
+      wayOut[at || 'keyLost'] = lost(sheet);
+      sheet.querySelector('[data-cancel]').click();
+    }
+    beginAnew = 'code';
     out.wayOut = wayOut;
     out.identity = { handle: !!o.querySelector('.sheet-handle'), scrim, field, scrolled, dragged, asked,
                      byX: { closed: !next.parentNode, again: !!third && third !== next } };
@@ -1266,14 +1274,16 @@ def test_the_terms_say_what_the_node_shares_already(family):
     assert "Accept these terms" not in before
 
 
-def test_a_password_lost_before_its_key_was_made_has_a_way_out_in_words(family):
+def test_a_password_lost_before_the_account_had_a_key_begins_it_anew(family):
     """Finish your identity asked for the one thing the person did not have,
-    and so did Profile › Change (B-702). Said where the node has the command;
-    the question over a key already made keeps its own two ways."""
+    and named the removal of the whole node as the way out (B-702). Its door
+    is the setup code's form; a launcher's node names its window; a key that
+    was made and is lost has neither."""
+    door = {"says": "Password lost?", "door": True}
     assert family["wayOut"] == {
-        "interrupted": "Password lost? Then set Sautium up again: on the machine, run ./sautium remove --data, "
-                       "then ./sautium. Its library, its analysis and its backups here go; your music files stay.",
-        "another": None, "noConsole": None}
+        "interrupted": door, "another": door, "pressed": {"asked": [{"anew": True}], "sheets": 0},
+        "window": {"says": "Password lost? In its window.", "door": False},
+        "keyLost": {"says": None, "door": False}}
 
 
 def test_the_identity_sheets_drag_is_its_x_and_its_scrolled_body_scrolls_first(family):

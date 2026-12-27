@@ -812,9 +812,18 @@ def _code(groups: int) -> str:
 def begin_anew_open() -> bool:
     """Whether the setup code begins this node's account anew: its key has
     never existed, and this process is the one that makes it."""
+    return begin_anew_at() == "code"
+
+
+def begin_anew_at() -> Optional[str]:
+    """Where an account whose key has never existed is begun anew: "code",
+    here, by the setup code; "window", the launcher's own, which makes its
+    key; None where a key is, or was."""
     from desktop.node_identity import key_never_existed
     d = _identity_dir()
-    return d is not None and births_here() and key_never_existed(d)
+    if d is None or not key_never_existed(d):
+        return None
+    return "code" if births_here() else "window"
 
 
 def setup_open() -> bool:

@@ -179,7 +179,7 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
     assert "const [email, emailMore] = (emailRoad ? w.email_road : w.email) || [\"\", \"\"];" in AUTH
     assert 'said(say(email, emailMore, { warn: emailRoad, about: "the email" }))' in AUTH
     assert AUTH.index("That email does not look right") < AUTH.index(
-        "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
+        "let res = await window.Sautium.auth.createAccount(...given, keep, email, anew);")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH
     assert "takeFirstRunEmailGrant" not in SHELL
 

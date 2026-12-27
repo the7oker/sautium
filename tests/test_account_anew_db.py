@@ -204,7 +204,7 @@ def test_a_password_lost_while_the_key_is_made_costs_the_account_alone(node, web
     status, first = web("first", LOST)
     assert status == 200 and first["key"] == "deriving"
     node.held.running(LOST)
-    assert web.status()["begin_anew"] is True and web.status()["onboarding"] is False
+    assert web.status()["begin_anew"] == "code" and web.status()["onboarding"] is False
     old = node.account()
     # The same code, still on the machine; without the word for it an account is never replaced
     assert node.code_file.read_text().strip() == code
@@ -223,7 +223,7 @@ def test_a_password_lost_while_the_key_is_made_costs_the_account_alone(node, web
     assert node.held.ended == [LOST, FOUND] and node.held.most == 1
     assert ni.pubkey_on_disk(node.folder) == _pubkey("second", FOUND) == node.account()["pubkey"]
     assert node.arrived == [_pubkey("second", FOUND)] and node.library() == library
-    assert not node.code_file.exists() and web.status()["begin_anew"] is False
+    assert not node.code_file.exists() and web.status()["begin_anew"] is None
     status, why = web("third", FOUND, code=code, anew=True)
     assert status == 409 and "was finished" in why and node.account()["username"] == "second"
 
@@ -238,7 +238,7 @@ def test_a_key_cut_short_by_a_restart_and_its_password_lost(node, web, caplog):
         code = node.start()                                # the thread of the run before is the process's that died
     assert code and code != before and node.code_file.read_text().strip() == code
     assert "the setup code to begin the account anew is " + code in caplog.text
-    assert device_auth.key_state() == "interrupted" and web.status()["begin_anew"] is True
+    assert device_auth.key_state() == "interrupted" and web.status()["begin_anew"] == "code"
     assert web("second", FOUND, anew=True)[0] == 200
     node.held.let(FOUND)
     _ended(node)
@@ -436,7 +436,7 @@ def test_a_launchers_node_is_begun_anew_in_its_window_alone(node, web, monkeypat
     ni.write_account(node.folder, ni.new_account("first", LOST, source="wizard"))
     monkeypatch.setattr(settings, "p2p_listen_port", 19000)
     assert node.start() is None and not node.code_file.exists()
-    assert web.status()["begin_anew"] is False
+    assert web.status()["begin_anew"] == "window"
     assert web("second", FOUND, code="AAAA-AAAA", anew=True) == (409, "account already exists")
     assert node.account()["username"] == "first"
 

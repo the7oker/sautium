@@ -214,9 +214,7 @@ class SettingsDialog(ctk.CTkToplevel):
         if node_identity.key_never_existed(node_identity._identity_dir()):
             ctk.CTkButton(row, text="Begin anew…", width=110, command=self._begin_anew,
                           fg_color="transparent", border_width=1).pack(side="left", padx=(6, 0))
-            self._hint(tab, (
-                "This account's key is not made yet. If its password is lost, Begin anew… puts another "
-                "account in its place, and your library stays."))
+            self._hint(tab, setup_words.ANEW_LOST)
         else:
             self._hint(tab, (
                 "This node's key, its certificate and the keys it retired, in one file: on another "
