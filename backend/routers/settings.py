@@ -1619,6 +1619,9 @@ def _library_state() -> Dict[str, Any]:
         "running":           bool(_enrich_state.get("running")),
         "cancel_requested":  bool(_enrich_state.get("cancel_requested")),
         "progress":          _enrich_state.get("progress"),
+        # its line says the wait for the quiet hours' end: the page puts the
+        # way to the hours under it
+        "quiet":             load_meter.says_quiet(_enrich_state.get("progress")),
     }
 
     # The screen reads each folder's state from the looks; opening it is a

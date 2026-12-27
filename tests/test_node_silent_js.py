@@ -452,6 +452,19 @@ def test_a_silent_change_or_tap_that_nobody_caught_is_said_and_the_pages_own_rea
                    "both": [SAID], "caught": [], "bug": [], "chainsLeft": 0}
 
 
+def test_the_page_under_the_sign_in_is_no_error_of_the_nodes():
+    """Behind the first dialog of a new node the page said "The node answered
+    with an error (HTTP 401)" (B-703)."""
+    out = _page(r"""async () => {
+      const words = status => unreachableCopy(httpError({ status }), 'Not found.');
+      const out = [401, 404, 500].map(words);
+      window.Sautium.auth.clocksApart = () => 'The clocks are apart.';
+      return [...out, words(401)];
+    }""")
+    assert out == ["This browser is not signed in.", "Not found.", "The node answered with an error (HTTP 500).",
+                   "The clocks are apart."]
+
+
 def test_a_switch_goes_back_to_what_the_node_last_said():
     """Never to the opposite of the wish: after two quick taps that is the
     wish before it, which the node may have taken or not."""

@@ -62,6 +62,7 @@ const renderOutputSettings = () => {
 };
 let lastRoot = null;
 let _outputScan = null, _outputListScan = null, _outputListListed = null;
+const window = { Sautium: {} };
 let _outputRowWords = null;
 const _outputForgets = new Map();
 
@@ -251,6 +252,9 @@ out.held.wasOutput = outputs([phone(true), kitchen], [], last);
 _outputForgets.get('uuid:speaker').at = 0;
 out.held.alone = outputs([], [], last);
 _outputForgets.clear();
+// -- no device of the machine's own, by what the node is --------------------------
+const native = kind => { window.Sautium.console = kind && { kind }; return outputs([], [], last); };
+out.native = Object.fromEntries(['agent', 'linux', 'by_hand', 'launcher', 'launcher_copy', null].map(k => [k, native(k)]));
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -264,6 +268,7 @@ def out() -> dict:
         _function("_scanCovered(s)"),
         _function("_outputEmptyWords(kind, scan)"),
         _function("_drawOutputScan(root)"),
+        _function("noNativeOutputWords()"),
         _function("_renderOutputs(data)"),
         _function("_rendererRow(r)"),
         _function("_heldRendererRow(held)"),
@@ -576,3 +581,15 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
     assert "Forgotten — Rescan or add it by address" in still
     assert "Forgotten — choose another output" in held["wasOutput"]
     assert 'data-held-udn="uuid:speaker"' in held["alone"] and 'data-scan-empty="dlna"' not in held["alone"]
+
+
+def test_the_machines_own_devices_are_said_missing_by_what_the_node_is(out):
+    """A Linux node was sent to "the launcher", which is Windows' and macOS's
+    alone (B-703)."""
+    plays = ("This node runs in Docker and has no sound output of its own: "
+             "it plays through HQPlayer, a DLNA player or this browser.")
+    said = {kind: re.search(r"CoreAudio</span>\s*</div>\s*<div class=\"row-stack-sub\">([^<]*)</div>", html)[1]
+            for kind, html in out["native"].items()}
+    here = "No audio device was found on this machine."
+    assert said == {"agent": plays, "linux": plays, "launcher": here, "launcher_copy": here, "null": here,
+                    "by_hand": plays + " On Windows and macOS the Sautium launcher plays to the machine's own devices."}
