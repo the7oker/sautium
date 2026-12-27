@@ -85,6 +85,8 @@ def _read(signature: bytes):
     while at < head:
         length = packet[at]
         if packet[at + 1] & 0x7F == _SIGNED_AT:
+            if length != 5:
+                raise ValueError(f"a time of {length - 1} bytes")
             signed_at = datetime.fromtimestamp(int.from_bytes(packet[at + 2:at + 1 + length], "big"), timezone.utc)
         at += 1 + length
     if signed_at is None:

@@ -112,7 +112,7 @@ export class MirrorCopy extends WorkflowEntrypoint {
       }
       const { previous, ...was } = held ?? {};
       const moved = await bucket.put(POINTER, JSON.stringify({ version, folder, files, previous: held ? was : null }),
-                                     held ? { onlyIf: { etagMatches: etag } } : {});
+                                     { onlyIf: held ? { etagMatches: etag } : { etagDoesNotMatch: "*" } });
       if (!moved) throw new Error("another copy moved the pointer meanwhile");
       return held?.folder ?? null;
     });

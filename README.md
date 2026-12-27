@@ -268,6 +268,11 @@ line below says. What leaves, and where:
   is in that node's share — the level their counts leave it and, once the node has spent its share, the first
   day one of their 32 days ends that would give it more — and in an answer it kept: that the artist or tag was
   asked before, and on which day; never whose.
+  And the offline MusicBrainz catalogue, if you download it or leave its automatic update on (**More → Offline
+  databases**): the project's copy of it lies there, so that it takes minutes, not hours. The request carries nothing
+  of your node but the address it comes from, which is counted for a minute against misuse and kept nowhere; who
+  downloaded is not recorded. Where the copy cannot be had, your node asks MetaBrainz's own server, which sees your
+  address as any website does.
   Cloudflare processes it all as the maintainer's processor, also outside the EEA, under its
   data-processing addendum (the EU's standard contractual clauses and the Data Privacy Framework). Why: to
   serve Last.fm's data within Last.fm's limits under one key, and your plays because you connected your account.

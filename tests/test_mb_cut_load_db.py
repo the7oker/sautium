@@ -417,6 +417,17 @@ def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypat
                                                    else "ADD COLUMN comment text"))
 
 
+def test_a_newer_one_loaded_meanwhile_is_not_loaded_over(node, monkeypatch):
+    """Another process of this database took MetaBrainz's newer one while this load waited for the lock."""
+    older = "20250101-000000"
+    assert older < OLD
+    _mirror(monkeypatch, older, node.publish(older))
+    monkeypatch.setattr(mb, "loaded_version", lambda: None)             # this one's own marker says nothing of it
+    mb.download_and_load()
+    assert node.one("SELECT value #>> '{}' FROM user_settings WHERE key = 'musicbrainz.db_version'") == OLD
+    assert not list(node.data.glob("*.tar.bz2"))
+
+
 def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
     """A file begun before may have been spoiled on this disk, so it is fetched whole once more, and the last word is
     MetaBrainz's own server's."""

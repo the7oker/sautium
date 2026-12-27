@@ -1,6 +1,8 @@
 # sautium-mirror: the project's mirror of the MusicBrainz dump (mirror.js,
-# DB-MIRROR-1). Deployed by the owner alone: `npx wrangler deploy -c
-# worker/mirror.toml`, after `npx wrangler r2 bucket create sautium-mirror`.
+# DB-MIRROR-1). Deployed by the owner alone: `npx --yes wrangler@latest deploy
+# -c worker/mirror.toml`, after `npx --yes wrangler@latest r2 bucket create
+# sautium-mirror`. By the newest wrangler: an old one (4.90) only warns that it
+# does not know `schedules` below and deploys without the weekly copy.
 # It has no secret. Its workers.dev address is what a node asks
 # (backend/mb_dump_load._MIRROR).
 name = "sautium-mirror"
@@ -21,8 +23,8 @@ invocation_logs = false
 [observability.traces]
 enabled = false
 
-# The whole archive is read back and hashed in one step: 8 GB of SHA-256 is
-# more than the 30 s an invocation has by default
+# The whole archive is read back and hashed in one step: about a minute for its
+# 8 GB (8 s a GiB in the local runtime), and an invocation has 30 s by default
 [limits]
 cpu_ms = 300_000
 
@@ -38,7 +40,7 @@ bucket_name = "sautium-mirror"
 # tries last. (SUN by name: Cloudflare counts the days from Sunday = 1.) A week
 # whose copy failed is made good by the next: a node takes a mirror's version
 # for three weeks (mb_dump_load.MIRROR_DAYS). By hand:
-# `npx wrangler workflows trigger sautium-mirror-copy -c worker/mirror.toml`
+# `npx --yes wrangler@latest workflows trigger sautium-mirror-copy -c worker/mirror.toml`
 [[workflows]]
 name = "sautium-mirror-copy"
 binding = "COPY"
