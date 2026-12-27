@@ -23711,9 +23711,10 @@
 
   // The "AI models" row: the owner's switch, or why there is none to move.
   // A node the setup made Nano is told what it is and that nothing is
-  // missing before how to change it (the figures: the image and the models
-  // of desktop/machine_tier.py's NANO_BELOW_* rule, the disk the setup asks
-  // for the full node). A node set up by hand has no console step (B-318):
+  // missing before how to change it (the figures: what comes over the network,
+  // the image's 1.0 GB as counted on 2026-12-27 and the models' as the
+  // switch's own question says it; the disk the setup asks for the full
+  // node, desktop/machine_tier.py's NANO_BELOW_* rule). A node set up by hand has no console step (B-318):
   // its compose file builds the models in, so absent there is an image they
   // do not load in.
   function hwModelsRow(hw) {
@@ -23746,7 +23747,8 @@
           ? 'Off — this node was set up as Nano, without the AI models: sound features arrive from other '
             + 'Sautium nodes, and nothing is missing from your library. To analyse music on this machine '
             + `instead, run on it: ${full.said} (it downloads about `
-            + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
+            + '1 GB, and needs 25 GB of free disk and 8 GB of memory to work well). Then turn the models on here: '
+            + 'they download about 4 GB more.'
           : 'Off — this install was set up without the models. On the machine, run: ' + full.said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
         <div class="row-stack-sub">${escapeProfileHtml(why)}</div></div>`;
@@ -24232,7 +24234,7 @@
       ${machinePowerRows(hw.power)}
       ${hwProfileRow(hw)}
       <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d, hw.models_coming))}. ${hw.nano && !hw.models_coming
-        ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
+        ? `Nothing is analysed here${hw.models === 'absent' ? '' : ' while the AI models are off'}: sound features arrive from other Sautium nodes.`
         : 'Scales analysis, model pre-warm and background load.'}</div></div>
       ${headroom}${power.rows}` });
   }

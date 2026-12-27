@@ -684,7 +684,7 @@ def machine_ready(checkout, monkeypatch):
             ("systemd_version", lambda: 257), ("root_label", lambda root: ""),
             ("image_plan", lambda env: built_here),
             ("build", lambda state, env, planned: ran.append("build")), ("start", lambda: ran.append("start")),
-            ("last_screen", lambda m, preset: ran.append(("screen", preset)))):
+            ("last_screen", lambda m, preset, born=None: ran.append(("screen", preset)))):
         monkeypatch.setattr(setup, name, value)
     monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(setup.agent, "install", lambda root: 0)
@@ -3655,6 +3655,57 @@ def test_the_last_screen_says_what_a_nano_node_does(monkeypatch, capsys):
     setup.last_screen(dict(m, swaps=[{"path": "/var/swap", "kind": "file", "medium": "sd_card"}]), "nano")
     assert "This machine's swap is a file on its card (/var/swap)." in capsys.readouterr().out
     assert "passes_on" not in SOURCE
+
+
+_MACHINE_LINE, _LAST_SCREEN = setup.machine_line, setup.last_screen
+
+
+def test_the_full_preset_on_a_node_born_nano_names_the_step_that_is_left(machine_ready, monkeypatch, capsys):
+    """`--preset full` gave the image its models and still began and ended
+    with "→ Nano. Nothing is analysed here": the switch that is left, AI
+    models › Turn on, was named nowhere (B-700). The node itself says whether
+    it is still off, at every later run too."""
+    asked = []
+    switch = {"models_switch": False}
+    for name, value in (("machine_line", _MACHINE_LINE), ("last_screen", _LAST_SCREEN),
+                        ("own_addresses", lambda: ["192.0.2.10"]), ("setup_code", lambda: None),
+                        ("tailnet_address", lambda: None), ("database_volume_exists", lambda: True),
+                        ("signed_get", lambda path: asked.append(path) or switch)):
+        monkeypatch.setattr(setup, name, value)
+    machine = dict(setup.machine(), cores=4)
+    monkeypatch.setattr(setup, "machine", lambda: machine)
+    env = machine_ready.root / ".env"
+    env.write_text("SAUTIUM_BIRTH_PRESET=nano\nSAUTIUM_IMAGE_MODELS=0\n")
+    nano = "This machine: 4 GB RAM, 4 cores, an NVMe SSD → Nano."
+
+    def run(*args):
+        assert setup.main([*args, "--yes"]) == 0
+        said = capsys.readouterr().out
+        first = next(line for line in said.splitlines() if line.startswith("This machine: "))
+        return first, " ".join(said[said.index("Sautium is running."):].split())
+    # Nano, as it was born: both ends name the way to the other node, and the node is asked nothing
+    first, last = run()
+    assert first == nano + (" To analyse your music on it instead, run ./sautium setup --preset full, now or later.")
+    assert nano + " Nothing is analysed here;" in last
+    assert "To analyse your music on this machine instead: ./sautium setup --preset full" in last and asked == []
+    # The models came with the image; their switch waits
+    full = "This machine: 4 GB RAM, 4 cores, an NVMe SSD; set up as the full node."
+    step = ("One step is left: turn the AI models on in Sautium (More › This machine › AI models › Turn on). "
+            "Until then nothing is analysed here.")
+    first, last = run("setup", "--preset", "full")
+    assert first == full + " Change it later in Sautium: More › This machine."
+    assert f"{full} {step}" in last and "→ Nano" not in last and asked == ["/api/settings/hardware"]
+    assert setup.agent.read_env(env)["SAUTIUM_BIRTH_PRESET"] == "nano"      # it is not born again
+    # ... as long as they do, whichever run asks; a node that did not answer is taken to wait
+    assert step in run()[1]
+    switch["models_switch"] = True
+    assert full in run()[1] and step not in run()[1]
+    switch.clear()
+    assert step in run()[1]
+    # A node born full is asked nothing: its switch is the person's own
+    asked.clear()
+    env.write_text("SAUTIUM_IMAGE_MODELS=1\n")
+    assert full in run()[1] and asked == []
 
 
 def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout, monkeypatch, capsys):

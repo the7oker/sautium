@@ -256,6 +256,20 @@ def machine_line(m: dict, preset: Optional[str]) -> str:
             f"{machine_tier.MEDIA[m['docker_root_medium']]}{said}")
 
 
+# Where a machine is made Nano, and where one that is says so: the way to the
+# other node, which the machine's own reading may be wrong to refuse it
+FULL_COMMAND = "./sautium setup --preset full"
+
+
+def models_wait(born: Optional[str]) -> bool:
+    """The AI models wait for their switch: a node born Nano
+    (db_migrate._apply_birth_preset) keeps them off when --preset full brings
+    them to its image, until the person turns them on in Sautium. Asked of
+    the node itself, which has just started; one that does not say is taken
+    to wait still."""
+    return born == "nano" and (signed_get("/api/settings/hardware") or {}).get("models_switch") is not True
+
+
 # -- the checks ------------------------------------------------------------------------
 
 def refuse_root() -> None:
@@ -1743,7 +1757,8 @@ def shared_network() -> Optional[Tuple[str, List[str]]]:
     return None
 
 
-def last_screen(m: dict, preset: Optional[str]) -> None:
+def last_screen(m: dict, preset: Optional[str], born: Optional[str] = None) -> None:
+    """`preset`: what the node is now; `born`: what it was born as."""
     addresses = own_addresses()
     address = addresses[0] if addresses else "127.0.0.1"
     url = f"http://{address}:{WEB_PORT}/"
@@ -1783,6 +1798,10 @@ def last_screen(m: dict, preset: Optional[str]) -> None:
         say("  arrive from other Sautium nodes. Your node asks other Sautium nodes about your artists and")
         say("  recordings and takes the sound features they hold, and answers them in turn — you can")
         say("  switch that off in Sautium (More › Network).")
+        say(f"  To analyse your music on this machine instead: {FULL_COMMAND}")
+    elif models_wait(born):
+        say(f"  This machine: {machine_line(m, preset)}. One step is left: turn the AI models")
+        say("  on in Sautium (More › This machine › AI models › Turn on). Until then nothing is analysed here.")
     else:
         say(f"  This machine: {machine_line(m, preset)}.")
     say("  This node answers on your home network. Never forward ports 8800, 8830 or 8831 on your router.")
@@ -2724,7 +2743,15 @@ def cmd_setup(args) -> int:
         raise Stop("this install reads its music where MUSIC_LIBRARY_PATH in .env says, and --music is for an "
                    "install that picks its folder in Sautium. To change over, delete that line from .env and run "
                    "this again: Sautium then reads the whole library again from the folder you choose")
-    say(f"This machine: {machine_line(m, preset)}. Change it later in Sautium: More › This machine.")
+    state = load_state()
+    assistant = args.assistant or ("claude" if held.get("SAUTIUM_IMAGE_ASSISTANT_CLI") == "1" else "none")
+    chosen = {**held, **image_choice(held, preset=preset, asked_preset=args.preset, assistant=assistant)}
+    # What the node is after this run, by what its image carries: one born
+    # Nano is that no more once --preset full gave it the models
+    becomes = "nano" if chosen["SAUTIUM_IMAGE_MODELS"] == "0" else None
+    say(f"This machine: {machine_line(m, becomes)}. "
+        + (f"To analyse your music on it instead, run {FULL_COMMAND}, now or later."
+           if becomes == "nano" else "Change it later in Sautium: More › This machine."))
     need = NEED_GB[preset]
     if not volume and m["docker_root_free_gb"] is not None and m["docker_root_free_gb"] < need:
         raise Stop(f"{m['docker_root']} has {m['docker_root_free_gb']:.0f} GB free, and this node needs "
@@ -2739,9 +2766,6 @@ def cmd_setup(args) -> int:
         say("Warning: this Pi's power supply is under its voltage right now. Under load it can switch")
         say("the Pi off. Use the official power supply.")
 
-    state = load_state()
-    assistant = args.assistant or ("claude" if held.get("SAUTIUM_IMAGE_ASSISTANT_CLI") == "1" else "none")
-    chosen = {**held, **image_choice(held, preset=preset, asked_preset=args.preset, assistant=assistant)}
     refusal = build_refusal(state, chosen, image_plan(chosen))
     if refusal:
         raise Stop(refusal)
@@ -2818,7 +2842,7 @@ def cmd_setup(args) -> int:
     start()
     state["done"] = True
     save_state(state)
-    last_screen(m, preset)
+    last_screen(m, becomes, preset)
     return 0
 
 
