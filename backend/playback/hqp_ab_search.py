@@ -799,13 +799,15 @@ class Timing:
     its last sound left the output its fragment's end showed (Status stopped
     and the meter quiet); the output rate it plays at; `grown` what its
     slips added to its start (a slip's step, held per filter: it stretches
-    only the steps it plays in)."""
+    only the steps it plays in); `heard` once a whole play the person heard
+    said its `d` and rate, not a warm-up alone (AB-DELAY-1)."""
     d: float
     start: float
     r: float
     tail: float
     rate: int
     grown: float = 0.0
+    heard: bool = False
 
 
 def silence(plays: Sequence[Timing], lead_s: float, ref: Optional[Timing] = None) -> float:
