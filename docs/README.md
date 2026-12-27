@@ -174,6 +174,7 @@ sautium/
 ├── desktop/
 │   ├── launcher.py                 # desktop launcher (CustomTkinter)
 │   ├── home_network.py             # this machine's own addresses, the one the home network reaches, its watch
+│   ├── windows_firewall.py         # the node's rules in Windows' firewall: read, made in one administrator's step
 │   ├── node_identity.py            # Ed25519 identity + account (Argon2id, NFKC)
 │   ├── sync_client.py              # import from remote + post-import classifiers
 │   ├── node_backup.py              # the `.sbk` format (seed-keyed HKDF + XChaCha20-Poly1305)

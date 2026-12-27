@@ -9,7 +9,6 @@ Manages two processes:
 import json
 import logging
 import os
-import re
 import secrets
 import select
 import shutil
@@ -25,7 +24,7 @@ from typing import Optional, Callable
 import psutil
 import psycopg2
 
-from desktop import vc_runtime
+from desktop import vc_runtime, windows_firewall
 from desktop.node_stop import STOP_CEILING_S
 from desktop.utils import PORT_ADVICE, port_refusal
 
@@ -99,24 +98,21 @@ def _same_folder(a, b) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-_NETSH = ("netsh", "advfirewall", "firewall")
-
-
-def _netsh(*words: str) -> subprocess.CompletedProcess:
-    """errors="replace": it speaks the console's code page, which is not the
-    one Python reads by; the rules' own names are ASCII."""
-    return subprocess.run([*_NETSH, *words], capture_output=True, text=True, errors="replace",
-                          creationflags=subprocess.CREATE_NO_WINDOW)
-
-
-FIREWALL_ASKED = ("Windows is about to ask for permission, for its “Windows Command Processor”: this lets phones and "
-                  "players on your network reach Sautium.")
-# ShellExecute's answer to a UAC prompt that was declined
-_SE_ERR_ACCESSDENIED = 5
+FIREWALL_ASKED = ("Windows is about to ask for permission, for its “Windows Command Processor”. “Yes” lets phones and "
+                  "players on your home network reach Sautium.")
 _FIREWALL_DECLINED = (
-    "Windows was not allowed to open its firewall for Sautium, so phones and players on your network cannot reach "
-    "this computer. Sautium will not ask again. To allow it: Windows Security › Firewall & network protection › "
-    "Allow an app through firewall › Change settings › Allow another app…, and add {python}")
+    "Windows' firewall was not opened for Sautium, so phones and players cannot reach this computer. Windows may now "
+    "ask by itself about “Python” and “Sautium”: both are parts of this app.\n\n"
+    "Sautium will not ask again. To let your devices in later, press “Let devices in…” in its window, at home. "
+    "Windows asks for an administrator's permission.")
+FIREWALL_UNCHANGED = "Windows' firewall still says the same about Sautium. The log says why: launcher.log."
+
+
+def _firewall_declined() -> Path:
+    """Kept while the firewall's rules were asked for and are not in, by their
+    names (an earlier launcher's among them)."""
+    from desktop.config_manager import get_data_dir
+    return get_data_dir() / "firewall-declined.txt"
 
 
 class _LateStart:
@@ -166,6 +162,9 @@ class ServiceManager:
         # it, never beside it. A quit does not wait for it (close); the
         # watchdog's restart of a crashed backend is no such start
         self._starting = threading.RLock()
+        # One administrator's prompt at a time: a start waits for the one the
+        # window's button asked for
+        self._firewall_step = threading.Lock()
         # What stopped listening in this process (its P2PManager's loops),
         # told to every backend it starts (B-390)
         from desktop.backend_serve import LoopsStopped
@@ -1071,77 +1070,101 @@ class ServiceManager:
         logger.info(f"{name} stopped")
 
     def _firewall_rules(self) -> dict:
-        """The Windows Firewall rules this node needs, by name: netsh's words
-        for each. The media surfaces (DLNA renderers fetch audio, send GENA
-        events) are open on every profile: Windows calls a home Wi-Fi Public
-        often enough that a renderer could play and never pull the bytes (the
-        2026-07-12 DLNA lesson). The backend's own peer surface only where
-        this install runs one (0 = off, the launcher's default: its sync
-        server serves the peers)."""
-        from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
-        ports = [(self.ports.get("web", 8000), "TCP", "private"),
-                 (f"{self.ports.get('media', 8832)},{self.ports.get('gena', 8833)}", "TCP", "any"),
-                 (self.ports.get("p2p_sync"), "TCP", "private"),
-                 (LAN_DISCOVERY_PORT, "UDP", "private"),
-                 (self.config["p2p"]["listen_port"], "TCP", "private"),
-                 (self.config["p2p"].get("spare_port"), "TCP", "private")]
-        return {f"Sautium ({protocol} {port})": ["dir=in", "action=allow", f"protocol={protocol}",
-                                                 f"localport={port}", f"profile={profile}"]
-                for port, protocol, profile in ports if port}
+        """The rules this node needs in Windows' firewall, by name. The
+        backend's own peer surface is among the player's ports only where this
+        install runs one (0 = off, the launcher's default: its sync server
+        serves the peers)."""
+        web = [port for port in (self.ports.get("web", 8000), self.ports.get("p2p_sync")) if port]
+        media = [self.ports.get("media", 8832), self.ports.get("gena", 8833)]
+        # The programs as they run: a virtual environment's python.exe starts
+        # another one
+        return windows_firewall.wanted(os.path.realpath(self._get_backend_python()),
+                                       os.path.realpath(psutil.Process().exe()), web, media)
 
     def _open_firewall(self, progress_cb: Optional[Callable] = None) -> None:
-        """Windows: the rules that are missing added, in one administrator's
-        prompt for all of them, said in the window before it comes. A No is an
-        answer: kept by the rules' names in the data folder, never asked
-        again, and said once with where to allow it."""
+        """Windows: the rules this node needs, before anything of it listens —
+        a program that listens with no rule for the network is what Windows
+        asks about by itself. One administrator's prompt, said in the window
+        before it comes. Not by itself after a No, whichever question it
+        answered: the window's button is the way back (let_devices_in)."""
         if sys.platform != "win32":
             return
-        from desktop.config_manager import get_data_dir
-        rules = self._firewall_rules()
-        try:
-            missing = [name for name in rules if name not in _netsh("show", "rule", f"name={name}").stdout]
-            if not missing:
-                return
-            declined = get_data_dir() / "firewall-declined.txt"
-            kept = declined.read_text(encoding="utf-8").splitlines() if declined.exists() else []
-            asked = [name for name in missing if name not in kept]
-            if not asked:
-                logger.info("Firewall rules not asked for again, they were declined: %s", ", ".join(missing))
-                return
-            commands = ([["add", "rule", f"name={name}", *rules[name]] for name in asked]
-                        + self._stale_p2p_rules(rules))
-            if all(_netsh(*words).returncode == 0 for words in commands):       # an administrator already
-                logger.info("Firewall rules added: %s", ", ".join(asked))
-                return
-            if progress_cb:
-                progress_cb(FIREWALL_ASKED)
-            import ctypes
-            batch = " & ".join(subprocess.list2cmdline([*_NETSH, *words]) for words in commands)
-            answer = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd", f'/c "{batch}"', None, 0)
-            if answer > 32:
-                logger.info("Firewall rules added (elevated): %s", ", ".join(asked))
-            elif answer == _SE_ERR_ACCESSDENIED:
-                logger.warning("Firewall rules declined: %s", ", ".join(asked))
-                with open(declined, "a", encoding="utf-8") as out:
-                    out.writelines(name + "\n" for name in asked)
-                self.start_notes.append(_FIREWALL_DECLINED.format(python=self._get_backend_python()))
-            else:
-                logger.warning("Firewall rules not added: %s (ShellExecute: %s)", ", ".join(asked), answer)
-        except OSError as e:
-            logger.warning("Firewall rules not added: %r", e)
+        with self._firewall_step:
+            try:
+                needed, rules = self._firewall_rules(), windows_firewall.read()
+                missing = windows_firewall.missing(rules, needed)
+                if not missing:
+                    return
+                refused = [rule for rule in rules if rule.asked and rule.action == "Block"
+                           and any(rule.of(need.program) for need in needed.values())]
+                if refused or _firewall_declined().exists():
+                    logger.info("Firewall rules not asked for again, they were declined: %s", ", ".join(missing))
+                    return
+                if progress_cb and not windows_firewall.administrator():
+                    progress_cb(FIREWALL_ASKED)
+                # Said only where it is so: the rules of a launcher before
+                # this one may let the devices at home in as they did
+                if (not self._make_firewall_rules(needed)
+                        and self._player_word(windows_firewall.PRIVATE) in windows_firewall.MENDED_BY_OURS):
+                    self.start_notes.append(_FIREWALL_DECLINED)
+            except OSError as e:
+                logger.warning("Firewall rules not added: %r", e)
 
-    @staticmethod
-    def _stale_p2p_rules(rules: dict) -> list:
-        """netsh's words that delete the rules of earlier P2P ports. The port
-        is drawn once an install and kept, so a reinstall, or a config wiped,
-        left its rule behind for ever: sixty-five had piled up on the
-        development machine, each an inbound port with nothing listening on
-        it, waiting for some unrelated program to bind it and be exposed to
-        the LAN. Only the range the draw lands in is swept (20000-29999): the
-        fixed ports' rules bear the same name. Asked when a rule is missing
-        alone, which a new port's is: it shares that prompt."""
-        listed = set(re.findall(r"Sautium \(TCP 2\d{4}\)", _netsh("show", "rule", "name=all").stdout))
-        return [["delete", "rule", f"name={name}"] for name in sorted(listed - rules.keys())]
+    def let_devices_in(self) -> str:
+        """The rules again, at a person's press: "" where they mended what
+        the window says, or the person said No. A Block of somebody else's may
+        stand over ours. The window hears the rules change by itself
+        (home_network.watch)."""
+        with self._firewall_step:
+            try:
+                if not self._make_firewall_rules(self._firewall_rules()):
+                    return ""
+                left = {network: word for network in (windows_firewall.PRIVATE, windows_firewall.PUBLIC)
+                        if (word := self._player_word(network)) in windows_firewall.MENDED_BY_OURS}
+                for network, word in left.items():
+                    rule = windows_firewall.deciding(windows_firewall.read(), *self._player(), network)
+                    logger.warning("The player is still \"%s\" on a %s network, by %s", word, network,
+                                   f"the firewall's rule {rule.name!r}" if rule else "no rule")
+            except OSError as e:
+                logger.warning("Firewall rules not added: %r", e)
+                return FIREWALL_UNCHANGED
+        return FIREWALL_UNCHANGED if left else ""
+
+    def _make_firewall_rules(self, needed: dict) -> bool:
+        """The administrator's step, and what came of it, read back and kept:
+        a No is an answer, and so is a Yes Windows did nothing with — asked
+        again at every start, neither would end."""
+        allowed = windows_firewall.make(needed)
+        missing = windows_firewall.missing(windows_firewall.read(), needed) if allowed else list(needed)
+        if missing:
+            logger.warning("Firewall rules %s: %s", "not taken by Windows" if allowed else "declined",
+                           ", ".join(missing))
+            _firewall_declined().write_text("".join(name + "\n" for name in missing), encoding="utf-8")
+        else:
+            logger.info("Firewall rules added: %s", ", ".join(needed))
+            _firewall_declined().unlink(missing_ok=True)
+        return allowed
+
+    def firewall_word(self, network: Optional[str]) -> str:
+        """What the window says of the player's port on this kind of network
+        (windows_firewall.player_word). A step of ours under way ends first:
+        half of it, the rules out and none in yet, is no state to speak of."""
+        if network is None:
+            return ""
+        with self._firewall_step:
+            try:
+                return self._player_word(network)
+            except OSError as e:
+                logger.warning("Windows' firewall could not be read: %r", e)
+                return ""
+
+    def _player(self) -> tuple:
+        """What of the player Windows' rules go by."""
+        return os.path.realpath(self._get_backend_python()), "TCP", self.ports.get("web", 8000)
+
+    def _player_word(self, network: str) -> str:
+        program, _, port = self._player()
+        return windows_firewall.player_word(program, port, network)
 
     def _free_port(self, port: int) -> Optional[str]:
         """The web port ready for a backend, or why it is not. What an earlier

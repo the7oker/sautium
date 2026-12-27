@@ -59,8 +59,9 @@ def models_stage_line(answer: dict) -> str:
 # 636 = the 606 the buttons and QR block needed, plus the folder caption
 # (11 px label + 14 px gap) under "Choose Music Folder…"; + 32 for the two
 # lines under the QR that say what pairing gives (PAIRED_DEVICE; measured
-# drawn, 2026-12-01: the lowest widget 558 → 590 px).
-WINDOW_WIDTH, WINDOW_HEIGHT = 480, 668
+# drawn, 2026-12-01: the lowest widget 558 → 590 px); + 16 for the firewall's
+# words and button with three lines of progress below them (FIREWALL_WORDS).
+WINDOW_WIDTH, WINDOW_HEIGHT = 480, 684
 # 150, not 180: the window is a fixed height and the Quit button is the
 # thing that falls off the bottom. Horizontal room is what we have to
 # spend, and a ~30-module code at 150px is still 5px per module — well
@@ -76,12 +77,25 @@ WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
 
-# Under the codes while it holds: the code is drawn, and leads nowhere. The
-# firewall rule of the web port is for Private networks alone
-# (service_manager._firewall_rules). It goes by itself once Windows says so.
+# Under the codes while it holds: who the code leads to on the network this
+# computer is on, by Windows' firewall (windows_firewall.player_word), and the
+# button under the words. It goes by itself once Windows says so.
 NETWORK_IS_PUBLIC = (
     "Windows treats this network as Public, so phones and other devices on it cannot open Sautium. "
     "If it is your home network, set it to Private: Settings › Network & internet › Properties.")
+FIREWALL_WORDS = {
+    "": ("", ""),
+    "cancelled": ("Windows' firewall blocks Sautium, so phones and players cannot reach it. "
+                  "This comes of “Cancel” in Windows' question about “Python”.", "Let devices in…"),
+    "blocked": ("Windows' firewall blocks Sautium, so phones and players cannot reach it.", "Let devices in…"),
+    "closed": ("Windows' firewall is not open for Sautium, so phones and players cannot reach it.", "Let devices in…"),
+    "shut": ("Windows' firewall blocks every incoming connection on a private network, so phones and players cannot "
+             "reach Sautium. The tick is in Windows Security › Firewall & network protection › Private network.", ""),
+    "public": (NETWORK_IS_PUBLIC, ""),
+    "public, open": ("Windows treats this network as Public, and devices on it can open Sautium's sign-in page. "
+                     "If it is not your home network, close it.", "Close it here…"),
+    "work": ("Windows says this is a work network. Other devices on it cannot open Sautium.", ""),
+}
 NO_NETWORK = "This computer is not connected to a network, so no other device can reach it."
 
 # pystray's notification: the body, then the title
@@ -339,9 +353,12 @@ class LauncherApp(ctk.CTk):
         # services came up. One blank column, the shape _draw_pairing_qr
         # builds, until it rebuilds the row with the real ones.
         self._code_column("", "")
-        # What keeps other devices from this computer's address, while something does
+        # What keeps other devices from this computer's address, while
+        # something does, and the way to mend it where Sautium has one
         self._network_words = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11),
                                            wraplength=WINDOW_WIDTH - 60, justify="center")
+        self._network_button = ctk.CTkButton(self, text="", width=130, height=22, font=ctk.CTkFont(size=11),
+                                             command=self._let_devices_in, fg_color="transparent", border_width=1)
         # Whoever scans a code here is this node's owner to it (STEP-UP-PIN-1
         # §7.3): said once, under the codes, whatever their count
         ctk.CTkLabel(self, text=PAIRED_DEVICE, text_color="gray", font=ctk.CTkFont(size=11),
@@ -430,14 +447,34 @@ class LauncherApp(ctk.CTk):
             ctk.CTkLabel(column, text=text, height=QR_LINE, font=ctk.CTkFont(size=11), **look).pack()
         return picture
 
-    def _say_network(self, words: str) -> None:
+    def _say_network(self, words: str, button: str = "") -> None:
         """Between the codes and what pairing gives; no room is taken while
         there is nothing to say."""
         self._network_words.configure(text=words)
+        self._network_button.configure(text=button)
+        self._network_button.pack_forget()
+        self._network_words.pack_forget()
         if words:
             self._network_words.pack(after=self._qr_frame, padx=20, pady=(0, 4))
-        else:
-            self._network_words.pack_forget()
+        if button:
+            self._network_button.pack(after=self._network_words, pady=(0, 6))
+
+    def _let_devices_in(self) -> None:
+        """Windows' firewall, by the administrator's prompt a press asks for.
+        The words above the button go by the firewall's own change
+        (_network_moved)."""
+        self._network_button.configure(state="disabled")
+
+        def _done(said: str):
+            self._network_button.configure(state="normal")
+            if said:
+                self._progress_text.configure(text=said)
+
+        def _run():
+            said = self.service_manager.let_devices_in()
+            self.ui_call(lambda: _done(said))
+
+        threading.Thread(target=_run, daemon=True, name="firewall").start()
 
     def ui_call(self, fn):
         """THE way a worker thread touches the UI. Tcl binds its interpreter
@@ -815,9 +852,9 @@ class LauncherApp(ctk.CTk):
             self._refresh_scan()
 
     def _network_moved(self):
-        """The system's word that a network came, went or changed
-        (home_network.watch, on its thread): the codes are drawn again where
-        they are not what they were."""
+        """The system's word that a network came, went or changed, or Windows'
+        firewall did (home_network.watch, on its thread): the codes are drawn
+        again where they are not what they were."""
         if self._shutting_down or not self._services_ready:
             return                          # the next services-ready draws them
         seen = self._reach()
@@ -837,9 +874,11 @@ class LauncherApp(ctk.CTk):
         def _fetch():
             # Both halves off the Tk thread: asking Tailscale whether it is up
             # spawns a process, and a frozen window is a worse bug than a
-            # slightly late QR.
-            info = self.api_client.request_pairing_code() or {}
+            # slightly late QR. The code last: its life runs from here, and
+            # the firewall's word waits for as long as Windows' prompt stands
+            # (firewall_word).
             reach = seen or self._reach()
+            info = self.api_client.request_pairing_code() or {}
             if self._shutting_down:
                 return
             try:
@@ -870,7 +909,7 @@ class LauncherApp(ctk.CTk):
             self._qr_labels = {ip: self._code_column(caption, f"http://{ip}:{port}") for ip, caption in targets}
             if not targets:
                 self._code_column("", "")
-            self._say_network(words)
+            self._say_network(*words)
             self._qr_drawn = reach
 
         for ip, widget in self._qr_labels.items():
@@ -886,7 +925,7 @@ class LauncherApp(ctk.CTk):
 
     def _reach(self) -> tuple:
         """The ways other devices reach this node, [(address, caption), …],
-        and what keeps them from it, "" for nothing.
+        and what keeps them from it: words and a button's, "" for none.
 
         Tailscale is offered only when it is actually up, so the second code
         appears for the people who set it up and for nobody else — which is
@@ -895,12 +934,12 @@ class LauncherApp(ctk.CTk):
         devices, including the ones with no Tailscale at all."""
         home = home_network.reach()
         if home.address is None:
-            return [], NO_NETWORK
+            return [], (NO_NETWORK, "")
         targets = [(home.address, "In this network")]
         ts = get_tailscale_ip()
         if ts:
             targets.append((ts, "From anywhere (Tailscale)"))
-        return targets, NETWORK_IS_PUBLIC if home.public else ""
+        return targets, FIREWALL_WORDS[self.service_manager.firewall_word(home.network)]
 
     def _identity_ready(self):
         """An identity is on disk: the notice has nothing left to say, the
@@ -1301,9 +1340,6 @@ class LauncherApp(ctk.CTk):
                 node_id = get_node_id() or ""
 
                 sync_port = settled_port(self.config)
-                if sync_port != self.config["p2p"]["listen_port"]:
-                    # A spare drawn just now has no rule in Windows' firewall yet
-                    self.service_manager._open_firewall(progress)
                 with self._p2p_lifecycle:
                     if self._shutting_down:
                         return
