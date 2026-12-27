@@ -178,7 +178,7 @@ class RestoreDialog(ctk.CTkToplevel):
             self, text_color="gray", justify="left", wraplength=470,
             text=("The backup you chose in the set-up was not restored. Restore it now, or later in "
                   "Settings & Tools › Backup & Restore.") if unfinished else (
-                  "A .sbk file written by Settings › Library › Backup. It opens on a node that "
+                  "A .sbk file made by Sautium's backup. It opens on a node that "
                   "holds its identity: on a new machine, bring the identity here first (its "
                   "identity file, or the account made with the same nickname and password)."),
         ).pack(padx=24, anchor="w")
@@ -209,8 +209,10 @@ class RestoreDialog(ctk.CTkToplevel):
 
     def _choose(self) -> None:
         from tkinter import filedialog
+
+        from desktop.backup_task import backup_dir
         chosen = filedialog.askopenfilename(
-            title="Sautium backup", parent=self,
+            title="Sautium backup", parent=self, initialdir=str(backup_dir()),
             filetypes=[("Sautium backup", "*" + nb.FILE_SUFFIX), ("All files", "*.*")])
         if chosen:
             self._take(Path(chosen))

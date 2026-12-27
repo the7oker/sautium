@@ -4,7 +4,7 @@ Product A of docs/design/BACKUP.md: one encrypted container holding a
 `pg_dump` of the node's own data (the MusicBrainz layer rides along as empty
 tables) and the identity documents. Shared by the launcher (restore flow,
 `desktop/restore.py`) and the backend (`backend/backup.py`: the job behind
-Settings > Library > Backup, and the `python -m backup` CLI in the container)
+More > Profile > Backup, and the `python -m backup` CLI in the container)
 the way `db_init` is: one implementation, imported by both.
 
 The file
