@@ -1883,8 +1883,6 @@ artist the recording is credited to (by more than a near name), then the
 one titled as the recording, then as a release prints it, the nearest in
 length, the least id. The other's files keep the recording on their rows.
 
-**A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
-cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
 **Files that part keep their recordings** (`occurrence._move`, since
 2026-12-27, CANON-LOWS-3). One song on two discs that were an album each is one
 track with two recordings; when the discs become one album its files part into
@@ -1894,6 +1892,8 @@ positions of the copy carry both, and a binding of the old track that no file
 on it carries. Until then every binding of such a track went with the stamps of
 all its files, and 28 files of 42,589 of one library lost a right one.
 
+**A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
+cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
 file sits on another's album, a compilation's or a guest's song, stays until
 the track layer, which weighs every file of his, says otherwise.
 
@@ -1922,7 +1922,12 @@ group, with the
 recordings they are about to write; and the cards' deal asks it of the groups
 the cards have, so that a pass over an artist takes a group back that is not
 good enough any more, for what the tiers find is written over what is held and
-finding nothing takes nothing away. The card is called by its tag then, what
+finding nothing takes nothing away. The tiers ask the deal's other question
+too where the deal would put the album on the row another node gave of that
+group (a seed pick's): that row keeps no tier's verdict, so there it is the
+songs that say whether they are the group's (`_Weights.leave`; since
+2026-12-27, CANON-LOWS-3; until then such an album was bound, joined to the
+row and taken off it again at every pass). The card is called by its tag then, what
 came with the group goes with it ("Whose the plain title is"), the group is one
 the artist lacks, and his next pass may find the album another. The songs keep
 the recordings they are found to be, and no track's id hangs on it. Where the
