@@ -23405,7 +23405,7 @@
   function _dumpStopped(copy, d) {
     if (d.load_cut) return d.loaded ? copy.stoppedUpdate : 'You stopped the loading. Download finishes it.';
     const button = d.loaded ? 'Update' : 'Download';
-    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept: ${button} goes on from there, or starts again if there is a newer version by then.`
+    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept: ${button} goes on from there, or starts again if another version is offered by then.`
       : `You stopped the download. ${button} starts it again.`;
   }
 

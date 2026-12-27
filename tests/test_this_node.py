@@ -1176,8 +1176,8 @@ def test_a_databases_row_says_what_a_cancel_left_and_what_goes_on_from_it():
 
     def buttons(html):
         return re.findall(r'data-action="\w+-(update|kept-delete|delete)">([^<]+)<', html)
-    assert ("You stopped the download. 26 GB is kept: Download goes on from there, or starts again if there is a newer "
-            "version by then." in first)
+    assert ("You stopped the download. 26 GB is kept: Download goes on from there, or starts again if another "
+            "version is offered by then." in first)
     assert "Stopped · 31 GB on the disk" in first
     # nothing of the catalogue is here, and what peers' slices brought is not theirs to delete by this
     assert buttons(first) == buttons(cut) == [("update", "Download"), ("kept-delete", "Delete download")]
@@ -1188,7 +1188,7 @@ def test_a_databases_row_says_what_a_cancel_left_and_what_goes_on_from_it():
     assert buttons(sent) == [("update", "Download"), ("kept-delete", "Delete download")]
     assert "You stopped the download. Download starts it again." in nothing and "Not downloaded" in nothing
     assert buttons(nothing) == [("update", "Download")]
-    assert "26 GB is kept: Update goes on from there, or starts again if there is a newer version by then." in update
+    assert "26 GB is kept: Update goes on from there, or starts again if another version is offered by then." in update
     # nothing says that the night will do what they stopped
     assert "waits until you press Update" in update and "tonight" not in update and "Update fetches them" in update
     assert ("You stopped the loading. Part of the catalogue may still be the older version. Update finishes it." in mb
