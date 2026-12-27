@@ -1481,8 +1481,10 @@ def _reconcile_phantoms(artist_id: str, missing_rgs: List[str]) -> None:
     into them first (canon.identity.fold_left_cards): the analysis on it is
     of those files and stays with them."""
     from canon.identity import ORPHAN_TRACK_SQL, fold_left_cards
+    from credits import lock_credits
     from database import get_db_context
     with get_db_context() as db:
+        lock_credits(db)        # first, before any row: a card's slots and credits go
         fold_left_cards(db, artist=artist_id)
         db.commit()
 
