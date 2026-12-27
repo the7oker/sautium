@@ -85,6 +85,14 @@ Edit `.env`:
 
 ### 3. Start services
 
+On a Linux machine without an NVIDIA card the shorter way is `./sautium`
+(below): it downloads the same image ready-made, in a few minutes. The line
+here builds it on the machine, Python and ffmpeg compiled from source: 24
+minutes and 15.7 GB of disk where it was measured (2026-12-27, x86-64, 4
+cores), 11.3 GB of that being Docker's build cache, which is of no use once
+the node runs (`docker builder prune` empties it, other projects' part
+included).
+
 ```bash
 docker compose up -d --build
 ```

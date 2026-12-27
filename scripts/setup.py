@@ -1255,6 +1255,17 @@ def build_refusal(state: dict, env: Dict[str, str], planned) -> Optional[str]:
             "set up on it from this release")
 
 
+def shown_pull(args: List[str], timeout: int) -> Tuple[int, str, str]:
+    """`docker pull` with its own progress on the terminal: hundreds of
+    megabytes went by under one line. Its errors are read as before."""
+    try:
+        result = subprocess.run(["docker", *(arg for arg in args if arg != "--quiet")], cwd=str(ROOT),
+                                stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"no answer in {timeout} s"
+    return result.returncode, "", result.stderr.decode("utf-8", "replace")
+
+
 def pulled(state: dict, env: Dict[str, str], planned) -> bool:
     """The image the release names, made this install's: already here or
     downloaded, then tagged with the name .env gives the node's image. False
@@ -1266,8 +1277,9 @@ def pulled(state: dict, env: Dict[str, str], planned) -> bool:
         if short:
             raise Stop(f"{short}: free some space and run ./sautium again")
         say("Downloading Sautium's image …")
-        reference, why = images.pull(planned, docker, agent.anonymous_config(ROOT),
-                                     lambda line: say("  " + printable(line)))
+        reference, why = images.pull(
+            planned, lambda args, timeout: (shown_pull if "pull" in args and sys.stdout.isatty() else docker)(args, timeout),
+            agent.anonymous_config(ROOT), lambda line: say("  " + printable(line)))
     if reference is None:
         refusal = machine_tier.image_build_refusal(machine_tier.machine_memory_kib())
         if refusal:
@@ -3168,6 +3180,13 @@ def way_back() -> Tuple[Optional[str], List[str]]:
     return nickname, [console_command.way_back_words(way, "./sautium identity export", str(folder), first=True)]
 
 
+def postgres_image() -> Optional[str]:
+    """The database's image, where it is on this machine: not Sautium's own,
+    so `remove` leaves it and says so."""
+    name = out(run(agent.compose_cmd(ROOT) + ["config", "--images", "postgres"])).strip()
+    return name if name and run(["docker", "image", "inspect", name]).returncode == 0 else None
+
+
 def cmd_remove(args) -> int:
     """Take Sautium off this machine: everything it runs and installed; the
     data only with --data, after the node's nickname is typed."""
@@ -3204,6 +3223,7 @@ def cmd_remove(args) -> int:
         # The database is the volume: its files are not deleted beside a volume that stayed
         raise Stop("the database's volume was not removed, so nothing of the node's data was deleted. "
                    "Mend what docker compose said above and run this again")
+    postgres = postgres_image()          # asked while .env and the compose files are there
     # An image pulled by digest is not gone when its name is: its digest
     # still names it. What the node's images and the agent's state name is
     # removed by that too
@@ -3250,6 +3270,9 @@ def cmd_remove(args) -> int:
             f" — but for {len(left)} file(s) another user owns (the first: {left[0]})" if left else ""))
     for line in done or ["nothing of Sautium's was running or installed"]:
         say("  " + line)
+    if postgres:
+        say("  PostgreSQL's image stays in Docker, for another program here may use it. To remove it too:")
+        say(f"  docker image rm {postgres}")
     user = os.environ.get("USER") or str(os.getuid())
     say()
     say("What only root can take back, if you ran it (paste into a terminal that may use sudo):")

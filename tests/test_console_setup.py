@@ -2916,6 +2916,36 @@ def test_the_setup_pulls_the_image_its_release_names_and_builds_nothing(checkout
     assert registry.calls == [f"tag {NAMED} sautium-backend:local"]
 
 
+DOCKER_THAT_PULLS = """#!/bin/sh
+printf '%s\\n' "$*" >>asked
+case " $* " in
+  *" pull "*) echo "layer 1: Downloading 12MB/900MB"; echo "why it failed" >&2; exit 3 ;;
+esac
+"""
+
+
+def test_the_download_is_seen_at_a_terminal_and_read_as_before(checkout, monkeypatch, tmp_path, capfd):
+    """Up to 0.9 GB came down under one line that did not move (B-703):
+    docker's own progress goes to the terminal, and what it says of a
+    failure is still read."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(DOCKER_THAT_PULLS)
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.setattr(setup.agent, "room_refusal", lambda planned, root: None)
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: 4 * 1024 ** 2)
+    for terminal in (True, False):
+        monkeypatch.setattr(setup.sys.stdout, "isatty", lambda: terminal, raising=False)
+        assert setup.pulled({}, NANO, PULL) is False
+        said = capfd.readouterr()
+        assert ("layer 1: Downloading 12MB/900MB\n" in said.out) is terminal
+        assert "could not be downloaded" in said.out and "why it failed" in said.out and said.err == ""
+        pulls = [line for line in (checkout / "asked").read_text().splitlines() if "pull" in line.split()]
+        assert pulls and all(("--quiet" in line) is not terminal for line in pulls)
+        (checkout / "asked").unlink()
+
+
 def test_a_pull_that_fails_is_the_build_on_a_machine_that_can_build_and_says_why(checkout, monkeypatch, capsys):
     registry = _Registry(monkeypatch)
     monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
@@ -3054,8 +3084,34 @@ def test_remove_takes_a_pulled_image_by_its_digest_too(installed, monkeypatch):
     assert not any("rm -rf" in name for name in removed)
 
 
+def test_remove_says_that_the_databases_image_stays_and_how_to_take_it(installed, monkeypatch, capsys):
+    """`remove` left it (657 MB in the trial) with no word (B-703): it is
+    PostgreSQL's, which another program on the machine may run on."""
+    image = "pgvector/pgvector@sha256:" + "ab" * 32
+    here = [True]
+
+    def run(args, **kw):
+        installed.asked.append(args)
+        asked_image = args == ["docker", "image", "inspect", image]
+        return subprocess.CompletedProcess(args, 0 if here[0] or not asked_image else 1, image.encode() + b"\n" if
+                                           args == ["docker", "compose", "config", "--images", "postgres"] else b"", b"")
+    monkeypatch.setattr(setup, "run", run)
+    words = ("PostgreSQL's image stays in Docker, for another program here may use it. To remove it too:\n"
+             f"  docker image rm {image}\n")
+    assert setup.main(["remove"]) == 0
+    assert words in capsys.readouterr().out
+    assert ["docker", "image", "rm", image] not in installed.asked
+    # asked while .env still names the compose files
+    monkeypatch.setattr("builtins.input", lambda prompt: "owner")
+    assert setup.main(["remove", "--data"]) == 0
+    assert words in capsys.readouterr().out
+    here[0] = False
+    assert setup.main(["remove"]) == 0
+    assert "PostgreSQL" not in capsys.readouterr().out
+
+
 def _args(**given):
-    return types.SimpleNamespace(**{"preset": None, "assistant": None, "music": None, "yes": True, **given})
+    return types.SimpleNamespace(**{"steps": False, "preset": None, "assistant": None, "music": None, "yes": True, **given})
 
 
 def test_a_machine_that_could_do_nothing_with_docker_is_told_before_it_installs_it(checkout, monkeypatch):
