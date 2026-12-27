@@ -1107,6 +1107,57 @@ works, keep the switch on, as the database gone does,
 and the library's word that its files changed or the database is back
 (`library_counts.OWNED_CHANGED`) goes on with them.
 
+### Where the MusicBrainz dump comes from
+
+**From the project's mirror, MetaBrainz's own server behind it** (since
+2026-12-27, DB-MIRROR-1; `mb_dump_load`, `worker/mirror.js`). That server gives
+a connection 0.4 to 1.9 MB/s (measured 2026-12-27), so the 8.4 GB of the two
+archives took hours of a new node's first evening, and every node more was its
+load. The mirror is a Cloudflare Worker over a private R2 bucket. It takes one
+version a week, in the night after Saturday's dump, serves that version and, for
+a day, the one before, and keeps no word of who asked.
+
+**It is trusted to be there, never for what it gives.** The archive's SHA-256
+is held against the version's `SHA256SUMS`, and the mirror's copy of those
+counts only under MetaBrainz's signature of them (`metabrainz_key`: RSA and
+SHA-512 by `cryptography`, the key of their database dumps pinned in the tree,
+fingerprint `D5E63B4BDCCE195642948684B8FC2375C777580F`, as
+https://musicbrainz.org/doc/MusicBrainz_Database/Download prints it). The sums
+do not name their version, so the signature's time does: within three days of
+it, or an old dump could be handed out as a new one. Sums that do not hold are
+passed over for those MetaBrainz's server gives over HTTPS. The day MetaBrainz
+signs with another key costs the mirror alone, until a release pins the new one.
+
+**Which version a load takes** (`latest_version`): the mirror's. MetaBrainz's
+newest, where the mirror does not answer or offers one over three weeks old
+(`MIRROR_DAYS`: its keeper missed two weeks and more). A node that took a newer
+one from MetaBrainz's server is up to date, for the night's check, for Update
+and for a forced load alike: an older version never takes a newer one's place.
+Where that newer one lacks tables a later Sautium reads, its own version's
+archives are asked for at MetaBrainz's. A cut load whose archives are gone takes
+the mirror's, whatever it was of.
+
+**The bytes are the same wherever they come from**, so a download goes on from
+the byte it reached at either source (`dump_common.download_resumable`,
+`behind`). A connection that ends goes to the mirror first again; one that
+brings nothing from the mirror goes on at MetaBrainz's server at once, and only
+where neither gives a byte does the job wait. A refusal ends the download where
+both refuse. A version MetaBrainz's server has no more (it kept one whole on
+2026-12-27) is given up after eight tries that bring nothing, about six
+minutes, and the load takes another version, once (`NotOffered`). Bytes that
+are not the version's are thrown away and fetched whole in the same run, the
+last time from MetaBrainz's server alone; not even those, and the version is
+refused as below.
+
+**How the mirror takes a version** (`MirrorCopy`, a Workflow): by parts of 64 MB
+over one connection, resting between them, each part a step whose result is
+kept, so a copy goes on where it was cut. What lies in R2 is read back and
+hashed against MetaBrainz's sums, and only then does the pointer move
+(`musicbrainz/current.json`), the one object that says what is offered; each
+copy writes into a folder of its own. A copy that fails removes what it brought
+and leaves the version offered as it was; the next week's takes the newest. It
+copies nothing it holds already.
+
 ### A dump's automatic update runs at night
 
 **A dump's automatic update runs at night** (since 2026-11-30,
@@ -1268,7 +1319,8 @@ unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many
 cores) is none either: the archive is read once more in the same load, by
 Python's own bz2 (`mb_dump_load._load_archive`). A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
-version, one of a file fetched whole does. A table
+version, one of a file fetched whole does (MusicBrainz's fetched whole in the
+same run since 2026-12-27, the last word its own server's). A table
 whose rows have another number of columns than ours is no bad archive either:
 MusicBrainz changed its schema, and the versions after it have them so
 (`dump_common.NewerFormat`). Nothing is removed and nothing fetched, by the
@@ -1288,14 +1340,14 @@ the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
 bytes, and gone on with it cost the whole archive a second time.
 
 **A mirror that does not answer is waited for** (since 2026-12-26,
-DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone or a
-5xx ends no job, where 45 s of the one and a single answer of the other did, and
+DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone, a
+5xx or (since 2026-12-27) a 429 ends no job, where 45 s of the one and a single answer of the other did, and
 nothing went on with it. The job waits as "queued", so the scan and the canon go
 on, for 3 s and then twice as long each time, 5 minutes at most, and asks at
 once when the node hears that the internet is there
 (`seed_import.internet_answers`). It waits as long as the node runs, one the
 night's check queued to the end of its window. The room is asked again after
-each wait. A 4xx, a full disk and a certificate that is not the mirror's fail at
+each wait. Any other 4xx, a full disk and a certificate that is not the mirror's fail at
 once, with their reason.
 
 **One load of a family at a time, across processes too**: the load's lock is
