@@ -887,10 +887,9 @@ def install_node(progress_cb: Optional[Callable] = None) -> bool:
 
 def _download_node(progress_cb: Optional[Callable] = None) -> None:
     import tarfile
-    import tempfile
     from desktop.utils import get_project_root
     root = get_project_root()
-    target = root / "node"
+    target, beside = root / "node", root / "_node_unpacked"
     if IS_WINDOWS:
         artifact, archive, program = "node", root / "_node_download.zip", "node.exe"
     else:
@@ -900,20 +899,25 @@ def _download_node(progress_cb: Optional[Callable] = None) -> None:
         if progress_cb:
             progress_cb(f"Downloading Node.js (~{node_download_mb()} MB)...")
         fetch(artifact, archive)
-        # Unpacked beside its destination so the final move is a rename.
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            if IS_WINDOWS:
-                with zipfile.ZipFile(archive, "r") as zf:
-                    zf.extractall(tmp)
-            else:
-                # npm and npx are links into lib/node_modules: kept, inside the folder
-                with tarfile.open(archive) as tar:
-                    tar.extractall(tmp, filter="data")
-            unpacked = next(Path(tmp).glob("node-v*"), None)
-            if unpacked is None:
-                raise RuntimeError("node-v* not found in the archive")
-            shutil.rmtree(target, ignore_errors=True)
-            shutil.move(str(unpacked), str(target))
+        # Unpacked beside its destination so the final move is a rename. Never
+        # in a folder of tempfile's: on Windows what is made there is its
+        # owner's alone, which after a start as administrator are the
+        # Administrators, and what is moved out keeps that — no later start
+        # without those rights could read node/.
+        shutil.rmtree(beside, ignore_errors=True)
+        beside.mkdir()
+        if IS_WINDOWS:
+            with zipfile.ZipFile(archive, "r") as zf:
+                zf.extractall(beside)
+        else:
+            # npm and npx are links into lib/node_modules: kept, inside the folder
+            with tarfile.open(archive) as tar:
+                tar.extractall(beside, filter="data")
+        unpacked = next(beside.glob("node-v*"), None)
+        if unpacked is None:
+            raise RuntimeError("node-v* not found in the archive")
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.move(str(unpacked), str(target))
         if not (target / program).exists():
             raise RuntimeError(f"{program} not found in the archive")
         logger.info("Node.js installed to %s", target)
@@ -922,6 +926,7 @@ def _download_node(progress_cb: Optional[Callable] = None) -> None:
         raise RuntimeError(f"Node.js download failed: {e}") from e
     finally:
         archive.unlink(missing_ok=True)
+        shutil.rmtree(beside, ignore_errors=True)
 
 
 def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] = None) -> bool:
