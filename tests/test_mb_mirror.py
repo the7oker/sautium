@@ -163,15 +163,28 @@ def test_a_newer_dump_that_lacks_tables_asks_for_its_own_versions_archives(two, 
     assert mb.latest_version() == OFFERED
 
 
-def test_the_mirror_is_asked_once_and_metabrainzs_server_again(two, monkeypatch):
-    """Some networks swallow the mirror's address: ten seconds of it, and there is a server behind it."""
+def test_the_mirror_is_given_ten_seconds_twice_and_metabrainzs_server_more(two, monkeypatch):
+    """Some networks swallow the mirror's address, and there is a server behind it."""
     httpx = pytest.importorskip("httpx")
     real, waits = httpx.get, []
     monkeypatch.setattr(httpx, "get", lambda url, **k: waits.append((url, k["timeout"])) or real(url, **k))
     two.mirror.fails, two.metabrainz.blips = 503, 2
     assert mb.latest_version() == NEWEST
-    assert waits == [(f"{two.mirror.url}/LATEST", httpx.Timeout(10.0))] + \
+    assert waits == [(f"{two.mirror.url}/LATEST", httpx.Timeout(10.0))] * 2 + \
         [(f"{two.metabrainz.url}/LATEST", httpx.Timeout(30.0))] * 3
+
+
+def test_one_blip_of_the_mirrors_does_not_send_a_load_to_the_slow_server(two):
+    two.mirror.blips = 1
+    assert mb.latest_version() == OFFERED
+    assert two.metabrainz.seen == []
+
+
+def test_the_mirrors_sums_are_asked_for_once(two):
+    two.mirror.blips = 1
+    two.metabrainz.publish(OFFERED)
+    assert mb.expected_sha256(OFFERED, "mbdump") == hashlib.sha256(CORE).hexdigest()
+    assert [path for path, _ in two.mirror.seen] == [f"/{OFFERED}/SHA256SUMS"]
 
 
 def test_a_cancel_is_heard_before_the_next_question():

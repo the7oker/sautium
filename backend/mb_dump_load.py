@@ -322,11 +322,12 @@ def _offered(version: str):
 
 def _small(url: str) -> bytes:
     """A file of a few lines. Retried — the handshake intermittently times
-    out, and one blip shouldn't fail the whole update. The mirror is asked
-    once, and for ten seconds: behind it there is MetaBrainz's server, and some
-    networks swallow its address without a word."""
+    out, and one blip shouldn't fail the whole update. The mirror is given ten
+    seconds: behind it there is MetaBrainz's server, and some networks swallow
+    its address without a word. It is asked again for LATEST alone: that blip
+    would send eight gigabytes to the slow server, one of the sums' a few lines."""
     import httpx
-    tries, seconds = (1, 10.0) if url.startswith(_MIRROR) else (3, 30.0)
+    tries, seconds = (3, 30.0) if not url.startswith(_MIRROR) else (2 if url.endswith("/LATEST") else 1, 10.0)
     for tries_left in reversed(range(tries)):
         try:
             r = httpx.get(url, timeout=httpx.Timeout(seconds), follow_redirects=True,

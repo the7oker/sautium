@@ -1131,10 +1131,10 @@ signs with another key costs the mirror alone, until a release pins the new one.
 
 **Which version a load takes** (`latest_version`): the mirror's. MetaBrainz's
 newest, where the mirror does not answer or offers one over three weeks old
-(`MIRROR_DAYS`: its keeper missed two weeks and more). The mirror is asked for
-its small files once, for ten seconds, and MetaBrainz's server three times, for
-thirty: some networks swallow the mirror's address without a word, and a person
-waits. A node that took a newer
+(`MIRROR_DAYS`: its keeper missed two weeks and more). The mirror is given
+ten seconds, twice for LATEST and once for the sums, and MetaBrainz's server
+three times thirty: some networks swallow the mirror's address without a word,
+and a person waits. A node that took a newer
 one from MetaBrainz's server is up to date, for the night's check, for Update
 and for a forced load alike: an older version never takes a newer one's place.
 Where that newer one lacks tables a later Sautium reads, its own version's
