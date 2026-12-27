@@ -659,7 +659,8 @@ def notify_identity_subscribers() -> None:
 
 def identity_event() -> Dict[str, Any]:
     """This node's identity as the worker last published it, for the page:
-    its status and detail, the lottery's progress, and whether the account's
+    its status and detail, the lottery's progress, the time its key takes
+    while one is being made (`expected_s`), and whether the account's
     email is verified — the other way to an identity, offered beside a proof
     that is still being mined or waits for memory. No status while no
     worker ever published (no account yet, P2P off). `support_known`: what a
@@ -669,6 +670,7 @@ def identity_event() -> Dict[str, Any]:
     row = db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
     return {"status": state.get("status"), "detail": state.get("detail"),
             "attempts": state.get("attempts"), "p_done": state.get("p_done"),
+            "expected_s": state.get("expected_s"),
             "email_verified": bool(row and row.get("email_verified")),
             "support_known": support_known()}
 

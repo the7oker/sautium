@@ -1456,7 +1456,7 @@ const [naclPath, shaPath, authPath, status] = process.argv.slice(-4);
 const made = {};
 function el(tag) {
   const e = { tag, hidden: false, textContent: '', innerHTML: '', disabled: false, children: [],
-              listeners: {}, value: '',
+              listeners: {}, value: '', classList: { toggle() {} },
               addEventListener(k, f) { this.listeners[k] = f; }, focus() {}, showModal() {},
               appendChild(c) { this.children.push(c); } };
   e.querySelector = (sel) => {
@@ -1913,7 +1913,7 @@ const made = {}, sent = [], confirms = [];
 let reloaded = false;
 function el(tag) {
   const e = { tag, hidden: false, textContent: '', innerHTML: '', disabled: false, children: [],
-              listeners: {}, value: '',
+              listeners: {}, value: '', classList: { toggle() {} },
               addEventListener(k, f) { this.listeners[k] = f; }, focus() {}, showModal() {},
               appendChild(c) { this.children.push(c); } };
   e.querySelector = (sel) => {
@@ -2007,7 +2007,7 @@ def test_the_gate_brings_an_identity_back_and_asks_nothing_before_its_key():
     assert out["confirms"] == [] and out["reloaded"] is True
     assert [{k: v for k, v in body.items() if k != "_pad"} for body in out["sent"]] == [
         {"username": "owner", "password": "a password", "setup_code": "AAAA-BBBB-CCCC",
-         "keep": False, "email": ""}]
+         "keep": False, "email": "", "anew": False}]
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": False}, confirm=True)
     assert "docker logs" in out["fields"]
 

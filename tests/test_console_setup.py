@@ -40,6 +40,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -1492,8 +1493,10 @@ class _Docker:
         text = " ".join(args)
         if args[-1] == "postgres":                      # PostgreSQL's own container: none in these cases
             return subprocess.CompletedProcess(args, 0, b"", b"")
-        if args[:2] == ["docker", "inspect"]:           # the backend's own container, never a one-off run
+        if args[:2] == ["docker", "inspect"] and "oneoff" in args[3]:  # the backend's own container, never a one-off run
             return subprocess.CompletedProcess(args, 0, "".join(f"{i} False\n" for i in args[4:]).encode(), b"")
+        if "inspect" in args or "--hash" in args:       # what it was made from: this image and these lines
+            return subprocess.CompletedProcess(args, 0, b"backend same" if "--hash" in args else b"same", b"")
         self.asked.append("ps" if " ps " in text else "logs" if " logs " in text else "up" if " up " in text else text)
         out = b""
         if " ps " in text:
@@ -1508,7 +1511,7 @@ class _Docker:
 def test_a_start_that_makes_the_container_again_keeps_the_old_ones_log(checkout, monkeypatch):
     docker = _Docker(monkeypatch, "abc123", remade=True)
     setup.start()
-    assert docker.asked == ["ps", "logs", "up", "ps"]                  # taken before the container goes
+    assert docker.asked == ["ps", "ps", "logs", "up", "ps"]            # taken before the container goes
     kept = setup.agent.kept_logs(checkout)
     assert len(kept) == 1 and kept[0].name.endswith("-setup.log")
     assert kept[0].read_text() == "backend  | the old container's last lines\n"
@@ -1549,13 +1552,15 @@ def test_the_log_the_setup_keeps_holds_nothing_of_a_setup_codes_form(checkout, m
 class _Compose:
     """`docker compose` as start() asks it, with compose's own rule for a
     service's container: made again when the service's hash — here of the
-    lines of .env that reach PostgreSQL — is not the one the container was
-    made from, which is its label."""
+    lines of .env that reach PostgreSQL, of the music folders for the
+    backend — is not the one the container was made from, which is its
+    label, or its image is another."""
 
     def __init__(self, monkeypatch, env, postgres=True, backend=True):
         self.env, self.asked = env, []
         self.backend = "running" if backend else "exited"
         self.label = self.hash() if postgres else None
+        self.folders, self.image, self.runs = self.roots(), "sha256:1", "sha256:1"
         monkeypatch.setattr(setup, "run", self.run)
         monkeypatch.setattr(setup.agent, "_run", self.run)
         monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
@@ -1566,6 +1571,10 @@ class _Compose:
         return hashlib.sha256(repr(sorted((k, v) for k, v in held.items() if k.startswith(("PG_", "POSTGRES_")))
                                    ).encode()).hexdigest()
 
+    def roots(self):
+        override = self.env.parent / setup.ROOTS_OVERRIDE
+        return "-".join(setup.held_roots(override)).replace("/", ".") or "none"
+
     def run(self, args, **kw):
         out = b""
         if args[:3] == ["docker", "compose", "ps"]:
@@ -1575,7 +1584,13 @@ class _Compose:
             elif not running or self.backend == "running":
                 out = b"be1\n"
         elif args[:4] == ["docker", "compose", "config", "--hash"]:
-            out = f"postgres {self.hash()}\n".encode()
+            out = f"{args[4]} {self.hash() if args[4] == 'postgres' else self.roots()}\n".encode()
+        elif args[:3] == ["docker", "image", "inspect"]:
+            out = self.image.encode()
+        elif args[-1] == "be1" and args[3] == "{{.Image}}":
+            out = self.runs.encode()
+        elif args[-1] == "be1" and "config-hash" in args[3]:
+            out = self.folders.encode()
         elif args[:2] == ["docker", "inspect"] and "com.docker.compose.oneoff" in args[3]:
             out = "".join(f"{i} False\n" for i in args[4:]).encode()
         elif args[:2] == ["docker", "inspect"]:
@@ -1590,6 +1605,7 @@ class _Compose:
             self.asked.append("up" + (": postgres made again under a running backend"
                                       if self.label not in (None, self.hash()) and self.backend == "running" else ""))
             self.label, self.backend = self.hash(), "running"
+            self.folders, self.runs = self.roots(), self.image
         return subprocess.CompletedProcess(args, 0, out, b"")
 
 
@@ -1630,6 +1646,164 @@ def test_a_run_that_makes_postgres_again_stops_the_backend_first(checkout, monke
     first = _Compose(monkeypatch, env, postgres=False, backend=False)
     setup.start()
     assert first.asked == ["up"]
+
+
+class _Events:
+    """The node's event stream on loopback (routers/player's), saying the
+    identity words a test gives it; its door signed as the node checks it."""
+
+    def __init__(self, monkeypatch, checkout):
+        import http.server
+        import queue
+        import threading
+        (checkout / "data" / "node_identity" / ".api_secret").write_text("the-nodes-secret\n")
+        self.words, self.asked = queue.Queue(), threading.Event()
+        said = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                assert self.path == "/api/events" and self.headers["X-Sautium-Sig"]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"t": "hello"}\n\ndata: {"t": "library", "d": "' + b"x" * 9000 + b'"}\n\n')
+                said.asked.set()
+                for word in iter(said.words.get, None):
+                    self.wfile.write(b": keepalive\n\ndata: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
+
+            def log_message(self, *a):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(setup, "NODE_API", f"http://127.0.0.1:{self.server.server_port}")
+
+    def say(self, status, **more):
+        self.words.put({"status": status, "detail": None, **more})
+
+    def end(self):
+        self.words.put(None)
+
+
+@pytest.fixture
+def events(checkout, monkeypatch):
+    stream = _Events(monkeypatch, checkout)
+    yield stream
+    stream.end()
+    stream.server.shutdown()
+    stream.server.server_close()
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """What the setup reads, and the end a person types at."""
+    import pty
+    mine, theirs = pty.openpty()
+    with os.fdopen(theirs, "r") as stdin, os.fdopen(mine, "w") as keys:
+        monkeypatch.setattr(setup.sys, "stdin", stdin)
+        yield keys
+
+
+def _waiting(step):
+    import threading
+    thread = threading.Thread(target=step, daemon=True)
+    thread.start()
+    return thread
+
+
+def _said(capsys, words, held=""):
+    """What was printed until `words` were, `held` before it."""
+    end = time.monotonic() + 20
+    while words not in held:
+        assert time.monotonic() < end, held
+        held += capsys.readouterr().out
+        time.sleep(0.01)
+    return held
+
+
+@pytest.mark.parametrize("moved", ["a folder", "its image", "postgres"])
+def test_a_start_that_would_cut_the_accounts_key_waits_for_it(checkout, monkeypatch, events, capsys, moved):
+    """B-705. `./sautium --music …` right after the account was made — the
+    very order the last screen names — made the backend's container again and
+    lost the key minutes into its making, and the page then asked for a
+    password nobody was told to have at hand."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    env = checkout / ".env"
+    env.write_text("POSTGRES_PASSWORD=kept\nCOMPOSE_FILE=docker-compose.pi.yml\n")
+    compose = _Compose(monkeypatch, env)
+    if moved == "a folder":
+        setup.write_roots(["/srv/music", setup.AUTOMOUNT_BASE])
+    elif moved == "its image":
+        compose.image = "sha256:2"
+    else:
+        setup.agent.set_env(env, "PG_SHARED_BUFFERS", "64MB")
+    started = _waiting(setup.start)
+    assert events.asked.wait(20), "the node was started again and nobody asked it for its key"
+    events.say("deriving", expected_s=430)
+    said = _said(capsys, "waits for it")
+    assert compose.asked == [] and started.is_alive()
+    assert "it takes some minutes, once (about 7 on this machine)" in said and "Type now" not in said
+    events.say("checking")
+    started.join(20)
+    assert compose.asked[-1].startswith("up") and not started.is_alive()
+    said = capsys.readouterr().out
+    assert said.index(setup.KEY_MADE) < said.index("Starting Sautium")
+
+
+def test_a_start_that_changes_nothing_asks_the_node_nothing(checkout, monkeypatch, events):
+    env = checkout / ".env"
+    env.write_text("POSTGRES_PASSWORD=kept\nCOMPOSE_FILE=docker-compose.pi.yml\n")
+    compose = _Compose(monkeypatch, env)
+    setup.start()
+    assert compose.asked == ["up"] and not events.asked.is_set()
+
+
+def test_the_person_may_go_on_without_the_key(events, terminal, capsys):
+    """One word, `now`: a line pasted for the shell after the command is none."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    said = _said(capsys, setup.KEY_NOW)
+    assert "once. Sautium has to start again" in said                    # the node named no time
+    terminal.write("ls\n")
+    terminal.flush()
+    events.say("deriving")
+    waits.join(0.5)
+    assert waits.is_alive()
+    terminal.write("Now\n")
+    terminal.flush()
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+def test_a_key_the_node_asks_about_is_waited_for_too(events, terminal, capsys):
+    """Held in memory until the person answers: a start again loses it as well."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.say("another_identity")
+    _said(capsys, setup.KEY_ASKED)
+    assert waits.is_alive()
+    events.say("mining")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", ["ready", "interrupted", "needs_email", None])
+def test_a_node_making_no_key_holds_nobody(events, terminal, capsys, status):
+    events.say(status)
+    setup.let_the_key_finish()
+    assert capsys.readouterr().out == ""
+
+
+def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, capsys):
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.end()
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+    (checkout / "data" / "node_identity" / ".api_secret").unlink()       # nothing to sign with: nobody to ask
+    setup.let_the_key_finish()
 
 
 def test_a_start_that_leaves_the_container_keeps_nothing_and_trims_nothing(checkout, monkeypatch):
@@ -3301,11 +3475,14 @@ def test_every_stop_of_the_backend_the_console_and_the_agent_run_outlasts_its_ce
     assert all("timeout=node_stop.COMPOSE_STOP_TIMEOUT_S" in line for _, line in lines), lines
 
 
-def test_update_leaves_a_name_and_opens_nothing_a_container_left(installed, capsys):
+def test_update_leaves_a_name_and_opens_nothing_a_container_left(installed, monkeypatch, capsys):
     requests = installed.root / "run" / "requests"
     requests.mkdir(parents=True)
     (installed.root / "host" / "agent.log").write_text("earlier\n")
-    assert setup.main(["update"]) == 0
+    # An account's key being made is waited for before the agent is asked (B-705)
+    waited = []
+    monkeypatch.setattr(setup, "let_the_key_finish", lambda: waited.append((requests / "update").exists()))
+    assert setup.main(["update"]) == 0 and waited == [False]
     assert (requests / "update").is_file() and (requests / "update").stat().st_size == 0
     assert ["systemctl", "--user", "start", "--wait", "sautium-host-agent.service"] in installed.asked
     assert "earlier" not in capsys.readouterr().out               # only what the agent wrote since
@@ -3337,6 +3514,16 @@ def test_status_says_what_is_there_and_changes_nothing(installed, monkeypatch, c
     said = capsys.readouterr().out
     assert f"Music root {installed.root.parent}: there" in said
     assert "Tailscale: this machine is 100.64.0.10" in said and "Funnel is on" not in said
+    assert "Account:" not in said
+    # An account with no key yet: where its code is, and never the code, on a screen people paste
+    identity = installed.root / "data" / "node_identity"
+    identity.mkdir(parents=True, exist_ok=True)
+    (identity / "account.json").write_text('{"username": "owner", "pubkey": null}')
+    (identity / "setup_code.txt").write_text("ABCD-EFGH\n")
+    assert setup.main(["status"]) == 0
+    said = capsys.readouterr().out
+    assert "Account: it has no key yet." in said and "in data/node_identity/setup_code.txt" in said
+    assert "ABCD" not in said
     assert sorted(p.name for p in (installed.root / "host").iterdir()) == before
     asked = [" ".join(a) for a in installed.asked]
     assert not any(word in line for line in asked for word in (" up", " down", " stop", " rm", "sudo")), asked
@@ -3857,6 +4044,32 @@ def test_the_full_preset_on_a_node_born_nano_names_the_step_that_is_left(machine
     asked.clear()
     env.write_text("SAUTIUM_IMAGE_MODELS=1\n")
     assert full in run()[1] and asked == []
+
+
+def test_the_last_screen_tells_an_account_without_its_key_from_no_account(checkout, monkeypatch, capsys):
+    """The code outlives the account's making until its key is there (B-702):
+    the screen still invited to "create your account", with a QR that opens
+    the setup, on a node that has one."""
+    drawn = []
+    for name, value in (("own_addresses", lambda: ["192.0.2.10"]), ("tailnet_address", lambda: None),
+                        ("qr", lambda text: drawn.append(text))):
+        monkeypatch.setattr(setup, name, value)
+    identity = checkout / "data" / "node_identity"
+    m = {"ram_gib": 15.5, "cores": 4, "docker_root_medium": "nvme", "docker_root_free_gb": 50.0, "swaps": []}
+
+    def said():
+        setup.last_screen(m, None)
+        return " ".join(capsys.readouterr().out.split())
+    (identity / "setup_code.txt").write_text("ABCD-EFGH\n")
+    assert "Setup code ABCD-EFGH asked once, when you create your account" in said() and len(drawn) == 1
+    (identity / "account.json").write_text('{"username": "owner", "pubkey": null}')
+    keyless = said()
+    assert "This node has its account already: sign in with its nickname and password." in keyless
+    assert ("Password lost? The account has no key yet, so its sign-in page can begin it anew, and your library "
+            "stays. It asks for the setup code: ABCD-EFGH") in keyless
+    assert "create your account" not in keyless and "#setup=" not in keyless and len(drawn) == 1
+    (identity / "setup_code.txt").unlink()                             # its key is there
+    assert "Password lost?" not in said()
 
 
 def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout, monkeypatch, capsys):
