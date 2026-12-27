@@ -81,7 +81,8 @@ LISTENBRAINZ = Dump(
     tables=0.95,
     twice=0.95,         # both are built whole beside the old ones
     parked=0.0,
-    # The old tables while the new are built 1, and the spare
+    # The log 1 (0.74 measured at a launcher's stock settings, 2026-12-27;
+    # none under a compose file's wal_level=minimal), and the spare
     working=3.0,
     spare=2.0,
 )
