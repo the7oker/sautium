@@ -224,8 +224,8 @@ def test_a_folder_that_does_not_open_says_why(tree, monkeypatch):
     with pytest.raises(library_root.Refused) as refused:
         library_root.places(str(tree.music))
     assert str(refused.value) == (
-        "Sautium may not open that folder: its permissions keep Sautium out. On the machine, run ./sautium in the "
-        "folder Sautium was installed in: it shows the step that lets Sautium in.")
+        "Sautium may not open that folder: its permissions keep Sautium out. On the machine, run ./sautium --steps in "
+        "the folder Sautium was installed in: it shows the step that lets Sautium in.")
 
 
 def test_the_count_stops_at_its_bound(tree, monkeypatch):

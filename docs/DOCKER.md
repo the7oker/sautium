@@ -106,7 +106,9 @@ It reads how much the machine can carry and makes a small board a **Nano**
 node — nothing analysed there, sound features taken from other nodes. It
 never calls `sudo`: a step that needs root (lingering, mounting plugged
 disks read-only) is printed whole for you to paste, and one you leave out is
-not asked again (`./sautium --steps` prints it). The music folder, the
+not asked again (`./sautium --steps` prints it, and since 2026-12-27 looks
+inside the music folders too for one whose permissions keep Sautium out, as a
+scan's "Files not added" names it). The music folder, the
 assistant and the output are then chosen in the Web UI. `./sautium status`,
 `roots` (since 2026-11-22: the folders it may read music from, and
 `--forget <folder>`), `pair`, `identity export|import` (the identity file),

@@ -2857,9 +2857,11 @@ class LibraryScanner:
                   be an artist's photo or is an album's sleeve
                   (folder_pictures.candidate), by its walk path. None is
                   opened.
-            not_taken: filled with each audio file no scan can take, by its
-                  walk path, and why: a format this node does not read, or a
-                  path that is no Unicode, which no text column holds.
+            not_taken: filled with what the walk passed over, by its walk
+                  path, and why: an audio file in a format this node does not
+                  read, or of a path that is no Unicode, which no text column
+                  holds; a folder it could not list (not the library's own,
+                  which has its state) and a link to one outside the library.
 
         Returns:
             (audio file Paths, .cue file Paths, folders that could not be
@@ -2891,8 +2893,10 @@ class LibraryScanner:
         # read (a stale nested mount) as a plain name. Entry types come from
         # the directory listing, so a regular file costs no stat; a symlink is
         # followed to its file (rglob's is_file did the same; link_admitted
-        # says where not) but never into a folder. Absolute from the root, as
-        # every path the prune compares.
+        # says where not) but never into a folder (left_out: said, where its
+        # music is met nowhere else). Absolute from the root, as every path
+        # the prune compares.
+        roots = {str(Path(settings.translate_to_local_path(f)).absolute()) for f in self.folders}
         folders = []
         for scope, recursive in scopes:
             if scope_admitted(scope, self.folders) is None:
@@ -2922,6 +2926,9 @@ class LibraryScanner:
                             continue
                         if entry.is_dir(follow_symlinks=False):
                             subfolders.append(file_stat.openable(entry.path))
+                        elif entry.is_symlink() and left_out.leads_to_a_folder(entry.path):
+                            if not left_out.lies_in(entry.path, roots):
+                                here_not_taken[file_stat.openable(entry.path)] = left_out.FOLDER_LINK
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
                             picture = pictures is not None and folder_pictures.candidate(entry.name)
@@ -2964,6 +2971,8 @@ class LibraryScanner:
                 # under a folder whose name is no Unicode
                 unread.append(left_out.storable(folder))
                 logger.warning(f"Could not read {unread[-1]}: {err}")
+                if not_taken is not None and folder not in roots:
+                    not_taken[folder] = left_out.why_not_listed(err)
                 continue
             audio_files.extend(here_audio)
             cue_files.extend(here_cues)

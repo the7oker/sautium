@@ -7,6 +7,7 @@ what the library holds is never on it, a round takes off it only what that
 round looked at, and a file still being written is never said."""
 
 import asyncio
+import errno
 import os
 import re
 import shutil
@@ -160,17 +161,12 @@ def test_only_a_file_the_round_looked_at_leaves_the_list(cur, library, template,
     assert set(_list(cur)) == {"B/deep/x.flac", "C/x.flac"}
 
     # a folder that could not be read says nothing of its files
-    real = os.scandir
-
-    def scandir(path="."):
-        if str(path) == str(library / "C"):
-            raise PermissionError(13, "no")
-        return real(path)
-    monkeypatch.setattr(scanner.os, "scandir", scandir)
+    real, _shut = os.scandir, _shut_folders(monkeypatch, {str(library / "C"): errno.EACCES})
     result, _ = _round(main_module)
     assert result["unread"] == 1
-    assert set(_list(cur)) == {"B/deep/x.flac", "C/x.flac"}
+    assert _list(cur) == {"B/deep/x.flac": "no_title", "C/x.flac": "no_title", "C": "folder_closed"}
     monkeypatch.setattr(scanner.os, "scandir", real)
+    cur.execute("DELETE FROM library_left_out WHERE reason = 'folder_closed'")
 
     # nor does a round cut short
     (library / "B" / "deep" / "x.flac").unlink()
@@ -188,6 +184,131 @@ def test_only_a_file_the_round_looked_at_leaves_the_list(cur, library, template,
     monkeypatch.setattr(scanner.LibraryScanner, "find_audio_files", walk)
     _round(main_module)
     assert set(_list(cur)) == {"A/new.flac"}
+
+
+# ── a folder no scan went into (B-589, B-698) ────────────────────────────────
+
+def _shut_folders(monkeypatch, shut):
+    """The folders of `shut` ({path: errno}) do not open to the walk."""
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) in shut:
+            raise OSError(shut[str(path)], os.strerror(shut[str(path)]), str(path))
+        return real(path)
+    monkeypatch.setattr(scanner.os, "scandir", scandir)
+    return shut
+
+
+@pytest.mark.parametrize("failed, reason, words", [
+    (errno.EACCES, "folder_closed", "1 is closed to Sautium"),
+    (errno.EPERM, "folder_closed", "1 is closed to Sautium"),
+    (errno.ENOENT, "folder_gone", "1 was gone when its turn came"),
+    (errno.ESTALE, "folder_gone", "1 was gone when its turn came"),
+    (errno.EIO, "folder_failed", "1 could not be read")])
+def test_a_folder_that_does_not_open_is_said_with_the_systems_reason(
+        cur, library, template, main_module, monkeypatch, failed, reason, words):
+    """Until then the outcome counted it, and only the log had its name."""
+    import library_root
+    top = library_root.env_folder()
+    _flac(template, library / "LP" / "01.flac", "One", "Aurora", "LP")
+    _flac(template, library / "Shut" / "deep" / "01.flac", "Two", "Aurora", "Shut")
+    _flac(template, library / "Shut" / "02.flac", None, "Aurora", "Shut")
+    shut = _shut_folders(monkeypatch, {str(library / "Shut"): failed})
+    result, progress = _round(main_module)
+    assert (_list(cur), result["left_out"], result["unread"]) == ({"Shut": reason}, {reason: 1}, 1)
+    assert progress == f"Scan complete — 1 folder was not scanned: {words}"
+    # its parent, walked alone, has no word on it; a round that opens it has
+    _round(main_module, {top: False}, explicit=False)
+    assert _list(cur) == {"Shut": reason}
+    shut.clear()
+    _round(main_module, {f"{top}/Shut": False}, explicit=False)
+    left_out.landed.say()
+    assert _list(cur) == {"Shut/02.flac": "no_title"}
+    result, progress = _round(main_module)
+    assert (result["added"], result["left_out"]) == (1, {"no_title": 1})
+
+
+def test_a_closed_folder_gone_from_its_parent_leaves_the_list(cur, library, template, main_module, monkeypatch):
+    import library_root
+    for folder in ("A", "B"):
+        _flac(template, library / folder / "01.flac", "One", "Aurora", folder)
+    _shut_folders(monkeypatch, {str(library / folder): errno.EACCES for folder in ("A", "B")})
+    _round(main_module)
+    assert set(_list(cur)) == {"A", "B"}
+    shutil.rmtree(library / "A")
+    _round(main_module, {f"{library_root.env_folder()}/A": True}, explicit=False)    # the watcher's word
+    assert set(_list(cur)) == {"B"}
+    shutil.rmtree(library / "B")
+    _round(main_module)
+    assert _list(cur) == {}
+
+
+def test_a_folder_of_the_library_itself_is_never_on_the_list(cur, library, template, main_module, monkeypatch):
+    """It has its state on the Library page, and words of its own."""
+    _flac(template, library / "LP" / "01.flac", "One", "Aurora", "LP")
+    _shut_folders(monkeypatch, {str(library): errno.EACCES})
+    monkeypatch.setattr(scanner, "refuse_if_unreachable", lambda folders=None: list(folders or ()))
+    result, progress = _round(main_module)
+    assert (_list(cur), result["unread"]) == ({}, 1)
+    assert progress == "No audio files found — 1 folder(s) could not be read"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs a right there")
+def test_a_linked_folder_is_said_and_not_followed(cur, library, template, main_module, tmp_path):
+    """One that leads out of the library, one that hangs (a container sees
+    nothing outside its mounts) — and not one that stays inside, to a folder
+    the scan meets under its own name or to itself, nor a link to a file."""
+    elsewhere = tmp_path / "Elsewhere"
+    song = _flac(template, elsewhere / "01.flac", "One", "Aurora", "LP")
+    _flac(template, library / "LP" / "02.flac", "Two", "Aurora", "LP")
+    for name, to in (("Linked", elsewhere), ("Vol. 2", tmp_path / "nowhere"), ("Round", library / "Round"),
+                     ("Again", library / "LP"), ("lost.flac", tmp_path / "lost.flac"), ("LP/01.flac", song)):
+        os.symlink(to, library / name)
+    result, progress = _round(main_module)
+    assert (result["added"], result["unread"]) == (2, 0)
+    assert _list(cur) == {"Linked": "folder_link", "Vol. 2": "folder_link"}
+    assert progress == "Scan complete — 2 folders were not scanned: 2 are links"
+    (library / "Linked").unlink()
+    elsewhere.rename(library / "Linked")            # the music itself, moved in
+    (library / "Vol. 2").unlink()
+    result, _ = _round(main_module)
+    assert (_list(cur), result["left_out"]) == ({}, {})
+
+
+def test_files_and_folders_are_counted_apart(cur, library, template, main_module, monkeypatch):
+    for n in (1, 2):
+        _flac(template, library / "LP" / f"{n}.flac", None, "Aurora", "LP")
+    (library / "Shut").mkdir()
+    _shut_folders(monkeypatch, {str(library / "Shut"): errno.EACCES})
+    result, progress = _round(main_module)
+    assert progress == ("Scan complete — 2 files were not added: 2 have no title tag — "
+                        "1 folder was not scanned: 1 is closed to Sautium")
+    assert [(g["reason"], g["files"]) for g in left_out.listed()] == [("folder_closed", 1), ("no_title", 2)]
+    assert _notice()["data"]["files"] == {"folder_closed": 1, "no_title": 2}
+
+
+def test_the_reasons_of_a_folder_come_to_a_node_that_ran_the_earlier_files(cur):
+    """148 on the type as 137 made it, twice: 001's own, in its order."""
+    migrations = BACKEND.parent / "desktop" / "migrations"
+    delta = (migrations / "148_folders_left_out.sql").read_text(encoding="utf-8")
+    earlier = (migrations / "137_library_left_out.sql").read_text(encoding="utf-8")
+    values = "SELECT array_agg(enumlabel ORDER BY enumsortorder)::text[] FROM pg_enum WHERE enumtypid = 'left_out_reason'::regtype"
+    cur.execute(values)
+    whole = cur.fetchone()[0]
+    assert set(whole) == set(left_out._SAID) | {left_out.SHEET_EMPTY}
+    cur.execute("CREATE SCHEMA earlier; SET search_path = earlier")
+    try:
+        cur.execute(earlier)
+        cur.execute(values)
+        assert not {v for v in cur.fetchone()[0] if v.startswith("folder_")}
+        for _again in range(2):
+            cur.execute(delta)
+            cur.execute(values)
+            assert cur.fetchone()[0] == whole
+        cur.execute("INSERT INTO library_left_out VALUES ('/f', 'Shut', 'folder_closed', now())")
+    finally:
+        cur.execute("RESET search_path; DROP SCHEMA earlier CASCADE")
 
 
 def test_a_folder_that_leaves_during_the_walk_loses_and_gains_nothing(cur, library, template, main_module, monkeypatch):

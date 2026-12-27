@@ -784,7 +784,7 @@ def places(under: Optional[str] = None) -> Dict[str, Any]:
         # A person's shell opens it by a group of theirs; the node has none of
         # them (node_user), so the setup shows the step (closed_to_the_node)
         raise Refused("Sautium may not open that folder: its permissions keep Sautium out. On the machine, run "
-                      f"{console_command('', None)}: it shows the step that lets Sautium in.")
+                      f"{console_command('--steps', None)}: it shows the step that lets Sautium in.")
     except OSError as e:
         raise Refused(f"That folder could not be read ({e.strerror or e})")
     # Up from a root, or from a disk in the disks' folder, is the list of places

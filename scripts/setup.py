@@ -2434,6 +2434,19 @@ def closed_to_the_node(folder: str) -> bool:
     return bits & 5 != 5
 
 
+def closed_in(folder: str, inside: bool) -> Optional[str]:
+    """The music folder itself where it is closed to the node (closed_to_the_node),
+    or, `inside`, the first folder in it that is. That looks at every folder, on a
+    disk that may sleep: only the run that was asked for the steps does."""
+    if closed_to_the_node(folder):
+        return folder
+    for where, names, _files in os.walk(folder) if inside else ():
+        for path in (os.path.join(where, name) for name in names):
+            if not os.path.islink(path) and closed_to_the_node(path):
+                return path
+    return None
+
+
 STEPS_COMMAND = "./sautium --steps"
 
 
@@ -2519,12 +2532,12 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         if not disk["desktop"]:
             follows(disk["real"], disk)
         shown.append("music disk")
-    closed = [folder for folder in roots if closed_to_the_node(folder)]
-    for folder in closed:
+    closed = {folder: at for folder in roots if (at := closed_in(folder, args.steps))}
+    for folder, at in closed.items():
         path = shlex.quote(folder)
         block("Let Sautium read your music",
-              f"The permissions of {printable(folder)} keep Sautium out: it reads as {user}, without\n"
-              f"{user}'s other groups. This lets it read the folder and what is made there later. Albums\n"
+              f"The permissions of {printable(at)} keep Sautium out: it reads as {user}, without\n"
+              f"{user}'s other groups. This lets it read the music folder and what is made there later. Albums\n"
               "moved in from elsewhere on the same disk keep their own permissions: run it again for them.",
               ([] if shutil.which("setfacl") else ["sudo apt-get install -y acl"] if shutil.which("apt-get") else [])
               + [f"sudo setfacl -R -m u:{uid}:rX,d:u:{uid}:rX {path}"],
@@ -2573,7 +2586,7 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         except EOFError:
             asked = False
     for folder in closed:
-        say(f"Music folder {printable(folder)}: " + ("not open to Sautium yet." if closed_to_the_node(folder)
+        say(f"Music folder {printable(folder)}: " + ("not open to Sautium yet." if closed_in(folder, args.steps)
                                                      else "open to Sautium."))
     unset = {step: form for step, form in offered.items() if not steps[step][1]()}
     for step in offered:
