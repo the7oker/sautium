@@ -5,7 +5,7 @@ of thousands of throttled MB-API calls with unlimited local joins. Loads only
 the tables listed in ``TABLES``, never the whole MB schema.
 
 VERIFIED download: from the project's mirror (worker/mirror.js), one version a
-month, with MetaBrainz's own server behind it. The mirror is trusted to be
+week, with MetaBrainz's own server behind it. The mirror is trusted to be
 there, never for what it gives: the archive's SHA-256 is checked against the
 version's ``SHA256SUMS`` before anything reads it, and the mirror's copy of
 those against MetaBrainz's signature (metabrainz_key). The archive's file name
@@ -87,8 +87,8 @@ SIZES = dump_sizes.MUSICBRAINZ
 # lay them out alike: LATEST, and a folder of each version
 _MIRROR = "https://sautium-mirror.sautium.workers.dev/musicbrainz"
 _METABRAINZ = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport"
-# The mirror takes a version a month. One older than this is a copy nobody keeps
-MIRROR_DAYS = 45
+# The mirror takes a version a week. One older than this is a copy nobody keeps
+MIRROR_DAYS = 21
 
 # mb_* table -> dump member basename (under mbdump/ in the tarball).
 TABLES = [

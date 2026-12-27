@@ -1,0 +1,53 @@
+# sautium-mirror: the project's mirror of the MusicBrainz dump (mirror.js,
+# DB-MIRROR-1). Deployed by the owner alone: `npx wrangler deploy -c
+# worker/mirror.toml`, after `npx wrangler r2 bucket create sautium-mirror`.
+# It has no secret. Its workers.dev address is what a node asks
+# (backend/mb_dump_load._MIRROR).
+name = "sautium-mirror"
+main = "mirror.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+# Workers Logs, invocation logs and traces off: who downloads the catalogue is
+# written nowhere. How a copy went is the Workflow's own page.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+# The whole archive is read back and hashed in one step: 8 GB of SHA-256 is
+# more than the 30 s an invocation has by default
+[limits]
+cpu_ms = 300_000
+
+# Private: no r2.dev address, no public access. This Worker is the one door
+[[r2_buckets]]
+binding = "MIRROR"
+bucket_name = "sautium-mirror"
+
+# Sundays, 03:17 UTC. MetaBrainz makes a dump on Wednesday and on Saturday,
+# from about 00:20 to 05:15 UTC. This is the night after Saturday's: no dump is
+# being made, whoever waits for one has fetched it, it is Sunday before dawn in
+# Europe, and the version lies there until Wednesday's, longer than a copy's
+# tries last. (SUN by name: Cloudflare counts the days from Sunday = 1.) A week
+# whose copy failed is made good by the next: a node takes a mirror's version
+# for three weeks (mb_dump_load.MIRROR_DAYS). By hand:
+# `npx wrangler workflows trigger sautium-mirror-copy -c worker/mirror.toml`
+[[workflows]]
+name = "sautium-mirror-copy"
+binding = "COPY"
+class_name = "MirrorCopy"
+schedules = ["17 3 * * SUN"]
+
+# The per-address brake, counted by Cloudflare per location and stored nowhere:
+# a whole load is eight requests, one more for each line that drops
+[[ratelimits]]
+name = "BRAKE_ADDRESS"
+namespace_id = "1005"
+simple = { limit = 120, period = 60 }
