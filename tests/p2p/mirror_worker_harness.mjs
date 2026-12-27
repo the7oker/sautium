@@ -321,7 +321,7 @@ const scenarios = {
     for (const name of names) {
       for (const when of ["before", "after"]) {
         const env = newEnv();
-        for (const [k, v] of base.MIRROR.objects) env.MIRROR.objects.set(k, { ...v });
+        for (const [k, v] of base.MIRROR.objects) env.MIRROR.objects.set(k, { ...v, uploaded: new Date(Date.now()) });
         let once = false;
         const run = await runs(env, { after: () => truth(env), lost: (n, w) => {
           truth(env);
@@ -422,6 +422,32 @@ const scenarios = {
         seen[`${what}, at ${moment}`] = { errors: [run.error, other.error], version: pointed(env).version,
                                           previous: pointed(env).previous, folders: folders(env), ids: [run.id, other.id] };
       }
+    }
+    return seen;
+  },
+
+  async raced() {
+    // Another copy moves the pointer between this one's reading of it and its writing, at each of the two writes
+    const seen = {};
+    for (const at of [1, 2]) {
+      afresh();
+      const env = newEnv(), { put } = env.MIRROR;
+      publish(V1);
+      await runs(env);
+      publish(V2);
+      let writes = 0, other;
+      env.MIRROR.put = async (key, value, options) => {
+        if (key.endsWith("current.json") && ++writes === at) {
+          env.MIRROR.put = put;
+          publish(V3);
+          other = await runs(env, { after: () => truth(env) });
+        }
+        return put(key, value, options);
+      };
+      const run = await runs(env, { after: () => truth(env) });
+      truth(env);
+      seen[at] = { errors: [run.error, other.error], waits: run.waits, version: pointed(env).version,
+                   previous: pointed(env).previous, folders: folders(env), other: other.id };
     }
     return seen;
   },

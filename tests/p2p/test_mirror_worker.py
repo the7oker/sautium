@@ -84,6 +84,13 @@ def test_two_copies_at_once_end_with_one_whole_version():
         assert len(end["folders"]) == 1 and end["folders"][0].split("/")[1] in end["ids"], what
 
 
+def test_a_pointer_another_copy_moved_meanwhile_is_read_again_and_never_goes_back():
+    r = _saw("raced")
+    for at, step in {"1": "the pointer moves", "2": "the version before is removed"}.items():
+        assert r[at]["errors"] == [None, None] and r[at]["waits"] == [step], at
+        assert r[at]["version"] == V3 and r[at]["previous"] is None and r[at]["folders"] == [f"{V3}/{r[at]['other']}"], at
+
+
 def test_what_a_copy_ended_by_hand_left_goes_with_the_next():
     r = _saw("left_behind")
     assert r["error"] is None and r["folders"] == [f"{V1}/{r['id']}", f"{V1}/running"]
