@@ -125,7 +125,9 @@ function newBucket() {
     },
     async put(key, value, { onlyIf } = {}) {
       const bytes = await bytesOf(value);
-      if (onlyIf && objects.get(key)?.etag !== onlyIf.etagMatches) return null;
+      const there = objects.get(key)?.etag;
+      if (onlyIf?.etagMatches && there !== onlyIf.etagMatches) return null;
+      if (onlyIf?.etagDoesNotMatch === "*" && there) return null;
       counts.put += 1;
       return store(key, bytes);
     },
@@ -149,7 +151,7 @@ function newBucket() {
 // MetaBrainz's server
 // ---------------------------------------------------------------------------
 
-// `files` by path; `fail(path, n, range)`: a status, "drop" or "whole" for the n-th request of that range of a path
+// `files` by path; `fail(path, n, range)`: a status, "drop", "whole" or "short" for the n-th request of that range of a path
 const source = { files: new Map(), seen: [], open: 0, fail: () => null };
 const SOURCE = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport/";
 
@@ -177,6 +179,7 @@ globalThis.fetch = async (url, { headers = {}, method = "GET", cache } = {}) => 
   if (typeof fails === "number") return new Response(null, { status: fails });
   if (!bytes) return new Response("<html>", { status: 404 });
   const whole = !range || fails === "whole";
+  if (fails === "short" && range[1] > range[0]) range[1] = range[0] + Math.floor((range[1] - range[0]) / 2);
   const slice = whole ? bytes : bytes.subarray(range[0], range[1] + 1);
   source.open += 1;
   const over = () => { source.open -= 1; };
@@ -337,12 +340,12 @@ const scenarios = {
   },
 
   async every_ask_fails() {
-    // Three kinds of failure at each file's first two asks: the copy waits and goes on
+    // Each kind of failure at each file's first two asks: the copy waits and goes on. Of LATEST's a 404 too
     const seen = {};
-    for (const how of [503, "drop", "whole"]) {
+    for (const how of [503, "drop", "whole", "short", 404]) {
       afresh();
       publish(V1);
-      source.fail = (path, nth, range) => (nth <= 2 && (how !== "whole" || range) ? how : null);
+      source.fail = (path, nth, range) => (nth <= 2 && (how === 404 ? path === "LATEST" : range || !["whole", "short"].includes(how)) ? how : null);
       const env = newEnv();
       const run = await runs(env, { after: () => truth(env) });
       seen[how] = { error: run.error, waits: run.waits.length, version: pointed(env)?.version };
@@ -427,17 +430,20 @@ const scenarios = {
   },
 
   async raced() {
-    // Another copy moves the pointer between this one's reading of it and its writing, at each of the two writes
+    // Another copy moves the pointer between this one's reading of it and its writing: the first pointer there is, and
+    // each of the two writes of a later copy
     const seen = {};
-    for (const at of [1, 2]) {
+    for (const at of ["first", 1, 2]) {
       afresh();
       const env = newEnv(), { put } = env.MIRROR;
-      publish(V1);
-      await runs(env);
+      if (at !== "first") {
+        publish(V1);
+        await runs(env);
+      }
       publish(V2);
       let writes = 0, other;
       env.MIRROR.put = async (key, value, options) => {
-        if (key.endsWith("current.json") && ++writes === at) {
+        if (key.endsWith("current.json") && ++writes === (at === "first" ? 1 : at)) {
           env.MIRROR.put = put;
           publish(V3);
           other = await runs(env, { after: () => truth(env) });

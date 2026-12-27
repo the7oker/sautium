@@ -57,9 +57,11 @@ def test_a_copy_cut_at_any_step_goes_on_and_ends_the_same():
         assert end["folders"] == [f"{V2}/{end['id']}"], at
 
 
-def test_a_server_that_refuses_breaks_off_or_passes_the_range_over_is_asked_again():
+def test_a_server_that_refuses_breaks_off_or_gives_another_range_is_asked_again():
+    waits = {"503": 22, "drop": 18, "whole": 16, "short": 12, "404": 2}
     for how, end in _saw("every_ask_fails").items():
-        assert end["error"] is None and end["version"] == V1 and end["waits"] >= 16, how
+        assert (end["error"], end["version"], end["waits"]) == (None, V1, waits.pop(how)), how
+    assert not waits
 
 
 def test_the_pointer_never_moves_to_what_is_not_metabrainzs():
@@ -86,7 +88,7 @@ def test_two_copies_at_once_end_with_one_whole_version():
 
 def test_a_pointer_another_copy_moved_meanwhile_is_read_again_and_never_goes_back():
     r = _saw("raced")
-    for at, step in {"1": "the pointer moves", "2": "the version before is removed"}.items():
+    for at, step in {"first": "the pointer moves", "1": "the pointer moves", "2": "the version before is removed"}.items():
         assert r[at]["errors"] == [None, None] and r[at]["waits"] == [step], at
         assert r[at]["version"] == V3 and r[at]["previous"] is None and r[at]["folders"] == [f"{V3}/{r[at]['other']}"], at
 
@@ -146,6 +148,19 @@ def test_no_word_of_who_asked_is_kept():
     seen = conf["observability"]
     assert not (seen["enabled"] or seen["logs"]["enabled"] or seen["logs"]["invocation_logs"] or seen["traces"]["enabled"])
     assert "console." not in (HARNESS.parents[2] / "worker" / "mirror.js").read_text()
+
+
+def test_its_configuration_copies_weekly_and_gives_the_hash_its_time():
+    """What Cloudflare drops or defaults in silence: no schedule is no copy, 30 s of CPU is no checked one, and under
+    another name every node quietly loads from MetaBrainz's server."""
+    import tomllib
+    conf = tomllib.loads((HARNESS.parents[2] / "worker" / "mirror.toml").read_text())
+    copy, = conf["workflows"]
+    assert copy["schedules"] == ["17 3 * * SUN"] and copy["class_name"] == "MirrorCopy"
+    assert conf["limits"]["cpu_ms"] == 300_000                  # the most a step may have; about 60 s are needed
+    assert [b["binding"] for b in conf["r2_buckets"]] == ["MIRROR"] and conf["workers_dev"] is True
+    mb = pytest.importorskip("mb_dump_load")
+    assert mb._MIRROR == f"https://{conf['name']}.sautium.workers.dev/musicbrainz"
 
 
 def test_the_mirrors_brake_shares_no_count_with_another_worker():
