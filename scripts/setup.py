@@ -4,7 +4,8 @@
     ./sautium            set the node up, or go on where a run stopped (it moves
                          the folder to a release only before the host agent is
                          installed, and never to one older than its own; after
-                         that, releases are the host agent's: ./sautium update)
+                         that, releases are the host agent's: ./sautium update);
+                         --steps prints the root steps left out before, too
     ./sautium status     what is installed, what runs, what is mounted
     ./sautium roots      the folders it may read music from; --forget <folder>
     ./sautium pair       a code and its QR to sign another device in
@@ -969,7 +970,7 @@ def root_lines(roots: List[str], findmnt_rn: str, labels: Dict[str, str],
     for root in roots:
         state = root_state(root, points)
         if root == AUTOMOUNT_BASE and state == "gone":
-            lines.append(f"Music root {root}: plugged disks — the automount is not installed (./sautium shows how)")
+            lines.append(f"Music root {root}: plugged disks — the automount is not installed ({STEPS_COMMAND} shows how)")
         elif root != AUTOMOUNT_BASE and (root in points or (OLD_BOOT_MOUNT_POINT.fullmatch(root)
                                                             and root in (stepped or []))):
             lines.append(f"Music root {root}: a disk mounted at the root itself — Sautium sees it only as it was "
@@ -1000,15 +1001,19 @@ def held_by_the_node() -> Optional[Dict[str, bool]]:
             if isinstance(p, dict) and isinstance(p.get("path"), str) and isinstance(p.get("held"), bool)}
 
 
+def refuse_root_of(music: str, docker_root: Optional[str]) -> None:
+    why = root_refusal(music, docker_root=docker_root)
+    if why:
+        raise Stop(f"--music {music}: {why}")
+
+
 def chosen_roots(music: Optional[str], held: List[str], docker_root: Optional[str] = None) -> List[str]:
     """The roots of this install: the folders an earlier run named, a folder
     named now, and — always — the automount's folder, where plugged disks
     appear once the person installed the automount."""
     roots = [r for r in held if r != AUTOMOUNT_BASE]
     if music:
-        why = root_refusal(music, docker_root=docker_root)
-        if why:
-            raise Stop(f"--music {music}: {why}")
+        refuse_root_of(music, docker_root)
         real = os.path.realpath(music)
         inside = next((r for r in roots + [AUTOMOUNT_BASE] if real == r or real.startswith(r.rstrip("/") + "/")), None)
         if inside is None:
@@ -1610,7 +1615,7 @@ def pcie_block(path: str) -> None:
 def pcie_line(path: str) -> str:
     return (f"PCIe: Gen 3, set in {printable(path)} (dtparam=pciex1_gen=3). Raspberry Pi does not certify the "
             "Pi 5 for Gen 3, and says such a link might be unstable; pciex1_gen=2 in its place takes it back to "
-            "the default, Gen 2, from the machine's next start. ./sautium setup shows the command.")
+            f"the default, Gen 2, from the machine's next start. {STEPS_COMMAND} shows the command.")
 
 
 def journal_in_memory(root: str = "/") -> Optional[dict]:
@@ -1666,12 +1671,16 @@ def journal_disk() -> str:
     return machine_tier.storage_medium(device_chain(mount_of("/var/log").get("source", ""), lsblk))
 
 
+def journal_belongs_on(medium: str) -> bool:
+    return medium not in machine_tier.CARD_MEDIA and medium != "unknown"
+
+
 def journal_lines(found: dict, medium: str, step: bool) -> bool:
     """What is said of a journal kept in memory, where the disk is known to
     be no memory card or stick (on one, memory is the system's own choice,
     to spare it): where `step` and the drop-in would keep it on disk, the
     root step; else the fact. Whether the step was shown."""
-    if medium in machine_tier.CARD_MEDIA or medium == "unknown":
+    if not journal_belongs_on(medium):
         return False
     if step and found["step"]:
         block("The system's journal on disk (recommended)",
@@ -1685,7 +1694,7 @@ def journal_lines(found: dict, medium: str, step: bool) -> bool:
         return True
     say(f"Journal: kept in memory only ({printable(found['said'])}): a sudden stop takes the log of its last "
         f"minutes with it. On {machine_tier.MEDIA[medium]}, keep it on disk: "
-        + ("./sautium setup shows the step." if found["step"] else
+        + (f"{STEPS_COMMAND} shows the step." if found["step"] else
            f"the setup's step, {JOURNAL_DROPIN}, would not decide it here — that file is there already, or a "
            "drop-in named after it names a Storage."))
     return False
@@ -2413,11 +2422,25 @@ def closed_to_the_node(folder: str) -> bool:
     return bits & 5 != 5
 
 
+STEPS_COMMAND = "./sautium --steps"
+
+
+def digest_of(files: Iterable[Path]) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] = None,
                roots: Iterable[str] = ()) -> None:
     """The optional root steps: each printed once as a whole block, then —
     where a person is at the terminal — waited for and checked. Declined,
-    each leaves a working node. `--yes` never waits. No automount is offered
+    each leaves a working node, and is named in one line at a later run in
+    place of its block, until --steps asks for them all (`state` keeps
+    which; one that changed since is offered as a new one). What the music
+    itself needs — its disk's line, a folder that is closed — is said at
+    every run while it is so. `--yes` never waits. No automount is offered
     to an install that reads its music by its .env line: plugged disks
     appear under a root, and it has none. An automount an earlier release
     installed is offered again as an update; `state` remembers that it was
@@ -2428,7 +2451,20 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     uid, gid = os.getuid(), os.getgid()
     user = os.environ.get("USER") or str(uid)
     shown = []
-    if not lingering():
+    declined = state.get("declined") or {}
+    offered: Dict[str, str] = {}
+    left: List[str] = []
+
+    def offer(step: str, form: str = "") -> bool:
+        """Whether `step` is shown: not where a person left it out, in the
+        same `form`, at an earlier run."""
+        if not args.steps and declined.get(step) == form:
+            left.append(step)
+            return False
+        offered[step] = form
+        return True
+
+    if not lingering() and offer("linger"):
         block("Updates while you are signed out (recommended)",
               "Sautium's updates run from your own user's services. Without this they run only\n"
               "while you are signed in to this machine.",
@@ -2445,15 +2481,17 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         say("is plugged in.")
     files = automount_files(agent.host_dir(ROOT) / "automount", uid, gid) if automount and not desktop else None
     if files and not installed:
-        automount_block(files)
-        shown.append("automount")
+        if offer("automount"):
+            automount_block(files)
+            shown.append("automount")
     elif files and automount_stale(files):
-        automount_block(files, update=True)
-        shown.append("automount update")
+        if offer("automount update", digest_of(files.values())):
+            automount_block(files, update=True)
+            shown.append("automount update")
         if not state.get("automount_stale"):
             state["automount_stale"] = True
             save_state(state)
-    if files and not ntfs_3g():
+    if files and not ntfs_3g() and offer("ntfs-3g"):
         why = ("Disks formatted by Windows (NTFS) are opened by the ntfs-3g driver where it is installed; this\n"
                "system's own NTFS driver refuses some of them, and such a disk then stays out of Sautium.")
         if shutil.which("apt-get"):
@@ -2481,55 +2519,61 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
               [f"sudo setfacl -R -x u:{uid},d:u:{uid} {path}"])
     if closed:
         shown.append("music folder")
-    if not power_allowed(power_read()):
+    if not power_allowed(power_read()) and offer("power"):
         power_block()
         shown.append("power")
     gen3 = pcie_gen3()
-    if gen3:
+    if gen3 and offer("pcie"):
         pcie_block(gen3)
         shown.append("pcie")
     journal = journal_in_memory()
-    if journal and journal_lines(journal, journal_disk(), step=True):
-        shown.append("journal")
+    disk_of_journal = journal_disk() if journal else "unknown"
+    if journal and journal_belongs_on(disk_of_journal) and (not journal["step"] or offer("journal")):
+        if journal_lines(journal, disk_of_journal, step=True):
+            shown.append("journal")
     shared = shared_network()
-    if shared:
+    if shared and offer("arp", " ".join((shared[0], *shared[1]))):
         arp_block(*shared)
         shown.append("arp")
-    if not shown:
-        return
-    if not args.yes and sys.stdin.isatty():
+    steps = {
+        "linger": ("Updates while signed out", lingering, "on.",
+                   "not set — updates run only while you are signed in."),
+        "automount": ("Plugged disks", automount_installed, "will appear in Sautium.",
+                      "not set — Sautium shows the folders named with --music only."),
+        "automount update": ("Plugged disks", lambda: not automount_stale(files), "the automount is this release's.",
+                             "the automount is an earlier release's — plugged disks appear as before."),
+        "ntfs-3g": ("Windows-formatted disks", ntfs_3g, "ntfs-3g is installed.",
+                    "not set — this system's own NTFS driver opens what it can."),
+        "power": ("Restart and Turn off from the Web UI", lambda: power_allowed(power_read()), "allowed.",
+                  "not set — run ./sautium power to see the step again."),
+        "pcie": ("PCIe", lambda: pcie_gen3() is None, "Gen 2 from the machine's next start.", "not changed — Gen 3."),
+        "journal": ("Journal", lambda: journal_in_memory() is None, "kept on disk.", "not set — kept in memory only."),
+        "arp": ("Two network links on one network", lambda: shared_network() is None,
+                "each answers for its own address.", "not set — each still answers for the other's address.")}
+    if left:
+        say("Left out at an earlier run: " + "; ".join(steps[step][0] for step in left)
+            + f". To see the steps again: {STEPS_COMMAND}")
+    asked = not args.yes and sys.stdin.isatty()
+    if shown and asked:
         try:
             input("The setup runs no sudo itself and waits here: paste each block you want into a second terminal, "
                   "let it finish there, then press Enter here (Enter alone goes on without them): ")
         except EOFError:
-            pass
-    if "linger" in shown:
-        say("Updates while signed out: " + ("on." if lingering() else
-                                           "not set — updates run only while you are signed in."))
-    if "automount" in shown:
-        say("Plugged disks: " + ("will appear in Sautium." if automount_installed() else
-                                 "not set — Sautium shows the folders named with --music only."))
+            asked = False
     for folder in closed:
         say(f"Music folder {printable(folder)}: " + ("not open to Sautium yet." if closed_to_the_node(folder)
                                                      else "open to Sautium."))
-    if "automount update" in shown:
-        say("Plugged disks: " + ("the automount is this release's." if not automount_stale(files) else
-                                 "the automount is an earlier release's — plugged disks appear as before."))
-    if "ntfs-3g" in shown:
-        say("Windows-formatted disks: " + ("ntfs-3g is installed." if ntfs_3g() else
-                                           "not set — this system's own NTFS driver opens what it can."))
-    if "power" in shown:
-        say("Restart and Turn off from the Web UI: " + ("allowed." if power_allowed(power_read()) else
-                                                       "not set — run ./sautium power to see the step again."))
-    if "pcie" in shown:
-        say("PCIe: " + ("Gen 2 from the machine's next start." if pcie_gen3() is None else
-                        "not changed — Gen 3."))
-    if "journal" in shown:
-        say("Journal: " + ("kept on disk." if journal_in_memory() is None else "not set — kept in memory only."))
-    if "arp" in shown:
-        say("Two network links on one network: " + (
-            "each answers for its own address." if shared_network() is None else
-            "not set — each still answers for the other's address."))
+    unset = {step: form for step, form in offered.items() if not steps[step][1]()}
+    for step in offered:
+        if step in shown:
+            name, _, done, not_done = steps[step]
+            say(f"{name}: " + (not_done if step in unset else done))
+    kept = {**{step: declined[step] for step in left}, **(unset if asked else {})}
+    if asked and unset:
+        say(f"What is not set is not asked again: {STEPS_COMMAND} shows the steps.")
+    if kept != declined:
+        state["declined"] = kept
+        save_state(state)
 
 
 # -- Restart and Turn off from the Web UI (PI-POWER-1, B-361) -------------------------
@@ -2770,8 +2814,6 @@ def cmd_setup(args) -> int:
     if refusal:
         raise Stop(refusal)
     music, disk = args.music or first_music(args, state, by_line, m.get("docker_root")), None
-    if music and not os.path.isdir(music):
-        chosen_roots(music, [], m.get("docker_root"))       # said before any step is printed
     if music and os.path.isdir(music):
         # A folder on a disk no line of /etc/fstab mounts (a desktop mounted
         # it, or a person by hand): the setup's own line for that disk, which
@@ -2788,6 +2830,8 @@ def cmd_setup(args) -> int:
             disk["why"] = (f"{music} is on a disk this machine's desktop mounts only while you are signed in to it.\n"
                            "Sautium starts with the machine, before that." if desktop
                            else f"{music} is {on_a_mount(real)}: {SEEN_AT_START}")
+    if music and (disk is None or not disk["desktop"]):
+        refuse_root_of(music, m.get("docker_root"))         # before any step is printed and waited for
     host = agent.host_dir(ROOT)
     host.mkdir(mode=0o700, exist_ok=True)
     folders = [os.path.realpath(music)] if music else []
@@ -3730,7 +3774,7 @@ def cmd_hqplayer(args) -> int:
         say("  HQPlayer's folder named for the node (HQPLAYER_DATA_DIR): the node starts again to read it.")
         start()
     if not lingering():
-        say("  Without lingering (./sautium prints its root line) HQPlayer stops when you sign out.")
+        say(f"  Without lingering ({STEPS_COMMAND} prints its root line) HQPlayer stops when you sign out.")
     if not agent_installed():
         say("  The host agent is not installed: run ./sautium first, then the Web UI starts and stops HQPlayer.")
         return 0
@@ -3757,6 +3801,7 @@ def main(argv: List[str]) -> int:
                        help="what the image carries for the assistant: claude or codex carries both agents' "
                             "CLIs (the Web UI picks which answers), none neither")
         p.add_argument("--yes", action="store_true", help="never stop at a root step: print it and go on")
+        p.add_argument("--steps", action="store_true", help="print the root steps left out at an earlier run too")
     setup_flags(parser)
     setup_flags(sub.add_parser("setup", help="set the node up (the default); the host agent, once installed, updates it"))
     sub.add_parser("status", help="what is installed, what runs")

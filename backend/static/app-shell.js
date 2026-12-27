@@ -25592,7 +25592,7 @@
                row: format || 'an unknown format', sub: reads };
     }
     if (d.format === 'NTFS' && d.driver === 'ntfs3') {
-      const how = `On the machine, run ${escapeHtml(window.Sautium.consoleCommand('setup').said)}: it shows how `
+      const how = `On the machine, run ${escapeHtml(window.Sautium.consoleCommand('--steps').said)}: it shows how `
         + 'to add NTFS support. Then plug the disk in again.';
       return { title, text: `${name} is an NTFS disk this machine could not open. ${how}`,
                row: 'NTFS, could not be read', sub: how };

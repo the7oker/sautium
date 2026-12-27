@@ -335,7 +335,7 @@ def test_a_pi5_whose_pcie_runs_at_gen3_is_told_the_line_that_takes_it_back(tmp_p
     assert setup.pcie_line(str(config)) == (
         f"PCIe: Gen 3, set in {config} (dtparam=pciex1_gen=3). Raspberry Pi does not certify the Pi 5 for "
         "Gen 3, and says such a link might be unstable; pciex1_gen=2 in its place takes it back to the default, "
-        "Gen 2, from the machine's next start. ./sautium setup shows the command.")
+        "Gen 2, from the machine's next start. ./sautium --steps shows the command.")
 
 
 VOLATILE = "/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf"
@@ -433,7 +433,7 @@ def test_the_journal_step_is_offered_on_a_disk_and_its_lines_keep_it_there(journ
     setup.journal_lines(found, "usb_disk", step=False)
     assert capsys.readouterr().out == (
         f"Journal: kept in memory only (Storage=volatile in {VOLATILE}): a sudden stop takes the log of its last "
-        "minutes with it. On a USB disk, keep it on disk: ./sautium setup shows the step.\n")
+        "minutes with it. On a USB disk, keep it on disk: ./sautium --steps shows the step.\n")
     # where the step would not decide it, the setup says so and prints none
     assert setup.journal_lines({**found, "step": False}, "ssd", step=True) is False
     said = capsys.readouterr().out
@@ -454,7 +454,7 @@ def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journ
     monkeypatch.setattr(setup, "automount_installed", lambda: True)
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "── PCIe at its default speed (recommended)" in said and "── The system's journal on disk" in said
     assert said.endswith("PCIe: not changed — Gen 3.\nJournal: not set — kept in memory only.\n")
@@ -468,9 +468,9 @@ def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journ
         return ""
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", paste)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out.endswith("PCIe: Gen 2 from the machine's next start.\nJournal: kept on disk.\n")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""                               # nothing left to offer
 
 
@@ -522,7 +522,7 @@ def test_the_arp_step_is_offered_where_two_links_share_a_network_and_its_lines_s
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
     shared = [("192.168.7.0/24", ["eth0", "wlan0"])]
     monkeypatch.setattr(setup, "shared_network", lambda: shared[0] if shared else None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert said.startswith("\n── Two network links on one network (recommended) ──")
     assert ("eth0 and wlan0 both hold an address on the network 192.168.7.0/24. By default each answers for the\n"
@@ -552,9 +552,9 @@ def test_the_arp_step_is_offered_where_two_links_share_a_network_and_its_lines_s
         return ""
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", paste)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out.endswith("Two network links on one network: each answers for its own address.\n")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""                               # nothing left to offer
 
 
@@ -813,6 +813,77 @@ def test_a_folder_a_person_mounted_for_themselves_alone_is_refused(checkout, mon
         said["mount"] = mount + b"\n"
         why = setup.root_refusal(str(tmp_path), checkout)
         assert (why or "").startswith("it is mounted for this user alone, and Docker may not open it") is refused, mount
+
+
+def test_a_folder_that_cannot_be_a_root_is_refused_before_any_root_step(machine_ready, monkeypatch, tmp_path, capsys):
+    """The refusal came after every root step had been printed and waited
+    for: a person pasted sudo lines for a run that then stopped (B-703)."""
+    alone = b"fuse.rclone rw,nosuid,nodev,relatime,user_id=1000,group_id=1000,default_permissions\n"
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, alone if "FSTYPE,OPTIONS" in args else b"", b""))
+    monkeypatch.setattr(setup, "lingering", lambda: False)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("waited for a step of a run that stops"))
+    assert setup.main(["--music", str(tmp_path)]) == 1
+    said = capsys.readouterr().out
+    assert f"./sautium: --music {tmp_path}: it is mounted for this user alone" in said and "sudo" not in said
+    assert machine_ready.ran == [] and not (machine_ready.root / "host" / "compose.roots.yml").exists()
+
+
+def test_a_root_step_left_out_is_named_in_one_line_until_it_is_asked_for(checkout, monkeypatch, capsys):
+    """Every run printed every optional block again and waited for Enter, a
+    run for `--music` too (B-703)."""
+    has = {"linger": False, "ntfs": False, "power": False}
+    old = [True]                                                    # the automount is an earlier release's
+    text = ["the script as this release writes it"]
+    script = checkout / "automount"
+    script.write_text(text[0])
+    for name, value in (
+            ("lingering", lambda: has["linger"]), ("ntfs_3g", lambda: has["ntfs"]),
+            ("power_allowed", lambda answer: has["power"]), ("power_read", lambda: None),
+            ("automount_installed", lambda: True), ("automount_files", lambda *a: {"script": script}),
+            ("automount_block", lambda files, update=False: print("── the automount's update")),
+            ("automount_stale", lambda files, places=None: old[0]),
+            ("power_block", lambda: print("── Restart and turn off")), ("shared_network", lambda: None)):
+        monkeypatch.setattr(setup, name, value)
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
+    waited = []
+    monkeypatch.setattr("builtins.input", lambda *a: waited.append(a) or "")
+    terminal = [False]
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: terminal[0], raising=False)
+
+    def run(yes=False, steps=False):
+        setup.root_steps(types.SimpleNamespace(yes=yes, steps=steps), setup.load_state())
+        said = capsys.readouterr().out
+        return [line.split(" (")[0].strip("─ ") for line in said.splitlines() if line.startswith("── ")], said
+    every = ["Updates while you are signed out", "the automount's update", "Windows-formatted disks",
+             "Restart and turn off"]
+    # Nobody was asked: nothing is declined
+    assert run(yes=True)[0] == every and run()[0] == every and waited == [] and "declined" not in setup.load_state()
+    terminal[0] = True
+    blocks, said = run()
+    assert blocks == every and len(waited) == 1
+    assert said.endswith("What is not set is not asked again: ./sautium --steps shows the steps.\n")
+    # Left out: one line, and no wait
+    blocks, said = run()
+    assert blocks == [] and len(waited) == 1
+    assert said == ("Left out at an earlier run: Updates while signed out; Plugged disks; Windows-formatted disks; "
+                    "Restart and Turn off from the Web UI. To see the steps again: ./sautium --steps\n")
+    assert run(yes=True)[0] == []
+    # Asked for, they are all there; what the person set then is out of the line
+    monkeypatch.setattr("builtins.input", lambda *a: has.update(linger=True) or "")
+    blocks, said = run(steps=True)
+    assert blocks == every and "Updates while signed out: on.\n" in said
+    assert run()[1].startswith("Left out at an earlier run: Plugged disks; Windows")
+    # A step that changed since is a new one, and one undone later is asked again
+    script.write_text("the next release's")
+    has["linger"] = False
+    assert run()[0] == every[:2]
+    # A folder closed to the node is said at every run
+    monkeypatch.setattr(setup, "closed_to_the_node", lambda folder: True)
+    for _ in range(2):
+        setup.root_steps(types.SimpleNamespace(yes=False, steps=False), setup.load_state(), roots=["/srv/music"])
+        assert "── Let Sautium read your music" in capsys.readouterr().out
 
 
 def test_a_start_a_music_folder_stops_names_the_way_to_start_without_it(checkout, monkeypatch):
@@ -1334,7 +1405,7 @@ def test_a_desktop_that_mounts_disks_itself_is_not_given_a_second_automount(chec
     monkeypatch.setattr(setup, "lingering", lambda: True)
     monkeypatch.setattr(setup, "automount_installed", lambda: False)
     monkeypatch.setattr(setup, "desktop_automounter", lambda: True)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "this machine's desktop mounts them itself" in said and "sudo install" not in said
     assert not (checkout / "host" / "automount").exists()
@@ -2004,7 +2075,7 @@ def test_the_root_steps_are_printed_whole_and_yes_never_waits(checkout, monkeypa
     monkeypatch.setattr(setup, "desktop_automounter", lambda: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("--yes waited for a key"))
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     printed = capsys.readouterr().out
     user = os.environ.get("USER") or str(os.getuid())
     assert f"    sudo loginctl enable-linger {user}" in printed
@@ -2026,7 +2097,7 @@ def test_the_root_steps_are_printed_whole_and_yes_never_waits(checkout, monkeypa
     monkeypatch.setattr(setup, "lingering", lambda: True)
     monkeypatch.setattr(setup, "automount_installed", lambda: True)
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""
 
 
@@ -2076,17 +2147,17 @@ def test_the_ntfs_driver_is_offered_where_it_is_missing(checkout, monkeypatch, c
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: False)
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/apt-get" if name == "apt-get" else None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "    sudo apt-get install -y ntfs-3g" in said and "    sudo apt-get remove -y ntfs-3g" in said
     assert "Windows-formatted disks: not set" in said
     # another package manager: the package is named, and no command is guessed
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "Install the package ntfs-3g" in said and "sudo" not in said
     # an install that reads its music by its .env line has no plugged disks: nothing offered
-    setup.root_steps(types.SimpleNamespace(yes=True), {}, automount=False)
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {}, automount=False)
     assert capsys.readouterr().out == ""
 
 
@@ -3387,7 +3458,7 @@ def test_a_root_is_there_or_empty_or_gone_and_says_how_to_forget_it(tmp_path, mo
         f"  mounted: {mounted} exfat ro,nosuid",
         f"Music root {gone}: gone — its disk is not mounted, or the folder was removed. Its albums show as not connected. "
         f"To forget it: ./sautium roots --forget {gone}",
-        f"Music root {tmp_path}/plugged: plugged disks — the automount is not installed (./sautium shows how)",
+        f"Music root {tmp_path}/plugged: plugged disks — the automount is not installed (./sautium --steps shows how)",
         f"  mounted: {tmp_path}/plugged/4A21-0000 vfat ro"]
     (tmp_path / "plugged").mkdir()                   # installed, no disk plugged in: not a library gone
     assert f"Music root {tmp_path}/plugged: there  (plugged disks)" in setup.root_lines(roots, "", {})
@@ -3961,7 +4032,7 @@ def test_the_root_steps_wait_saying_where_the_blocks_go(checkout, monkeypatch, c
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
     asked = []
     monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert asked == ["The setup runs no sudo itself and waits here: paste each block you want into a second "
                      "terminal, let it finish there, then press Enter here (Enter alone goes on without them): "]
 
@@ -4048,7 +4119,7 @@ def test_the_root_steps_offer_the_rule_where_logind_does_not_let_the_agent(check
     monkeypatch.setattr(setup, "pcie_gen3", lambda: None)
     monkeypatch.setattr(setup, "journal_in_memory", lambda: None)
     monkeypatch.setattr(setup, "power_read", lambda: {"poweroff": "challenge", "reboot": "challenge"})
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "── Restart and Turn off from the Web UI (optional)" in said
     assert said.endswith("Restart and Turn off from the Web UI: not set — run ./sautium power to see the step again.\n")

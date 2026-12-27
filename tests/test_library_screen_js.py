@@ -341,7 +341,7 @@ def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text(
     # NTFS the kernel's driver refused: the machine has no ntfs-3g, and the setup shows how to add it —
     # in the node's folder (B-303), a text the page escapes
     assert copies[1]["text"] == ("Win is an NTFS disk this machine could not open. On the machine, run "
-                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium setup: it shows how "
+                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium --steps: it shows how "
                                  "to add NTFS support. Then plug the disk in again.")
     # ...and one ntfs-3g itself refused is said as any failed mount
     assert copies[4]["text"] == ("Win is formatted as NTFS, which this machine could not open. "
