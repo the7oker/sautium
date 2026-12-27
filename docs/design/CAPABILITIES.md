@@ -78,7 +78,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI] Background enrichment loop: lyrics (only under Lyrics for the whole library) → bios → genre descriptions → similars → text, lyrics, bio embeddings → canon → discography; one switch — `background_enrichment.py: _NETWORK_STEPS`, `_LOCAL_MODEL_STEPS`; `PUT /api/settings/sync`
 - [UI][AI] Offline databases: MusicBrainz dump (8.4 GB archive, 26 GB of tables) and ListenBrainz statistics (25 GB archive, 1 GB of tables); download, update, delete, automatic update — `POST /api/settings/{musicbrainz|listenbrainz}/update`, `/delete`; `desktop/dump_sizes.py`; `mb_dump_load.py`; `lb_dump_load.py`
 - [UI] Artist page: albums with five sorts (release year, time listened, popularity, recently added, A–Z), Missing albums, top 5 popular tracks, similar artists — `discography.py: ALBUM_SORT_EXPR`; `PUT /api/settings/albums-sort`
-- [UI] An artist's name in another script has MusicBrainz's Latin form beside it (since 2026-12-25): a line under the name on his page, in brackets on the artist tiles, in the search and in the artist filter — `sql_queries.py: ARTIST_LATIN`, `mb_latin_name`
+- [UI] An artist's name in another script has MusicBrainz's Latin form beside it (since 2026-12-25): a line under the name on his page, on the artist tiles and in the search, after the name in the artist filter — `sql_queries.py: ARTIST_LATIN`, `mb_latin_name`
 - [UI] Missing albums: MusicBrainz albums and EPs the owner lacks, without compilations, live, remix, DJ-mix, demo — `mb_slice_queries.py: SHELF_PRIMARY`, `SHELF_NOT_SECONDARY`
 - [UI] Genre page: description, popular tracks, the first 60 artists with the count of all; See all brings the rest — `GET /api/genres/{genre_id}`, `/{genre_id}/artists`
 

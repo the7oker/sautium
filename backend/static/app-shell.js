@@ -595,17 +595,16 @@
       cover: '/api/covers/own-album/' + encodeURIComponent(artistId), attrs: 'loading="lazy"' });
   }
 
-  // An artist's name under his picture, the one way everywhere. A name in
-  // another script has its Latin form after it (`latin`, the node's word:
-  // sql_queries.ARTIST_LATIN), in brackets and dimmed — on the same line where
-  // the two fit there, else under it: the name gives up no room for it. Each
-  // keeps its own direction (<bdi>). `cls` is the tile's own class for a name.
+  // An artist's name, the one way everywhere. A name in another script has its
+  // Latin form (`latin`, the node's word: sql_queries.ARTIST_LATIN), smaller
+  // and dimmed: under it on a tile, after it in the filter's list. Each keeps
+  // its own direction (<bdi>). `cls` is the tile's own class for a name.
   function artistNameHtml(cls, name, latin) {
     if (!latin) return `<div class="${cls}">${escapeHtml(name || '')}</div>`;
     return `<div class="name-pair"><div class="${cls}"><bdi>${escapeHtml(name)}</bdi></div>`
-      + ` <div class="latin-name">(<bdi>${escapeHtml(latin)}</bdi>)</div></div>`;
+      + ` <div class="latin-name"><bdi>${escapeHtml(latin)}</bdi></div></div>`;
   }
-  // On his own page the form is a line under the name, with no brackets
+  // On his own page the form is a line of the name's own heading
   function pageNameHtml(name, latin) {
     return latin
       ? `<bdi>${escapeHtml(name)}</bdi><span class="latin-line"><bdi>${escapeHtml(latin)}</bdi></span>`
