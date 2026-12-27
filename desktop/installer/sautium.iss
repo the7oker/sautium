@@ -164,7 +164,8 @@ end;
 // Windows' own question about them among those (a Block of its left behind
 // would shut out a reinstall), and what a launcher before 2026-12 made by port
 // alone. A Docker node's rule on the same computer (docs/DOCKER.md) bears the
-// same kind of name and stays, as do another account's.
+// same kind of name and stays, as do the rules of another account's programs;
+// those by port alone name no program, and go whoever's launcher made them.
 function FirewallSweep(Python, Launcher: String): String;
 begin
   Result :=

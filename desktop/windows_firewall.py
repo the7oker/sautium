@@ -84,13 +84,17 @@ def _program(path: str) -> str:
 
 
 def _span(text: str) -> Optional[Tuple[int, int]]:
-    low, _, high = text.partition("-")
-    return (int(low), int(high or low)) if low.isdigit() and (not high or high.isdigit()) else None
+    ports = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?", text)
+    return (int(ports[1]), int(ports[2] or ports[1])) if ports else None
 
 
-def parse(key: str, text: str) -> Optional[Rule]:
+def parse(key: str, text: object) -> Optional[Rule]:
     """The rule a value of the registry holds, None for one that is off, for
-    what goes out, or that is narrowed by a word not read here."""
+    what goes out, or that is narrowed by a word not read here. Any program's
+    installer writes there: what is no rule at all is None too, as Windows
+    passes over it."""
+    if not isinstance(text, str):
+        return None
     said: Dict[str, List[str]] = {}
     for part in text.split("|"):
         word, given, value = part.partition("=")
@@ -99,6 +103,8 @@ def parse(key: str, text: str) -> Optional[Rule]:
     if said.get("Active") != ["TRUE"] or said.get("Dir") != ["In"] or said.keys() - _PLAIN - _REMOTE:
         return None
     if any("LocalSubnet" not in said[word] for word in _REMOTE & said.keys()):
+        return None
+    if said.get("Action") not in (["Allow"], ["Block"]):
         return None
     protocol = {None: "", "6": "TCP", "17": "UDP"}.get(said.get("Protocol", [None])[0])
     ports = [_span(value) for value in said.get("LPort", []) + said.get("LPort2_10", [])]
@@ -122,13 +128,18 @@ def read() -> List[Rule]:
     return [rule for rule in rules if rule]
 
 
-def _on(network: str) -> bool:
+def _switches(network: str) -> Tuple[bool, bool]:
+    """Windows' own two switches for this kind of network: whether its
+    firewall is on, and whether it refuses what any rule allows ("Blocks all
+    incoming connections, including those in the list of allowed apps")."""
     import winreg
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{POLICY_KEY}\{_PROFILE_KEYS[network]}") as key:
-        try:
-            return winreg.QueryValueEx(key, "EnableFirewall")[0] != 0
-        except FileNotFoundError:
-            return True
+        def said(name: str, absent: bool) -> bool:
+            try:
+                return winreg.QueryValueEx(key, name)[0] != 0
+            except FileNotFoundError:
+                return absent
+        return said("EnableFirewall", True), said("DoNotAllowExceptions", False)
 
 
 def deciding(rules: Iterable[Rule], program: str, protocol: str, port: int, network: str) -> Optional[Rule]:
@@ -138,17 +149,25 @@ def deciding(rules: Iterable[Rule], program: str, protocol: str, port: int, netw
     return next((rule for rule in said if rule.action == "Block"), said[0] if said else None)
 
 
+# Of player_word's, what our rules can mend: the launcher's window has its
+# button there
+MENDED_BY_OURS = frozenset(("cancelled", "blocked", "closed", "public, open"))
+
+
 def player_word(program: str, port: int, network: Optional[str]) -> str:
     """What the launcher's window has to say of the player's port on this kind
-    of network (launcher.FIREWALL_WORDS), "" for nothing: as Windows' rules
-    are, whoever made them."""
-    if network is None or not _on(network):
+    of network (launcher.FIREWALL_WORDS), "" for nothing: as Windows' firewall
+    is, whoever set it."""
+    if network is None:
         return ""
-    rule = deciding(read(), program, "TCP", port, network)
+    on, shut = _switches(network)
+    if not on:
+        return ""
+    rule = None if shut else deciding(read(), program, "TCP", port, network)
     if rule is not None and rule.action == "Allow":
         return "public, open" if network == PUBLIC else ""
     if network == PRIVATE:
-        return "blocked" if rule else "closed"
+        return "shut" if shut else "closed" if rule is None else "cancelled" if rule.asked else "blocked"
     return "public" if network == PUBLIC else "work"
 
 
@@ -193,10 +212,19 @@ def _old(rules: Iterable[Rule], needed: Dict[str, Rule]) -> List[str]:
     if peers:
         names.add(f"{OURS}UDP 19002)")
     return sorted({rule.name for rule in rules if not rule.program and (
-        rule.name in names or peers and re.fullmatch(r"Sautium \(TCP 2\d{4}\)", rule.name))})
+        rule.name in names or peers and re.fullmatch(r"Sautium \(TCP 2[0-9]{4}\)", rule.name))})
+
+
+# A drive's path with nothing in it that Windows lets no name hold
+_PATH = re.compile(r'[A-Za-z]:\\[^\x00-\x1f"*/:<>?|]+')
 
 
 def _gone(program: str) -> bool:
+    """Whether a rule's program is no more. What the registry holds for one is
+    anybody's text: only a path of a file goes on into words that run as an
+    administrator (_step)."""
+    if not _PATH.fullmatch(program):
+        return False
     try:
         os.stat(program)
     except FileNotFoundError:
@@ -213,9 +241,11 @@ def _step(rules: List[Rule], needed: Dict[str, Rule], programs: List[str]) -> st
     then ours in.
 
     The paths stand in it once each, for its length, and as values of `for`,
-    which cmd does not read again: a folder may hold & and %. /d: no AutoRun
-    of this account's runs with an administrator's rights. The letters are
-    none that mean something to cmd after %~."""
+    which cmd does not read again: a folder may hold & and %. Before all that
+    cmd looks through the whole line for %names%, inside the quotes too, so a
+    path's own % is a loop's letter as well (_quoted). /d: no AutoRun of this
+    account's runs with an administrator's rights. The letters are none that
+    mean something to cmd after %~."""
     letters = dict(zip(programs, "uv"))
     old = [name[len(OURS):-1] for name in _old(rules, needed)][:_OLD_AT_A_TIME]
     gone = sorted({rule.program for rule in rules if rule.name.startswith(OURS) and rule.program
@@ -235,11 +265,12 @@ def _step(rules: List[Rule], needed: Dict[str, Rule], programs: List[str]) -> st
             f"program=%{letters[rule.program]}"]))
     values = {"c": rf"{_system_folder()}\netsh.exe", **{letter: program for program, letter in letters.items()}}
     loops = "".join(f"for %{letter} in ({_quoted(value)}) do " for letter, value in values.items())
-    return f'/d /v:off /s /c "{loops}({"&".join(commands)})"'
+    return f'/d /v:off /s /c "for %q in (%) do {loops}({"&".join(commands)})"'
 
 
 def _quoted(text: str) -> str:
-    return f'"{text}"'
+    """One word of _step's line, whose outermost loop has % for its %q."""
+    return '"' + text.replace("%", "%q") + '"'
 
 
 def make(needed: Dict[str, Rule]) -> bool:

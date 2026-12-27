@@ -105,7 +105,7 @@ def test_with_no_network_there_is_no_code_to_scan(app):
     assert list(app._qr_labels) == [HOME] and app.launcher.NO_NETWORK not in _texts(app)
 
 
-@pytest.mark.parametrize("word", ["", "blocked", "closed", "public", "public, open", "work"])
+@pytest.mark.parametrize("word", ["", "cancelled", "blocked", "closed", "shut", "public", "public, open", "work"])
 def test_quit_stays_in_the_window_with_every_word_said(app, word):
     _draw(app, HOME, word, tailnet=TAILNET)
     app._progress_text.configure(text="AI models not installed: see More › This machine in the app. " * 3)
@@ -116,13 +116,34 @@ def test_quit_stays_in_the_window_with_every_word_said(app, word):
     assert app._network_button.winfo_ismapped() == bool(button) and (not button or _in_window(app, button))
 
 
+def test_the_window_has_a_button_where_our_rules_mend_it_and_nowhere_else(app):
+    from desktop.windows_firewall import MENDED_BY_OURS
+    assert {word for word, (_, button) in app.launcher.FIREWALL_WORDS.items() if button} == MENDED_BY_OURS
+
+
+def test_a_code_is_taken_when_the_firewalls_word_is_there_and_never_on_the_windows_thread(app, monkeypatch):
+    """The word waits for as long as Windows' prompt stands: the window would
+    freeze behind it, and a code taken before it was dead when it was drawn."""
+    asked, held = [], []
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(
+        start=lambda: held.append(target)))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    monkeypatch.setattr(app, "_reach", lambda: asked.append("the word") or ([(HOME, "In this network")], ("", "")))
+    monkeypatch.setattr(app.api_client, "request_pairing_code", lambda: asked.append("the code") or {})
+    app._refresh_pairing_qr()
+    [fetch] = held
+    assert asked == []
+    fetch()
+    assert asked == ["the word", "the code"] and list(app._qr_labels) == [HOME]
+
+
 def test_a_press_lets_devices_in_and_the_words_go_by_the_firewalls_own_change(app, monkeypatch):
-    _draw(app, HOME, "blocked")
+    _draw(app, HOME, "cancelled")
     pressed, held = [], []
     monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(
         start=lambda: held.append(target)))
     monkeypatch.setattr(app, "ui_call", lambda fn: fn())
-    said = ["", "Windows' firewall did not take the change."]
+    said = ["", "Windows' firewall still says the same about Sautium."]
     monkeypatch.setattr(app.service_manager, "let_devices_in", lambda: pressed.append(1) or said[len(pressed) - 1])
     app._network_button.invoke()
     app._network_button.invoke()                    # one prompt at a time

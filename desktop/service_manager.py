@@ -105,7 +105,7 @@ _FIREWALL_DECLINED = (
     "ask by itself about “Python” and “Sautium”: both are parts of this app.\n\n"
     "Sautium will not ask again. To let your devices in later, press “Let devices in…” in its window, at home. "
     "Windows asks for an administrator's permission.")
-FIREWALL_UNCHANGED = "Windows' firewall did not take the change. The log says more: launcher.log."
+FIREWALL_UNCHANGED = "Windows' firewall still says the same about Sautium. The log says why: launcher.log."
 
 
 def _firewall_declined() -> Path:
@@ -1102,24 +1102,33 @@ class ServiceManager:
                     return
                 if progress_cb and not windows_firewall.administrator():
                     progress_cb(FIREWALL_ASKED)
-                if not self._make_firewall_rules(needed):
+                # Said only where it is so: the rules of a launcher before
+                # this one may let the devices at home in as they did
+                if (not self._make_firewall_rules(needed)
+                        and self._player_word(windows_firewall.PRIVATE) in windows_firewall.MENDED_BY_OURS):
                     self.start_notes.append(_FIREWALL_DECLINED)
             except OSError as e:
                 logger.warning("Firewall rules not added: %r", e)
 
     def let_devices_in(self) -> str:
-        """The rules again, at a person's press: what Windows' firewall did
-        not take, "" where it took them or the person said No. The window
-        hears the rules change by itself (home_network.watch)."""
+        """The rules again, at a person's press: "" where they mended what
+        the window says, or the person said No. A Block of somebody else's may
+        stand over ours. The window hears the rules change by itself
+        (home_network.watch)."""
         with self._firewall_step:
             try:
-                needed = self._firewall_rules()
-                taken = not self._make_firewall_rules(needed) or not windows_firewall.missing(
-                    windows_firewall.read(), needed)
+                if not self._make_firewall_rules(self._firewall_rules()):
+                    return ""
+                left = {network: word for network in (windows_firewall.PRIVATE, windows_firewall.PUBLIC)
+                        if (word := self._player_word(network)) in windows_firewall.MENDED_BY_OURS}
+                for network, word in left.items():
+                    rule = windows_firewall.deciding(windows_firewall.read(), *self._player(), network)
+                    logger.warning("The player is still \"%s\" on a %s network, by %s", word, network,
+                                   f"the firewall's rule {rule.name!r}" if rule else "no rule")
             except OSError as e:
                 logger.warning("Firewall rules not added: %r", e)
-                taken = False
-        return "" if taken else FIREWALL_UNCHANGED
+                return FIREWALL_UNCHANGED
+        return FIREWALL_UNCHANGED if left else ""
 
     def _make_firewall_rules(self, needed: dict) -> bool:
         """The administrator's step, and what came of it, read back and kept:
@@ -1144,11 +1153,18 @@ class ServiceManager:
             return ""
         with self._firewall_step:
             try:
-                return windows_firewall.player_word(os.path.realpath(self._get_backend_python()),
-                                                    self.ports.get("web", 8000), network)
+                return self._player_word(network)
             except OSError as e:
                 logger.warning("Windows' firewall could not be read: %r", e)
                 return ""
+
+    def _player(self) -> tuple:
+        """What of the player Windows' rules go by."""
+        return os.path.realpath(self._get_backend_python()), "TCP", self.ports.get("web", 8000)
+
+    def _player_word(self, network: str) -> str:
+        program, _, port = self._player()
+        return windows_firewall.player_word(program, port, network)
 
     def _free_port(self, port: int) -> Optional[str]:
         """The web port ready for a backend, or why it is not. What an earlier

@@ -1731,7 +1731,11 @@ The short version of the hard-learned lessons:
   Cancel in Windows' own question counts as one, and nothing asks again by
   itself; the window's line says what the player's port is on this network,
   with "Let devices in…" where a press can mend it, and hears each change of
-  the rules. Costs: whoever wants the player on a network Windows calls Public
+  the rules and of Windows' own switches. The step's words run as an
+  administrator, and cmd looks for `%names%` in them inside the quotes too:
+  each `%` of a path is a loop's letter there, and of a rule's program only a
+  plain drive path goes in. Costs: after a No to an update the earlier rules
+  by port stay, open to any program; whoever wants the player on a network Windows calls Public
   sets it to Private, "Allow an app through firewall" no longer does it; a
   virtual machine or WSL on the same PC reaches it over what Windows calls a
   Public adapter, and is shut out with the rest. Tailscale sets its own

@@ -219,9 +219,9 @@ class _NetworkList:
 
 def watch(on_change: Callable[[], None]) -> None:
     """`on_change` once at the start and after each change of this machine's
-    networks, and of Windows' firewall's rules, the system tells of, on a
-    thread of its own: Windows' and macOS' event. Elsewhere nothing tells, and
-    nothing is asked."""
+    networks, and of Windows' firewall, the system tells of, on a thread of
+    its own: Windows' and macOS' event. Elsewhere nothing tells, and nothing
+    is asked."""
     wait = {"win32": _watch_windows, "darwin": _watch_macos}.get(sys.platform)
     if wait is None:
         return
@@ -238,9 +238,9 @@ def watch(on_change: Callable[[], None]) -> None:
 def _watch_windows(on_change: Callable[[], None]) -> None:
     """Three words of Windows': an address came or went, the Network List
     Manager's, which a network's category changes with, and the firewall's
-    rules, which the answer to Windows' own question changes. The first and
-    the last are asked for again before the state is read, so a change during
-    the reading is heard too."""
+    key's, for its rules, which the answer to Windows' own question changes,
+    and its switches. The first and the last are asked for again before the
+    state is read, so a change during the reading is heard too."""
     import ctypes
     import winreg
     from ctypes import wintypes
@@ -272,7 +272,8 @@ def _watch_windows(on_change: Callable[[], None]) -> None:
     changed, ruled = events
     asked = OVERLAPPED(hEvent=changed)
 
-    with (winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_firewall.RULES_KEY) as rules,
+    # The key above the rules': one deleted and made anew is heard as well
+    with (winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_firewall.POLICY_KEY) as policy,
           _NetworkList() as networks):
         networks.tell(lambda: kernel32.SetEvent(changed))
         pending = listening = False
@@ -284,7 +285,7 @@ def _watch_windows(on_change: Callable[[], None]) -> None:
                     raise ctypes.WinError(answer)
                 pending = True
             if not listening:
-                answer = advapi32.RegNotifyChangeKeyValue(rules.handle, True, 4, ruled, True)   # a value set
+                answer = advapi32.RegNotifyChangeKeyValue(policy.handle, True, 1 | 4, ruled, True)  # a key, a value
                 if answer:
                     raise ctypes.WinError(answer)
             on_change()

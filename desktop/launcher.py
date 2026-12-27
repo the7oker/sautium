@@ -85,9 +85,12 @@ NETWORK_IS_PUBLIC = (
     "If it is your home network, set it to Private: Settings › Network & internet › Properties.")
 FIREWALL_WORDS = {
     "": ("", ""),
-    "blocked": ("Windows' firewall blocks Sautium, so phones and players cannot reach it. "
-                "This comes of “Cancel” in Windows' question about “Python”.", "Let devices in…"),
+    "cancelled": ("Windows' firewall blocks Sautium, so phones and players cannot reach it. "
+                  "This comes of “Cancel” in Windows' question about “Python”.", "Let devices in…"),
+    "blocked": ("Windows' firewall blocks Sautium, so phones and players cannot reach it.", "Let devices in…"),
     "closed": ("Windows' firewall is not open for Sautium, so phones and players cannot reach it.", "Let devices in…"),
+    "shut": ("Windows' firewall blocks every incoming connection on a private network, so phones and players cannot "
+             "reach Sautium. The tick is in Windows Security › Firewall & network protection › Private network.", ""),
     "public": (NETWORK_IS_PUBLIC, ""),
     "public, open": ("Windows treats this network as Public, and devices on it can open Sautium's sign-in page. "
                      "If it is not your home network, close it.", "Close it here…"),
@@ -871,9 +874,11 @@ class LauncherApp(ctk.CTk):
         def _fetch():
             # Both halves off the Tk thread: asking Tailscale whether it is up
             # spawns a process, and a frozen window is a worse bug than a
-            # slightly late QR.
-            info = self.api_client.request_pairing_code() or {}
+            # slightly late QR. The code last: its life runs from here, and
+            # the firewall's word waits for as long as Windows' prompt stands
+            # (firewall_word).
             reach = seen or self._reach()
+            info = self.api_client.request_pairing_code() or {}
             if self._shutting_down:
                 return
             try:
