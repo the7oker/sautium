@@ -1079,13 +1079,7 @@ def test_the_shelfs_group_stays_where_no_recording_says_another(scratch_dsn, mon
         assert _slots(node)[0] == before
 
 
-# -- the albums the rules of before named after another (misnamed_albums_v1) --------
-
-LIVE = "Live at the Boiler Room"
-CONCERTOS = [(f"Piano Concerto No. {n}: {m}", sec) for n, m, sec in (
-    (4, "I. Allegro moderato", 1130), (4, "II. Andante con moto", 300), (4, "III. Rondo", 600),
-    (5, "I. Allegro", 1210), (5, "II. Adagio", 440), (5, "III. Rondo", 620))]
-
+# -- a row another node gave, its group with it -------------------------------------
 
 def _picked(node, title: str, songs) -> str:
     """The row the seed gave of the band's record: its group and tracklist as their author wrote them."""
@@ -1135,6 +1129,14 @@ def test_a_picks_row_takes_the_files_its_songs_say_and_no_others(node, beside):
         assert node.cur.fetchone()["n"] == 0
         node.whole_pass()
         assert stands() == first
+
+
+# -- the albums the rules of before named after another (misnamed_albums_v1) --------
+
+LIVE = "Live at the Boiler Room"
+CONCERTOS = [(f"Piano Concerto No. {n}: {m}", sec) for n, m, sec in (
+    (4, "I. Allegro moderato", 1130), (4, "II. Andante con moto", 300), (4, "III. Rondo", 600),
+    (5, "I. Allegro", 1210), (5, "II. Adagio", 440), (5, "III. Rondo", 620))]
 
 
 def _of_before(node, tag: str, group: str, name: str = None, tier: str = "overlap_verified") -> None:
