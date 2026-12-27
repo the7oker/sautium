@@ -5566,6 +5566,15 @@ finished callback, and nothing watched the count of frames it took.
   vendor script, and runs `@anthropic-ai/claude-code-<os>-<cpu>/claude`
   (`agent_login.native_binary`) after its `--version` answered. Codex has
   no script; its program is the platform package's `vendor/<triple>/bin/codex`.
+- **Python's cyclic collector and Tk share no process unless one thread runs
+  both** (2026-12-27, seen on a Mac). The collector works on whichever
+  thread allocates next; a closed window's variable, image or font calls Tcl
+  as it goes, and Tcl called from another thread waits for the Tk thread. A
+  worker inside an `import` holds the interpreter's import lock for that
+  moment, the Tk thread imports, and neither goes on: "All services
+  running", no codes, a window that never answers. The launcher's process
+  has the automatic collector off, and the window's timer collects
+  (`LauncherApp._collect_garbage`).
 
 ## References
 

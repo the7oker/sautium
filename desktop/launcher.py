@@ -5,6 +5,7 @@ Shows service status, QR code for mobile access, and controls.
 Minimizes to system tray on close.
 """
 
+import gc
 import logging
 import os
 import queue
@@ -498,6 +499,7 @@ class LauncherApp(ctk.CTk):
                 fn()
             except Exception:
                 logger.error("ui_call callback failed", exc_info=True)
+        self._collect_garbage()
         # The pump outlives _shutting_down ON PURPOSE: the quit worker's
         # LAST act is ui_call(self._final_quit) — a pump that stopped on the
         # flag left that callback queued forever and the window hung on Quit
@@ -507,6 +509,18 @@ class LauncherApp(ctk.CTk):
                 self.after(100, self._drain_ui_queue)
         except Exception:
             pass                       # Tcl interp already torn down
+
+    def _collect_garbage(self):
+        """Python's cyclic collector, on the Tk thread alone: _run turns the
+        automatic one off, which works on whichever thread's allocation comes
+        next. There it met what a closed window left, a variable or an image
+        whose __del__ calls Tcl and so waits for this thread — while that
+        thread held the import lock and this one was importing: a window that
+        never answered again (a Mac, 2026-12-27). By its own thresholds."""
+        for generation, (count, threshold) in reversed(list(enumerate(zip(gc.get_count(), gc.get_threshold())))):
+            if threshold and count > threshold:
+                gc.collect(generation)
+                return
 
     def report_callback_exception(self, exc, val, tb):
         """Tk prints a callback's error to stderr, which a launch from Finder
@@ -786,12 +800,12 @@ class LauncherApp(ctk.CTk):
         keeps it until the download begins (dump_job._wished), hours of music
         and a restart away as that may be. One the node refused (no room, say)
         is asked again at the next start."""
-        for section, ask, name in (
-                ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
-                ("lb_slice", self.api_client.lb_dump_start, "listening statistics")):
-            if not self.config.get(section, {}).get("download_dump"):
-                continue
-            answer = ask() or {}
+        wished = [(section, ask, name) for section, ask, name in (
+            ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
+            ("lb_slice", self.api_client.lb_dump_start, "listening statistics"))
+            if self.config.get(section, {}).get("download_dump")]
+
+        def answered(section: str, name: str, answer: dict):
             if answer.get("success"):
                 self.config[section]["download_dump"] = False
                 self._keep_config()
@@ -801,6 +815,15 @@ class LauncherApp(ctk.CTk):
                 logger.warning("The %s did not start downloading: %s", name, why)
                 self._progress_text.configure(
                     text=f"The {name} did not start downloading: {why.rstrip('.')}. Sautium asks again at its next start.")
+
+        def asking():
+            # Off the Tk thread: the node looks at its disks and its database first
+            for section, ask, name in wished:
+                answer = ask() or {}
+                self.ui_call(lambda s=section, n=name, a=answer: answered(s, n, a))
+
+        if wished:
+            threading.Thread(target=asking, daemon=True, name="wished-downloads").start()
 
     def _start_event_streams(self):
         """Subscribe to the backend's wake channels — once per process, not
@@ -2564,6 +2587,7 @@ def _run(one: OneLauncher, data_dir: Path) -> None:
     from desktop.icon import brand_windows
     brand_windows(data_dir)
 
+    gc.disable()        # LauncherApp._collect_garbage is the collector here
     app = LauncherApp(one)
     try:
         app.mainloop()
