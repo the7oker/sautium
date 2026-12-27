@@ -56,7 +56,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = "docker-compose.pi.yml"
@@ -1759,13 +1759,13 @@ def last_screen(m: dict, preset: Optional[str]) -> None:
     else:
         say("  Setup code     in the node's log: docker compose logs backend")
     if not keeps_music_line(agent.read_env(ROOT / ".env")):
-        named = [r for r in held_roots(ROOT / ROOTS_OVERRIDE) if r != AUTOMOUNT_BASE]
-        if not named:
+        folders = [r for r in held_roots(ROOT / ROOTS_OVERRIDE) if r != AUTOMOUNT_BASE]
+        if not folders:
             # The Web UI has no folder to offer then, and cannot ask for one
             say("  Your music     " + ("plug in its disk, or name its folder:" if automount_installed()
                                        else "name its folder:") + " ./sautium --music /path/to/your/music")
         elif code:
-            say(f"  Your music     {printable(named[0])}   then add it in Sautium: More › Library › Add a folder")
+            say(f"  Your music     {printable(folders[0])}   then add it in Sautium: More › Library › Add a folder")
     say()
     if preset == "nano":
         say(f"  This machine: {machine_line(m, preset)}. Nothing is analysed here; sound features")
@@ -2364,7 +2364,27 @@ def on_a_mount(real: str) -> Optional[str]:
     return f"on a disk mounted at {printable(target)}, which no line of /etc/fstab mounts"
 
 
-def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] = None) -> None:
+def closed_to_the_node(folder: str) -> bool:
+    """Whether a music folder's own permissions keep the node out. It reads as
+    this checkout's owner with none of that person's other groups
+    (backend/node_user.py), so a folder their shell opens by a shared group is
+    closed to it. An access list is not read: a folder with one, as the step
+    below gives it, is taken as open."""
+    try:
+        found, own = os.stat(folder), os.stat(ROOT)
+    except OSError:
+        return False
+    try:
+        if "system.posix_acl_access" in os.listxattr(folder):
+            return False
+    except OSError:
+        pass                # a file system with no such lists
+    bits = found.st_mode >> (6 if found.st_uid == own.st_uid else 3 if found.st_gid == own.st_gid else 0)
+    return bits & 5 != 5
+
+
+def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] = None,
+               roots: Iterable[str] = ()) -> None:
     """The optional root steps: each printed once as a whole block, then —
     where a person is at the terminal — waited for and checked. Declined,
     each leaves a working node. `--yes` never waits. No automount is offered
@@ -2373,7 +2393,8 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     installed is offered again as an update; `state` remembers that it was
     stale, for the run that finds it current (cmd_setup). `disk`: the line
     for the disk the --music folder is on (disk_of), printed here and checked
-    by the caller."""
+    by the caller. `roots`: the music folders named so far, whose permissions
+    may keep the node out."""
     uid, gid = os.getuid(), os.getgid()
     user = os.environ.get("USER") or str(uid)
     shown = []
@@ -2418,6 +2439,17 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         if not disk["desktop"]:
             follows(disk["real"], disk)
         shown.append("music disk")
+    closed = [folder for folder in roots if closed_to_the_node(folder)]
+    for folder in closed:
+        path = shlex.quote(folder)
+        block("Let Sautium read your music",
+              f"The permissions of {printable(folder)} keep Sautium out: it reads as {user}, without\n"
+              f"{user}'s other groups. This lets it read the folder, and what is added to it later.",
+              ([] if shutil.which("setfacl") else ["sudo apt-get install -y acl"] if shutil.which("apt-get") else [])
+              + [f"sudo setfacl -R -m u:{uid}:rX,d:u:{uid}:rX {path}"],
+              [f"sudo setfacl -R -x u:{uid},d:u:{uid} {path}"])
+    if closed:
+        shown.append("music folder")
     if not power_allowed(power_read()):
         power_block()
         shown.append("power")
@@ -2446,6 +2478,9 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     if "automount" in shown:
         say("Plugged disks: " + ("will appear in Sautium." if automount_installed() else
                                  "not set — Sautium shows the folders named with --music only."))
+    for folder in closed:
+        say(f"Music folder {printable(folder)}: " + ("not open to Sautium yet." if closed_to_the_node(folder)
+                                                     else "open to Sautium."))
     if "automount update" in shown:
         say("Plugged disks: " + ("the automount is this release's." if not automount_stale(files) else
                                  "the automount is an earlier release's — plugged disks appear as before."))
@@ -2717,7 +2752,9 @@ def cmd_setup(args) -> int:
                            else f"{music} is {on_a_mount(real)}: {SEEN_AT_START}")
     host = agent.host_dir(ROOT)
     host.mkdir(mode=0o700, exist_ok=True)
-    root_steps(args, state, automount=not by_line, disk=disk)
+    folders = [os.path.realpath(music)] if music else []
+    folders += [r for r in held_roots(ROOT / ROOTS_OVERRIDE) if r != AUTOMOUNT_BASE and r not in folders]
+    root_steps(args, state, automount=not by_line, disk=disk, roots=folders)
 
     if not by_line:
         # A folder on a disk the desktop mounts is never a root: its bind

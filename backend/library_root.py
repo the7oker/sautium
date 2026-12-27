@@ -773,11 +773,18 @@ def places(under: Optional[str] = None) -> Dict[str, Any]:
                        for volume in unread())
         return {"under": None, "places": places_}
     real = within(under)
-    if real is None or not os.path.isdir(real):
+    if real is None:
         raise Refused("That folder is not one this node may read")
+    if not os.path.isdir(real):
+        raise Refused("That folder is no longer there.")
     parent = os.path.dirname(real)
     try:
         names = _subfolders(real)
+    except PermissionError:
+        # A person's shell opens it by a group of theirs; the node has none of
+        # them (node_user), so the setup shows the step (closed_to_the_node)
+        raise Refused("Sautium may not open that folder: its permissions keep Sautium out. On the machine, run "
+                      f"{console_command('', None)}: it shows the step that lets Sautium in.")
     except OSError as e:
         raise Refused(f"That folder could not be read ({e.strerror or e})")
     # Up from a root, or from a disk in the disks' folder, is the list of places

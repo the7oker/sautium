@@ -255,7 +255,8 @@ const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replac
   .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const escapeProfileHtml = escapeHtml, fmtNum = String, _folderCrumb = at => at, _folderPlaceRow = p => p.path;
 const PROFILE_ICONS = { close: '' }, addGearDrag = () => {}, onceInFlight = (el, f) => f();
-const libraryWake = { on: () => ({ abort() {} }) };
+let wake;
+const libraryWake = { on: f => { wake = f; return { abort() {} }; } };
 const window = { Sautium: { console: %(place)s } };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
@@ -271,17 +272,27 @@ const document = { querySelector: () => null, body: { appendChild: o => { sheet 
       c.innerHTML = o.innerHTML.match(/data-unlisted[^>]*hidden>([^]*?)<\/p>/)[1]; }
     return c; };
   return o; } };
-const fetch = async url => ({ ok: true, json: async () => url.includes('under=')
-  ? { under: '/mnt/a', parent: null, folders: [], audio_files: 3 } : { under: null, places: %(places)s } });
+const fetch = async url => url.includes('locked')
+  ? { ok: false, json: async () => ({ detail: 'Sautium may not open that folder: …' }) }
+  : { ok: true, json: async () => url.includes('under=')
+      ? { under: '/mnt/a', parent: null, folders: [], audio_files: 3 } : { under: null, places: %(places)s } };
 %(sheet)s
 (async () => {
   openMusicFolderSheet(() => {});
   await new Promise(setImmediate);
   const said = () => { const p = sheet.querySelector('[data-unlisted]'); return p.hidden ? null : p.innerHTML; };
   const places = said(), crumb = sheet.querySelector('[data-crumb]').textContent;
-  sheet.querySelector('[data-list]').click({ target: { closest: () => ({ dataset: { path: '/mnt/a' } }) } });
-  await new Promise(setImmediate);
-  console.log(JSON.stringify({ crumb, places, folder: said() }));
+  const tap = async path => {
+    sheet.querySelector('[data-list]').click({ target: { closest: () => ({ dataset: { path } }) } });
+    for (let i = 0; i < 9; i++) await new Promise(setImmediate); };
+  const why = () => sheet.querySelector('[data-msg]').textContent;
+  await tap('/mnt/locked');
+  const refused = [why()];
+  wake();                               // the list of places read again: the reason stays
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  refused.push(why(), said() !== null);
+  await tap('/mnt/a');
+  console.log(JSON.stringify({ crumb, places, refused, why: why(), folder: said() }));
 })();
 """
 
@@ -309,6 +320,8 @@ def test_the_folder_sheet_says_how_a_folder_it_does_not_list_is_named():
                                          f"<code>{step.replace('&', '&amp;')}</code> <button")
         assert said["places"].endswith("</button>, with the path of that folder: it then appears here.")
         assert said["folder"] is None
+        # A folder that does not open says why, until the next tap
+        assert said["refused"] == ["Sautium may not open that folder: …"] * 2 + [True] and said["why"] == ""
     # A node with no such step says none
     assert _sheet({"kind": "by_hand", "folder": None})["places"] is None
 

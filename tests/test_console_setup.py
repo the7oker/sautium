@@ -786,6 +786,50 @@ def test_a_first_run_at_a_terminal_asks_where_the_music_is(machine_ready, monkey
     assert setup.main([]) == 0 and len(asked) == 3
 
 
+def test_a_music_folder_closed_to_the_node_is_said_with_the_step_that_opens_it(
+        machine_ready, monkeypatch, tmp_path, capsys):
+    """A NAS's shared folder, open to a group: the person reads it, the node
+    does not (it has none of their groups), and neither the setup nor the
+    folder sheet had a word for it."""
+    music, lists = tmp_path / "shared music", {}
+    music.mkdir()
+    stat_of = os.stat
+
+    def another_groups(path, *args, **kw):
+        found = stat_of(path, *args, **kw)
+        if os.fspath(path) != str(music):
+            return found
+        return types.SimpleNamespace(st_mode=0o40000 | another_groups.mode, st_uid=found.st_uid + 1,
+                                     st_gid=found.st_gid + 1)
+    monkeypatch.setattr(setup.os, "listxattr", lambda path: lists.get(path, []))
+    for mode, closed in ((0o755, False), (0o775, False), (0o750, True), (0o770, True), (0o751, True)):
+        another_groups.mode = mode
+        with monkeypatch.context() as patched:
+            patched.setattr(setup.os, "stat", another_groups)
+            assert setup.closed_to_the_node(str(music)) is closed, oct(mode)
+    assert not setup.closed_to_the_node(str(tmp_path / "gone"))
+    monkeypatch.setattr(setup, "closed_to_the_node",
+                        lambda folder: folder == str(music) and not lists.get(folder))
+    monkeypatch.setattr(setup, "power_allowed", lambda read: True)
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/" + name)
+    uid = os.getuid()
+    assert setup.main(["--music", str(music), "--yes"]) == 0
+    said = capsys.readouterr().out
+    assert "── Let Sautium read your music " in said
+    assert f"    sudo setfacl -R -m u:{uid}:rX,d:u:{uid}:rX '{music}'\n" in said
+    assert f"Music folder {music}: not open to Sautium yet.\n" in said
+    # Offered again by each run until it is open: the folder is held by then
+    assert setup.main(["--yes"]) == 0 and "── Let Sautium read your music " in capsys.readouterr().out
+
+    def paste(prompt=""):
+        lists[str(music)] = ["system.posix_acl_access"]
+        return ""
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", paste)
+    assert setup.main([]) == 0 and f"Music folder {music}: open to Sautium.\n" in capsys.readouterr().out
+    assert setup.main([]) == 0 and "Music folder" not in capsys.readouterr().out
+
+
 def _findmnt(answers):
     """setup.run with findmnt's answers of the test's own: {leading args: (exit, output)}."""
     def run(args, **kw):

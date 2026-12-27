@@ -25612,6 +25612,7 @@
     const msg = overlay.querySelector('[data-msg]');
     let at = null;                       // the folder shown, null = the places
     let drawnPlaces = null;              // the places' rows as drawn, null = a folder is shown
+    let why = '';                        // why the folder tapped did not open: said until the next tap
     let seq = 0;
     const row = (label, path, sub) => `
       <button class="manage-tokens-row" type="button" data-path="${escapeProfileHtml(path)}">
@@ -25626,9 +25627,10 @@
         data = await r.json().catch(() => ({}));
         if (mine !== seq) return;
         if (!r.ok) {
-          // A folder that left with its disk: back to the places
-          if (under) return show(null);
-          msg.textContent = typeof data.detail === 'string' ? data.detail : 'Could not read the folders.';
+          const said = typeof data.detail === 'string' ? data.detail : 'Could not read the folders.';
+          // A folder that left with its disk, or keeps the node out: back to the places
+          if (under) { why = said; return show(null); }
+          msg.textContent = said;
           return;
         }
       } catch (err) {
@@ -25636,7 +25638,7 @@
         return;
       }
       at = data.under;
-      msg.textContent = '';
+      msg.textContent = at ? '' : why;
       unlisted.hidden = !!at || !unlisted.innerHTML;
       if (!at) {
         crumb.textContent = data.places.some(p => p.kind !== 'unread')
@@ -25670,7 +25672,7 @@
     }
     list.addEventListener('click', e => {
       const btn = e.target.closest('[data-path]');
-      if (btn) show(btn.dataset.path || null);
+      if (btn) { why = ''; show(btn.dataset.path || null); }
     });
     // The Library wakes on the mount table's changes among much else
     // (a scan's progress): only the list of places follows it — a folder's
