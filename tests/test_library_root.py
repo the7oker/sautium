@@ -212,6 +212,22 @@ def test_a_folders_listing_is_its_real_folders_and_a_count_of_its_music(tree):
             library_root.places(refused)
 
 
+def test_a_folder_that_does_not_open_says_why(tree, monkeypatch):
+    """The page goes back to the places with this sentence: one closed to the
+    node's user was a row that did nothing (2026-12-27)."""
+    with pytest.raises(library_root.Refused, match="^That folder is no longer there"):
+        library_root.places(str(tree.music / "none"))
+
+    def closed(folder):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(library_root, "_subfolders", closed)
+    with pytest.raises(library_root.Refused) as refused:
+        library_root.places(str(tree.music))
+    assert str(refused.value) == (
+        "Sautium may not open that folder: its permissions keep Sautium out. On the machine, run ./sautium --steps in "
+        "the folder Sautium was installed in: it shows the step that lets Sautium in.")
+
+
 def test_the_count_stops_at_its_bound(tree, monkeypatch):
     monkeypatch.setattr(library_root, "COUNT_ENTRIES_MAX", 3)
     counted = library_root.places(str(tree.music))
@@ -547,6 +563,36 @@ def test_an_appledouble_file_is_never_music(tree, monkeypatch):
     assert not scanner.hidden_name(".flac") and not scanner.hidden_name("_.flac")
     monkeypatch.setattr(library_watch, "_WATCHED_SUFFIXES", {".flac", ".cue"})
     assert library_watch._watched("Track.flac") and not library_watch._watched("._Track.flac")
+
+
+def test_a_folder_the_disk_keeps_for_itself_is_told_by_its_whole_name():
+    from system_folders import is_system_folder, lies_in_one
+    for name in ("lost+found", "System Volume Information", "$RECYCLE.BIN", "$Recycle.Bin", "FOUND.000", "found.012",
+                 ".Trash", ".Trashes", ".Trash-1000", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100",
+                 ".TemporaryItems", "@eaDir", "#recycle", "#snapshot", "@Recycle", ".@__thumb", ".snapshots",
+                 "S-1-5-21-1004336348-1177238915-682003330-1001"):
+        assert is_system_folder(name) and is_system_folder(name.upper()), name
+    # ZZ Top's album of 1990, and what a person may call a folder of his own
+    for name in ("Recycler", "RECYCLER", "Recycled", "Recycle", "Trash", "[[trash]]", ".Trash-", ".Trash-old", "FOUND",
+                 "FOUND.00", "Found.0001", "lost+found (live)", "Snapshots", "snapshot", "S-1", "S-1-5-21", "eaDir"):
+        assert not is_system_folder(name), name
+    assert lies_in_one("/m/.Trash-1000/files/LP", "/m") and lies_in_one("E:/$RECYCLE.BIN", "E:/")
+    assert not lies_in_one("/m/LP", "/m") and not lies_in_one("/", "/")
+    # a folder a person gave the library himself, whatever its name
+    assert not lies_in_one("/m/#recycle/LP", "/m/#recycle") and not lies_in_one("/m/#recycle", "/m/#recycle")
+
+
+def test_a_scan_of_a_folder_in_the_disks_bin_is_not_admitted_and_the_picker_passes_it_over(tree):
+    scanner = pytest.importorskip("scanner")
+    music, held = tree.music, library_root._count_audio(str(tree.music))
+    for name in ("lost+found", "$RECYCLE.BIN/S-1-5-21-1-2-3-1001", "Jazz/@eaDir"):
+        (music / name).mkdir(parents=True)
+        (music / name / "thrown.flac").write_bytes(b"fLaC")
+    assert scanner.scope_admitted(f"{music}/Jazz", [str(music)]) == str(music)
+    assert scanner.scope_admitted(f"{music}/$RECYCLE.BIN/S-1-5-21-1-2-3-1001", [str(music)]) is None
+    assert library_root._subfolders(str(music)) == ["Jazz"]
+    assert library_root._count_audio(str(music)) == held
+    assert "thrown.flac" not in _found(scanner, music)
 
 
 def _found(scanner, folder) -> list:
@@ -1237,7 +1283,7 @@ def test_the_scan_after_the_move_finds_every_file_where_it_was_left(scanning, db
     assert (stats["added"], stats["reread"], stats["skipped"]) == (0, 0, 2)
     assert "No new or changed files to process" in caplog.text
     assert scanning.set_aside_missing(found.last_scopes, found.last_disk_paths, found.last_unread,
-                                      found.last_gone) == (0, 0)
+                                      found.last_gone, found.last_began) == (0, 0)
     db.execute("SELECT count(*), count(*) FILTER (WHERE absent_since IS NOT NULL) FROM album_variants")
     assert db.fetchone() == (1, 0)
 

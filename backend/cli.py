@@ -169,11 +169,12 @@ def scan(no_skip, path, prune, yes):
     click.echo(f"   • Read again: {stats.get('reread', 0)} files")
     click.echo(f"   • Skipped: {stats.get('skipped', 0)} tracks")
     click.echo(f"   • Errors: {stats.get('errors', 0)} files")
-    if stats.get("left_out"):
-        import left_out
-        click.echo(f"   • {left_out.said(stats['left_out'])}")
-    if stats.get("unread"):
-        click.echo(f"   • Unread folders: {stats['unread']} (named in the log)")
+    import left_out
+    counts = stats.get("left_out") or {}
+    if counts:
+        click.echo(f"   • {left_out.said(counts)}")
+    if unsaid := left_out.unsaid(stats.get("unread", 0), counts):
+        click.echo(f"   • Unread folders: {unsaid} (named in the log)")
     if not prune:
         return
 

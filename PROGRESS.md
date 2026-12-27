@@ -5133,7 +5133,24 @@ finished callback, and nothing watched the count of frames it took.
   the channel's address now says the tab's slot, second and state, and the
   node takes them over (`browser_backend.attach_tab`). A Pause, a Stop, a Seek
   or a volume said while no tab is attached is kept for the tab that comes
-  back, as a start is, a newer word voiding it. The 8 s from the node's return
+  back, as a start is, a newer word voiding it. Another page's Pause was told on
+  the channel alone until 2026-12-27: a phone in a pocket, its channel dead and
+  the node not knowing, played on, and every page read "playing" again a second
+  after the press. A Play, a Pause and a Stop have a number now, larger for a
+  later one, after a restart too, and the node owes the word until the tab says
+  it has come so far (`took`, in every event and in the channel's address): it
+  goes on the channel and in the answer to every event of a tab that has not,
+  and the tab passes over a number it has come to. A flag for "a Pause not taken
+  yet" was no substitute: a Pause to a tab already paused, which says nothing of
+  it, stood over the person's next Play; one brought by the answer came again on
+  a slow channel; and a Play had no flag, so it was lost. The person's own press
+  in the tab is newer than any of these. A start told on such a channel was
+  lost as well — the phone played the track before to its end, and the start was
+  primed paused as the channel opened: since 2026-12-27 the answer to any event
+  that names an earlier load brings the one that stands, and the channel's
+  opening starts it. It comes twice on a channel that lives, in either order, so
+  the page passes over a load it has, one older, and one made before a Stop it
+  has come to. The 8 s from the node's return
   to the tab's were the stream's own backoff (1, 2, 4, 8 s, each failed
   connect about 2 s more on Windows): the first request the node answers after
   one that did not get through is an event of its own (`sautium:reached`,
@@ -5207,6 +5224,16 @@ finished callback, and nothing watched the count of frames it took.
   (`sounding`, as the browser's), by the clock and the renderer's own word — its
   pause, its end, the RelTime read as the stream lands — and the listen ends
   where the track was heard to.
+- **A start is asked for a track, not for a slot's number (2026-12-26, B-635).**
+  A start waits its turn: on DLNA for the load before it, on the built-in
+  player for a file being opened — seconds — and the queue is edited meanwhile.
+  By the number it had, a tap played the track that had moved there, a landed
+  stream was taken for another slot's, and a slot held for Play lay past the
+  queue's end, where Play did nothing. The word names the track, and its slot
+  is read as its turn comes; a tapped track gone by then starts nothing, a held
+  one leaves what took its place, from its top. A Play, and on DLNA a landed
+  stream the queue had gone on to, may come before the edit's word: each looks at
+  the queue itself (2026-12-27).
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

@@ -35,6 +35,7 @@ import threading
 from typing import Callable, Dict, Optional, Set
 
 import file_stat
+from system_folders import is_system_folder, lies_in_one
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ class _Inotify:
             err = ctypes.get_errno()
             if err in (2, 20):          # gone, or no longer a folder, since the listing
                 return
-            if err == 13:               # a folder the node may not read (lost+found):
+            if err == 13:               # a folder the node may not read:
                 logger.info(f"Library watch: {path} is not readable, so not watched")
                 return                  # the walk names it unread, as it does today
             raise OSError(err, os.strerror(err), path)
@@ -161,16 +162,17 @@ class _Inotify:
         self.devs[wd] = dev
 
     def add_tree(self, top: str) -> None:
-        """A watch on `top` and every folder below it, before its walk: what
-        was written before a watch existed is found by the walk that
-        follows, what is written after raises events."""
+        """A watch on `top` and every folder below it the walk goes into,
+        before its walk: what was written before a watch existed is found by
+        the walk that follows, what is written after raises events."""
         stack = [top]
         while stack:
             folder = stack.pop()
             self._add(folder)
             try:
                 with os.scandir(folder) as it:
-                    stack.extend(e.path for e in it if e.is_dir(follow_symlinks=False))
+                    stack.extend(e.path for e in it
+                                 if e.is_dir(follow_symlinks=False) and not is_system_folder(e.name))
             except OSError:
                 pass        # the walk names a folder it cannot read
 
@@ -239,6 +241,8 @@ class _Inotify:
             return
         path = f"{folder}/{name}"
         if mask & self.IN_ISDIR:
+            if is_system_folder(name):
+                return
             if mask & (self.IN_CREATE | self.IN_MOVED_TO):
                 try:
                     self.add_tree(path)
@@ -542,7 +546,7 @@ def _arm(path: str, local: str, w: Dict) -> None:
     def on_dirty(changed: str, recursive: bool) -> None:
         import library_root
         scope = library_root._norm(settings.translate_to_host_path(changed))
-        if library_root._under(scope, path):
+        if library_root._under(scope, path) and not lies_in_one(scope, path):
             _request({scope: recursive}, explicit=False)
 
     holder = []

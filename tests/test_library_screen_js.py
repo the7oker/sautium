@@ -151,7 +151,8 @@ def test_the_analyse_button_and_the_switches_have_their_places_while_the_models_
 
 AWAY_WORDS = "\n".join([_block("  const _listed = ", ";\n"), _block("  const _awayOf = ", ";\n"),
                         _function("_awayCount(away)")])
-REASONS = "\n".join([_block("  const LEFT_OUT = {", "\n  };\n"), _block("  const NOT_ANALYSED = {", "\n  };\n"),
+REASONS = "\n".join(["const consoleCommandHtml = args => (console.steps ? `<b>./sautium ${args}</b>` : '');",
+                     _block("  const LEFT_OUT = {", "\n  };\n"), _block("  const NOT_ANALYSED = {", "\n  };\n"),
                      _block("  const leftOutTotal = ", ";\n"),
                      _function("leftOutWords(counts, most = Infinity, reasons = LEFT_OUT)")])
 
@@ -249,6 +250,83 @@ def _disks(volumes=(), places=(), crumbs=()):
     return json.loads(out.stdout)
 
 
+SHEET = r"""
+'use strict';
+const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const escapeProfileHtml = escapeHtml, fmtNum = String, _folderCrumb = at => at, _folderPlaceRow = p => p.path;
+const PROFILE_ICONS = { close: '' }, addGearDrag = () => {}, onceInFlight = (el, f) => f();
+let wake;
+const libraryWake = { on: f => { wake = f; return { abort() {} }; } };
+const window = { Sautium: { console: %(place)s } };
+%(console)s
+window.Sautium.consoleCommand = consoleCommand;
+let sheet;
+const el = () => { const kids = {}; return {
+  dataset: {}, style: {}, hidden: false, innerHTML: '', textContent: '', addEventListener(t, f) { this[t] = f; },
+  querySelector(sel) { return kids[sel] = kids[sel] || el(); }, remove() {} }; };
+const document = { querySelector: () => null, body: { appendChild: o => { sheet = o; } }, createElement: () => {
+  const o = el(), child = o.querySelector.bind(o);
+  // the one part the sheet is made with words in: as the browser would read it back
+  o.querySelector = sel => { const c = child(sel);
+    if (sel === '[data-unlisted]' && !c.read) { c.read = true;
+      c.innerHTML = o.innerHTML.match(/data-unlisted[^>]*hidden>([^]*?)<\/p>/)[1]; }
+    return c; };
+  return o; } };
+const fetch = async url => url.includes('locked')
+  ? { ok: false, json: async () => ({ detail: 'Sautium may not open that folder: …' }) }
+  : { ok: true, json: async () => url.includes('under=')
+      ? { under: '/mnt/a', parent: null, folders: [], audio_files: 3 } : { under: null, places: %(places)s } };
+%(sheet)s
+(async () => {
+  openMusicFolderSheet(() => {});
+  await new Promise(setImmediate);
+  const said = () => { const p = sheet.querySelector('[data-unlisted]'); return p.hidden ? null : p.innerHTML; };
+  const places = said(), crumb = sheet.querySelector('[data-crumb]').textContent;
+  const tap = async path => {
+    sheet.querySelector('[data-list]').click({ target: { closest: () => ({ dataset: { path } }) } });
+    for (let i = 0; i < 9; i++) await new Promise(setImmediate); };
+  const why = () => sheet.querySelector('[data-msg]').textContent;
+  await tap('/mnt/locked');
+  const refused = [why()];
+  wake();                               // the list of places read again: the reason stays
+  for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+  refused.push(why(), said() !== null);
+  await tap('/mnt/a');
+  console.log(JSON.stringify({ crumb, places, refused, why: why(), folder: said() }));
+})();
+"""
+
+
+def _sheet(place, places=()):
+    script = SHEET % {"place": json.dumps(place), "places": json.dumps(list(places)), "console": console_command_js(),
+                      "sheet": _function("copyButtonHtml(attr, label)") + _function("consoleCommandHtml(args)")
+                      + _function("unlistedFolderHtml()") + _function("openMusicFolderSheet(onChosen, startAt)")}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_folder_sheet_says_how_a_folder_it_does_not_list_is_named():
+    """A person whose music lies in the machine's own folder (a NAS's) met
+    "No disk is plugged in, and no folder was named" and no way on, first
+    install of a stranger's kind, 2026-12-27: the step is under the list of
+    places, with places in it or none, and gone inside a folder."""
+    step = "cd /srv/sautium && ./sautium --music /path/to/your/music"
+    for places in ([], [{"kind": "disk", "path": "/media/sautium/x"}]):
+        said = _sheet({"kind": "agent", "folder": "/srv/sautium"}, places)
+        assert said["crumb"].startswith("Where is your music?" if places else "No disk is plugged in")
+        assert said["places"].startswith("Is your music in a folder that is not listed here, or on a disk that does not "
+                                         "appear? On the machine that runs Sautium, run "
+                                         f"<code>{step.replace('&', '&amp;')}</code> <button")
+        assert said["places"].endswith("</button>, with the path of that folder: it then appears here.")
+        assert said["folder"] is None
+        # A folder that does not open says why, until the next tap
+        assert said["refused"] == ["Sautium may not open that folder: …"] * 2 + [True] and said["why"] == ""
+    # A node with no such step says none
+    assert _sheet({"kind": "by_hand", "folder": None})["places"] is None
+
+
 def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text():
     copies = _disks(volumes=[
         {"label": "Elements <img src=x onerror=alert(1)>", "format": "exFAT", "mounts": True},
@@ -264,7 +342,7 @@ def test_an_unread_disk_is_said_by_what_it_is_and_its_label_is_a_strangers_text(
     # NTFS the kernel's driver refused: the machine has no ntfs-3g, and the setup shows how to add it —
     # in the node's folder (B-303), a text the page escapes
     assert copies[1]["text"] == ("Win is an NTFS disk this machine could not open. On the machine, run "
-                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium setup: it shows how "
+                                 "cd &#39;/home/&lt;user&gt;/sautium&#39; &amp;&amp; ./sautium --steps: it shows how "
                                  "to add NTFS support. Then plug the disk in again.")
     # ...and one ntfs-3g itself refused is said as any failed mount
     assert copies[4]["text"] == ("Win is formatted as NTFS, which this machine could not open. "
@@ -642,7 +720,11 @@ const out = { toasts: [
   toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 4 }], ['3', { no_title: 3 }]]),
   toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 7 }]], null),
   toast({ no_title: 90 }, [['5', { no_title: 2 }], ['6', { no_title: 7 }]], '4'),
-], went, row: leftOutWords({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2 }).replace(/<[^>]+>/g, '') };
+  toast({ folder_closed: 1 }, { folder_closed: 1 }),
+  toast({ folder_closed: 1, folder_link: 2, no_title: 3 }, { folder_closed: 1, folder_link: 2, no_title: 3 }),
+  toast({ folder_link: 2, no_title: 3 }, { folder_link: 1, no_title: 1 }),
+], ways: [false, true].map(steps => { console.steps = steps; return LEFT_OUT.folder_closed.why; })
+, went, row: leftOutWords({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2 }).replace(/<[^>]+>/g, '') };
 
 let held = { since: 'a' }, asked = 0, answer = null, moved = null;
 const drawn = [], open = [];
@@ -713,7 +795,16 @@ def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_p
         ["5 files were not added", "2 have no title tag, 2 are cue sheets that could not be read, 1 for another reason."],
         ["7 more files were not added", "7 have no title tag."],       # of two bursts, after what was told
         ["9 files were not added", "9 have no title tag."],            # nothing was told yet
-        ["90 files were not added", "90 have no title tag."]]          # told longer ago than the notice carries
+        ["90 files were not added", "90 have no title tag."],          # told longer ago than the notice carries
+        ["1 folder was not scanned", "1 folder is closed to Sautium."],
+        ["3 files were not added, 3 folders were not scanned",
+         "3 have no title tag, 2 folders are links, 1 for another reason."],
+        ["1 more file was not added, 1 folder was not scanned", "1 folder is a link, 1 has no title tag."]]
+    refused = "The system does not let Sautium read it, so nothing in it was scanned. "
+    assert got["ways"] == [
+        refused + "Allow Sautium to read the folder, then scan again.",
+        refused + "On the machine, this command shows the step that lets Sautium in; then scan again: "
+                  "<b>./sautium --steps</b>"]
     assert got["row"] == ("5 have no title tag, 1 has a title or an artist that is too long, 20 could not be read, "
                           "2 are cue sheets that could not be read")
     assert set(got["went"]) == {"more/files-not-added"}
@@ -754,7 +845,7 @@ def test_the_formats_the_page_says_are_the_ones_the_scan_takes():
     named = {{"WavPack": "WV", "Ogg Vorbis": "OGG"}.get(x, x) for x in re.split(r", | and ", said)}
     assert named == {audio_format(suffix) for suffix in AUDIO_EXTENSIONS}
     import left_out
-    assert set(re.findall(r"^    (\w+): \{ label:", SOURCE[SOURCE.index("  const LEFT_OUT = {"):], re.M)[:8]) \
+    assert set(re.findall(r"^    (\w+): \{ label:", SOURCE[SOURCE.index("  const LEFT_OUT = {"):], re.M)[:12]) \
         == set(left_out._SAID)
 
 
@@ -946,3 +1037,38 @@ def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
     assert f"_analyseAgainLine(lib.analyse_again, {kind})" in SOURCE
     assert "_analyseAgainLine(lib.analyse_again, localAnalysis)" in SOURCE
     assert SOURCE.count("_analyseAgainLine(") == 3
+
+
+QUIET_LINK = r"""
+'use strict';
+const escapeProfileHtml = s => String(s), noticeState = () => '';
+const drawn = enrich => {
+  const lib = { enrich }, analysisAvailable = true, enrichRunning = true, enrichCancelling = !!enrich.cancel_requested;
+%(actions)s
+  const at = enrichActions.match(/<div class="action-progress" data-enrich-quiet ([^>]*)>(.*?)<\/div>/);
+  return at && [at[1].trim() !== 'hidden', at[2].replace(/<[^>]+>/g, '')];
+};
+const woken = enrich => {
+  const lib = { enrich }, enrichProgress = enrich.progress, line = { hidden: null };
+  const root = { querySelector: sel => sel === '[data-enrich-quiet]' ? line : null };
+%(wake)s
+  return !line.hidden;
+};
+const waits = { progress: 'Waits for the quiet hours to end at 08:00', quiet: true };
+const works = { progress: 'Sonic pass: 3 / 40', quiet: false };
+console.log(JSON.stringify([drawn(waits), drawn(works)[0], drawn({ ...waits, cancel_requested: true })[0],
+                            woken(waits), woken(works)]));
+"""
+
+
+def test_an_analysis_that_waits_for_the_quiet_hours_says_where_they_are_changed():
+    """Analyse library pressed at night waits for the morning: under the line
+    that says so stands the way to the hours, drawn or come with a wake, and
+    it goes with the wait."""
+    script = QUIET_LINK % {"actions": _block("    const enrichActions = ", "\n    `;\n"),
+                           "wake": _block("      const enrichLine = ", "enrichQuiet.hidden = !lib.enrich.quiet;\n")}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [[True, "Change these hours in This machine › Quiet hours."], False, False,
+                                      True, False]
+    assert "onAction('[data-action=\"go-quiet\"]', () => navigate('more/machine'));" in SOURCE

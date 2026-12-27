@@ -760,7 +760,7 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   part of it: their job imports none of the stack (`tests/test_nano_node.py`
   loads a catalogue whole without it).
 
-A launcher set up on a machine with under 7.5 GiB of memory fitted is born
+A launcher set up on a machine with under 7 GiB of memory fitted (7.5 until 2026-12-27) is born
 with its models off since 2026-12-22 (CRASH-BGE-1, the owner's word) — the
 fitted memory, not what Windows may use of it: an 8 GB laptop whose graphics
 keep a part reads 7.4 there, some 5.9 (`machine_tier.installed_memory_gib`).

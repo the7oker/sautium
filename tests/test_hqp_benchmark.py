@@ -2288,9 +2288,11 @@ def test_a_put_back_owed_gives_way_to_the_owners_newer_change(run, monkeypatch, 
     assert _wait(lambda: not bench.running(), 30)
     _output_back(run)
     assert run.q("SELECT finished_at IS NULL FROM hqp_benchmark_runs") == [(True,)]
+    # The output is the run's until its release has ended, with an attach that
+    # makes the put-back itself, on its own thread, where HQPlayer answers it
+    assert _wait(lambda: mgr.held is None, 10)
     fake.come_back()                    # the run's last selection, its lowered volume
     assert _poked(lambda: mgr.active, lambda: asked.is_set(), 20)
-    assert _wait(lambda: mgr.held is None, 10)          # the output is the run's until its release has ended
     out = hb.change_dsp({"filter": "poly-sinc-gauss-long", "filter1x": "poly-sinc-gauss-long",
                          "shaper": "ASDM7EC-super"})    # the owner's
     assert out["ok"], out

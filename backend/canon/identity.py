@@ -581,6 +581,27 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     return new
 
 
+def keep_marks(db: Session, copy: int, beside: int) -> None:
+    """Before files of `beside` come to lie in `copy`: what is gone stays gone
+    and what is here stays here. A copy that is gone whole bears the mark
+    itself, its files none (scanner._set_aside): where one of the two is here,
+    the other's mark goes to its files, and the copy they are all in is here.
+    Where both are gone it is gone since the later of the two, and the files
+    that went before it say so themselves."""
+    p = {"c": copy, "b": beside}
+    db.execute(text("""
+        UPDATE media_files f SET absent_since = v.absent_since FROM album_variants v, album_variants o
+         WHERE f.album_variant_id = v.id AND f.absent_since IS NULL
+           AND v.id IN (:c, :b) AND o.id IN (:c, :b) AND o.id <> v.id
+           AND v.absent_since IS NOT NULL AND (o.absent_since IS NULL OR o.absent_since > v.absent_since)"""), p)
+    db.execute(text("""
+        UPDATE album_variants c SET absent_since = CASE WHEN b.absent_since IS NOT NULL
+                                                        THEN greatest(c.absent_since, b.absent_since) END
+          FROM album_variants b
+         WHERE c.id = :c AND b.id = :b AND c.absent_since IS NOT NULL
+           AND c.absent_since IS DISTINCT FROM b.absent_since"""), p)
+
+
 def _merge_album_variants(db: Session, new_album_id: str, *,
                           from_album: str = None, variant_ids: List[int] = None,
                           edition: str = None) -> None:
@@ -588,7 +609,8 @@ def _merge_album_variants(db: Session, new_album_id: str, *,
     UNIQUE(directory_path, album_id, endpoint) key. When a variant's directory already
     holds a variant of the target album (a box-split sibling, or a folder whose
     files canon now unifies), fold the moving variant's media_files into that
-    keeper and drop it instead of colliding; otherwise repoint in place.
+    keeper and drop it instead of colliding, each file as here or as gone as it
+    was (keep_marks); otherwise repoint in place.
 
     Source is either every variant of ``from_album`` or an explicit
     ``variant_ids`` list. ``edition`` is stamped on the repoint path."""
@@ -610,6 +632,7 @@ def _merge_album_variants(db: Session, new_album_id: str, *,
             "  AND hqp_endpoint_id IS NOT DISTINCT FROM :e"
         ), {"d": dir_path, "a": new_album_id, "v": vid, "e": endpoint_id}).fetchone()
         if keeper:
+            keep_marks(db, keeper[0], vid)
             for table in ("media_files", "hqp_library_files"):
                 db.execute(text(f"UPDATE {table} SET album_variant_id = :k WHERE album_variant_id = :v"),
                            {"k": keeper[0], "v": vid})
@@ -772,6 +795,12 @@ def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> s
                                  THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END,
                 user_rating = COALESCE(n.user_rating, o.user_rating)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
+        rated = db.execute(text("""
+            SELECT n.user_rating, o.user_rating FROM albums n, albums o
+             WHERE n.id = :new AND o.id = :old AND n.user_rating <> o.user_rating"""), p).first()
+        if rated:
+            logger.warning("two rows of one album were rated %s and %s: the first stays, that of the row the "
+                           "other goes into (%s)", *rated, new_str)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
         if left:
             db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "

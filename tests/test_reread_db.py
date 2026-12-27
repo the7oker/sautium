@@ -436,6 +436,18 @@ def test_the_switch_on_the_library_screen(cur, node, monkeypatch):  # noqa: F811
     assert _wanted(cur) is False
 
 
+def test_an_analysis_says_whether_the_quiet_hours_hold_it(cur, node, monkeypatch):  # noqa: F811
+    """The page puts the way to the hours under a run's line by this word,
+    and it is the line's own: alone, beside another half's, or gone."""
+    import main
+    quiet = load_meter.QUIET_WAIT.format(end="08:00")
+    said = []
+    for line in (quiet, f"{quiet} | Lyrics: 3 / 40", load_meter.LISTENING_WAIT, "Sonic pass: 3 / 40", None):
+        monkeypatch.setitem(main._enrich_state, "progress", line)
+        said.append(settings_router.get_library_state()["enrich"]["quiet"])
+    assert said == [True, True, False, False, False]
+
+
 # -- the records received from another node (REREAD-ALL-1) ------------------------
 
 THEIRS = [True, None]

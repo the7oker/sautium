@@ -139,7 +139,9 @@ git clone https://github.com/the7oker/sautium.git && cd sautium && ./sautium
 
 The console setup checks the machine, writes `.env`, downloads the node's image the release names (or builds
 it), installs the host agent that
-moves the node to signed releases, starts it, and prints its address with the setup code and a QR. A machine with
+moves the node to signed releases, starts it, and prints its address with the setup code and a QR. It asks for
+the folder your music is in; name it later, or another, with `./sautium --music /path/to/your/music`. Then add the
+folder in the Web UI: **More → Library → Add a folder**. A machine with
 little memory, whose Docker data lies on a memory card or a USB stick, or with under 25 GB free for it, becomes a
 **Nano** node, which analyses
 nothing itself and takes sound features from other nodes. It
@@ -177,8 +179,8 @@ itself (`docs/RELEASING.md` § The installers' checksums).
 The app detects the tier itself at every start (`docs/design/HARDWARE-TIERS.md`)
 — there is nothing to choose. Nano is chosen by the console setup of a Linux
 node from the machine it is born on (`./sautium setup --preset full` changes
-it). A tier decides what the node computes locally, never what it stores or
-plays.
+it, with the last step in More › This machine › AI models › Turn on). A tier
+decides what the node computes locally, never what it stores or plays.
 
 | Tier | Machine | What you get |
 |---|---|---|

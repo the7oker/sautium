@@ -788,6 +788,25 @@ CASES = {
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_profile_says_that_nothing_is_analysed_while_the_models_wait_for_their_switch():
+    """After `--preset full` the models are on the machine, off: "Nothing is
+    analysed here" read as what the node is for good (B-700)."""
+    driver = """
+    const settingsGroup = g => g.rows, machinePowerParts = () => ({ rows: '' }), machinePowerRows = () => '';
+    const hwProfileRow = () => '', _hwMachineLine = () => 'CPU only', escapeProfileHtml = s => String(s);
+    %s
+    console.log(JSON.stringify([['absent', true], ['off', true], ['on', false]].map(([models, nano]) =>
+      machineHardwareGroup({ models, nano }).replace(/<[^>]*>/g, ' ').replace(/ +/g, ' ').trim())));
+    """ % _block("function machineHardwareGroup(hw, sync, host, floor) {")
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert [line.partition("CPU only. ")[2] for line in json.loads(proc.stdout)] == [
+        "Nothing is analysed here: sound features arrive from other Sautium nodes.",
+        "Nothing is analysed here while the AI models are off: sound features arrive from other Sautium nodes.",
+        "Scales analysis, model pre-warm and background load."]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_blocks_rows_say_each_state_in_its_words():
     fns = "\n".join([_block("const hwInstalling = ", ";\n"),
                      *(_block(head) for head in (
@@ -844,8 +863,9 @@ def test_the_blocks_rows_say_each_state_in_its_words():
             "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "
             "from other Sautium nodes, and nothing is missing from your library. To analyse music on this "
             "machine instead, run on it: ./sautium setup --preset full in the folder Sautium was installed in "
-            "(it downloads about 10 GB, and needs "
-            "25 GB of free disk and 8 GB of memory to work well)."),
+            "(it downloads about 1 GB, and needs "
+            "25 GB of free disk and 8 GB of memory to work well). Then turn the models on here: they download "
+            "about 4 GB more."),
         "absent on a machine": "AI models Not available: no AI models exist for this machine.",
         "absent in a hand-set image": HAND_SET_ABSENT,
         "absent in a hand-set image born Nano": HAND_SET_ABSENT,

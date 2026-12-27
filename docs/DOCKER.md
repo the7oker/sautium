@@ -85,6 +85,14 @@ Edit `.env`:
 
 ### 3. Start services
 
+On a Linux machine without an NVIDIA card the shorter way is `./sautium`
+(below): it downloads the same image ready-made, in a few minutes. The line
+here builds it on the machine, Python and ffmpeg compiled from source: 24
+minutes and 15.7 GB of disk where it was measured (2026-12-27, x86-64, 4
+cores), 11.3 GB of that being Docker's build cache, which is of no use once
+the node runs (`docker builder prune` empties it, other projects' part
+included).
+
 ```bash
 docker compose up -d --build
 ```
@@ -97,7 +105,10 @@ agent, starts the node and prints its address with the setup code and a QR.
 It reads how much the machine can carry and makes a small board a **Nano**
 node — nothing analysed there, sound features taken from other nodes. It
 never calls `sudo`: a step that needs root (lingering, mounting plugged
-disks read-only) is printed whole for you to paste. The music folder, the
+disks read-only) is printed whole for you to paste, and one you leave out is
+not asked again (`./sautium --steps` prints it, and since 2026-12-27 looks
+inside the music folders too for one whose permissions keep Sautium out, as a
+scan's "Files not added" names it). The music folder, the
 assistant and the output are then chosen in the Web UI. `./sautium status`,
 `roots` (since 2026-11-22: the folders it may read music from, and
 `--forget <folder>`), `pair`, `identity export|import` (the identity file),
