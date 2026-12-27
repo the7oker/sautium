@@ -315,12 +315,13 @@ def prime() -> None:
 # account; None before the first read). Read once, as the epoch is, "no
 # account" included: the token derives from it, and only this process's
 # writers change it, each saying so (_place_account, _replace_account,
-# _undo_account). An
-# account another process places — the launcher's wizard, before this one
-# starts; an identity file imported by hand in a Docker node's console, which
-# its restart follows — is this process's at its next start. Read from the
-# file at every ask while there was none, it changed the token with no word,
-# and a stream a browser paired before it opened stayed open (B-458).
+# _undo_account). An account another process places — the launcher's wizard,
+# before this one starts; an identity file imported by hand in a Docker
+# node's console, which its restart follows — is this process's at its next
+# start; one the launcher's window begins anew under it, at the launcher's
+# word (_follow_account). Read from the file at every ask while there was
+# none, it changed the token with no word, and a stream a browser paired
+# before it opened stayed open (B-458).
 _account_id_cache: Optional[str] = None
 
 
@@ -997,6 +998,7 @@ _followed: Optional[str] = None
 def _born_elsewhere(_notifies=None) -> None:
     global _followed
     import p2p_identity
+    _follow_account()
     p2p_identity.forget_cached()
     pubkey = _expected_pubkey()
     if pubkey is None or pubkey == _followed:
@@ -1005,6 +1007,20 @@ def _born_elsewhere(_notifies=None) -> None:
     logger.info("The account's key made by the launcher is in place: followed")
     _record_signing_key(pubkey)
     _key_arrived(pubkey)
+
+
+def _follow_account() -> None:
+    """The account the launcher's window began anew (LauncherApp.begin_anew):
+    this process's from its word on, so what the browsers of the one before
+    hold ends now, not at the next start."""
+    account = _account()
+    with _grant_lock:
+        if ((account or {}).get("account_id") or "") == _account_id():
+            return
+        _account_written(account)
+    logger.info("The account begun anew in the launcher's window is followed: the browsers paired with "
+                "the one before are signed out")
+    _grant_changed()
 
 
 def start_born_listener() -> None:

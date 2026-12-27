@@ -66,6 +66,20 @@ EMAIL_ROAD = ("This machine cannot compute its network identity: a verified emai
 # and why, in sight
 EMAIL_SUMMARY = "Verify it after setup in the Web UI (More › Profile) to invite friends by email."
 
+# An account begun anew, its password lost before its key was made (B-702):
+# what stays and what goes, said before the press by the launcher's window
+# and the Web UI's form
+ANEW_WHY = ("The key of {username} was never made, so nothing was signed with it and nobody in the network "
+            "knows this account. Another can take its place.")
+ANEW_STAYS = ("Stays: your library and its analysis, your listening history, playlists and chats, the settings, "
+              "the music folders, HQPlayer.")
+ANEW_GOES = ("Goes: the nickname and password of this account, the key being made for it, and every browser "
+             "signed in to it.")
+ANEW_NAMED = ("This node's records were signed by an identity that is gone: its nickname and password bring it "
+              "back. Another pair makes another identity, and you are asked before it is made this node's.")
+ANEW_TOO_LATE = ("The key of {username} was finished meanwhile, so the account stays as it was: sign in with its "
+                 "nickname and password.")
+
 # The summary's name of each AI provider the wizard offers
 PROVIDERS = {"none": "None (built-in search)", "claude_code": "Claude Code", "codex": "OpenAI Codex",
              "anthropic": "Anthropic API", "openai": "OpenAI API"}
@@ -92,4 +106,5 @@ def page_words(launcher: bool) -> dict:
         "email": [EMAIL_PAGE, email_more(where)],
         "email_road": list(EMAIL_ROAD),
         "email_sender": EMAIL_SENDER,
+        "anew": {"why": ANEW_WHY, "stays": ANEW_STAYS, "goes": ANEW_GOES, "named": ANEW_NAMED},
     }

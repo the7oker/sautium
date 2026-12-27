@@ -57,11 +57,22 @@ class Held:
         self.begun = {}
         self.ended = []
         self.now, self.most = 0, 0
+        self.over = False
         self._lock = threading.Lock()
 
     def _event(self, table, password):
         with self._lock:
-            return table.setdefault(password, threading.Event())
+            event = table.setdefault(password, threading.Event())
+            if self.over and table is self.gates:
+                event.set()
+            return event
+
+    def let_all(self):
+        """The test is over: whatever still runs, or begins now, ends."""
+        with self._lock:
+            self.over = True
+        for password in list(self.gates):
+            self.let(password)
 
     def let(self, password):
         self._event(self.gates, password).set()
@@ -138,10 +149,7 @@ def node(scratch_dsn, tmp_path, monkeypatch):
         return ni.read_account(folder)
     yield SimpleNamespace(folder=folder, conn=conn, held=held, arrived=arrived, heard=heard, start=start,
                           library=library, account=account, code_file=folder / device_auth.SETUP_CODE_FILE)
-    for gate in list(held.gates.values()):
-        gate.set()
-    for password in list(held.begun):
-        held.let(password)
+    held.let_all()
     thread = device_auth._birth._thread
     if thread is not None:
         thread.join(20)
@@ -443,3 +451,28 @@ def test_the_code_goes_into_no_report_and_no_kept_log(node, web, caplog):
     [line] = [r.getMessage() for r in caplog.records if code in r.getMessage()]
     assert code not in host_agent._scrub(line) and host_agent.SCRUBBED in host_agent._scrub(line)
     assert code not in json.dumps(web.status())
+
+
+def test_a_launchers_backend_follows_the_account_its_window_began_anew(node, monkeypatch):
+    """At the launcher's word (NOTIFY sautium_identity_born) the browsers of
+    the account before are signed out, not at the backend's next start."""
+    ni.write_account(node.folder, ni.new_account("first", LOST, source="wizard"))
+    monkeypatch.setattr(settings, "p2p_listen_port", 19000)
+    node.start()
+    old = device_auth.current_token(b"node secret")
+    heard = threading.Event()
+    monkeypatch.setattr(device_auth, "_grant_listeners", [heard.set])
+    second = ni.new_account("second", FOUND, source="wizard")
+
+    async def scene():
+        device_auth.start_born_listener()
+        try:
+            ni.begin_account_anew(node.folder, second)
+            with node.conn.cursor() as cur:
+                cur.execute("NOTIFY sautium_identity_born")
+            assert await asyncio.to_thread(heard.wait, 20)
+        finally:
+            await asyncio.to_thread(device_auth.stop_born_listener)
+    asyncio.run(scene())
+    assert device_auth.current_token(b"node secret") != old
+    assert device_auth.current_token(b"node secret") == device_auth.token_of(b"node secret", (0, second["account_id"]))
