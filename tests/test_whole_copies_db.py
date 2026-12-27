@@ -66,6 +66,13 @@ def _state(node) -> list:  # noqa: F811
     return files + [tuple(r.values()) for r in node.cur.fetchall()]
 
 
+def _said(node) -> set:  # noqa: F811
+    """The recordings the rule itself gives, whatever the matcher found."""
+    from canon import whole_copies
+    node.cur.execute("SELECT id FROM album_variants")
+    return {r["recording"] for r in whole_copies.standing(node.cur, [r["id"] for r in node.cur.fetchall()])}
+
+
 def test_every_file_is_of_the_edition_the_copy_stands_whole_at(node):  # noqa: F811
     """The CD prints two of the songs otherwise, one of them in other words
     altogether; the LP prints them as the files do, a second longer. Red
@@ -116,6 +123,7 @@ def test_what_two_editions_answer_differently_is_the_matchers(node):  # noqa: F8
     node.canon()
     got = _bound(node)
     assert (got[:2], got[3:]) == (["cd"] * 2, ["cd"] * 2) and got[2] in ("cd", gid("tape/Night"))
+    assert _said(node) == {gid(f"cd/{t}") for t, _s in SONGS if t != "Night Bus"}
     before = _state(node)
     node.whole_pass()
     assert _state(node) == before
@@ -162,13 +170,10 @@ def test_a_clean_rip_beside_an_explicit_edition_almost_as_long_is_clean(node):  
 def test_two_files_whose_tags_are_traded_are_not_said_to_be_the_other_song(node):  # noqa: F811
     """The third file is named as the edition's fourth song and the fourth as
     its third: its place and length say one thing, its tag another."""
-    from canon import whole_copies
     _group(node, [_edition("cd")])
     node.bring(BAND, ALBUM, [("Wheat" if t == "Night Bus" else "Night Bus" if t == "Wheat" else t, s) for t, s in SONGS])
     node.canon()
-    node.cur.execute("SELECT id FROM album_variants")
-    said = {r["recording"] for r in whole_copies.standing(node.cur, [r["id"] for r in node.cur.fetchall()])}
-    assert said == {gid(f"cd/{t}") for t in ("Overture", "Harbour", "Tin Roof")}
+    assert _said(node) == {gid(f"cd/{t}") for t in ("Overture", "Harbour", "Tin Roof")}
 
 
 @pytest.mark.parametrize("word, key", (("Instrumental", "inst"), (None, "cd")))
@@ -184,6 +189,129 @@ def test_the_songs_without_their_voice_are_the_second_disc(node, word, key):  # 
         node.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'user'", (gid(f"group {ALBUM}"),))
         node.whole_pass()
     assert _bound(node, tag) == [key] * 5
+    assert _said(node) == {gid(f"{key}/{t}") for t, _s in SONGS}
+
+
+def test_a_take_without_its_voice_on_a_whole_copy_is_not_the_song(node):  # noqa: F811
+    """As long as the song it stands for: of another version the edition says nothing."""
+    _group(node, [_edition("cd", Wheat="Pšenice")])
+    node.bring(BAND, ALBUM, [(f"{t} (Instrumental)" if t == "Night Bus" else t, s) for t, s in SONGS])
+    node.canon()
+    assert _bound(node) == ["cd", "cd", None, "cd", "cd"]
+
+
+def test_two_songs_are_no_edition_by_their_lengths(node):  # noqa: F811
+    """Any two songs are, within two seconds, as long as some single's: the second is another song."""
+    group = _group(node, [_edition("cd", SONGS[:2], by=1, Harbour="Low Ebb")])
+    node.bring(BAND, ALBUM, SONGS[:2])
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'user'", (group,))
+    node.canon()
+    assert _bound(node)[1] is None
+
+
+def test_a_second_disc_as_long_as_the_first_is_the_second(node):  # noqa: F811
+    """The set's first disc in mono, a shade nearer in length: the files' own number says which."""
+    _group(node, [_edition("cd"), _edition("tape", by=.3)])
+    node.bring(BAND, ALBUM, [(t, s + .09) for t, s in SONGS])
+    node.cur.execute("UPDATE media_files SET disc_number = 2")
+    node.canon()
+    assert _bound(node) == ["tape"] * 5
+
+
+def test_a_bootleg_is_no_edition_of_the_album(node):  # noqa: F811
+    """Two of them to the one release the shops sold; nor is a pseudo-release."""
+    group, credit = _group(node, [_edition("cd", Wheat="Pšenice")]), node.by(BAND)
+    node.cur.execute("SELECT id FROM mb_release_group WHERE gid = %s", (group,))
+    group = node.cur.fetchone()["id"]
+    for i, status in enumerate((3, 3, 4)):
+        node.mb.release(gid(f"boot {i}"), ALBUM, group, credit, [(t, s * 1000, gid(f"tape/{t}")) for t, s in SONGS], status=status)
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == ["cd"] * 5
+
+
+def test_a_data_track_is_no_song_the_copy_lacks(node):  # noqa: F811
+    """A CD with a film on it: its rip has the songs."""
+    _group(node, [_edition("cd", Wheat="Pšenice") + [("Making Of", 400, "cd/film")]])
+    node.cur.execute("UPDATE mb_track SET is_data_track = TRUE WHERE name = 'Making Of'")
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == ["cd"] * 5
+
+
+@pytest.mark.parametrize("tier, key", (("ai", None), ("user", "cd")))
+def test_a_group_the_ai_canon_gave_answers_for_no_recording(node, tier, key):  # noqa: F811
+    """A binding travels to other nodes; that group is a guess, a person's word is none."""
+    group = _group(node, [_edition("cd", **{t.replace(" ", ""): f"Skladba {i}" for i, (t, _s) in enumerate(SONGS)})])
+    # (as long, so the positions tell nothing)
+    _group(node, [[(f"Part {i}", s, f"tape/{t}") for i, (t, s) in enumerate(SONGS)]], title="Parts")
+    node.bring(BAND, "Tide Demo", SONGS)
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = %s", (group, tier))
+    for run in (node.canon, node.whole_pass):
+        run()
+        assert _bound(node, "Tide Demo") == [key] * 5
+
+
+def test_a_copy_the_positional_pass_bound_keeps_its_release(node):  # noqa: F811
+    """Its places chose the release (canon.positional), though two others carry the CD's recordings."""
+    _group(node, [_edition("lp")], [_edition("cd")], [_edition("cd")])
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == ["cd"] * 5
+    node.cur.execute("UPDATE media_files f SET recording_mbid = r.gid FROM mb_track t JOIN mb_medium m ON m.id = t.medium "
+                     "JOIN mb_release l ON l.id = m.release JOIN mb_recording r ON r.id = t.recording "
+                     "WHERE l.gid = %s AND t.position = f.track_number", (gid(f"{ALBUM} 0"),))
+    node.cur.execute("UPDATE album_variants SET positional_bound = TRUE, release_mbid = %s", (gid(f"{ALBUM} 0"),))
+    node.whole_pass()
+    assert _bound(node) == ["lp"] * 5
+
+
+def test_a_recording_no_file_has_any_more_is_not_the_songs(node):  # noqa: F811
+    """What the settle takes a file from goes from its track too: its listeners and its guests were read by it."""
+    from canon import whole_copies
+    _group(node, [_edition("cd")], [_edition("lp", by=1.4)])
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    bindings = "SELECT recording_mbid::text AS rec FROM track_mbids ORDER BY 1"
+    node.cur.execute(bindings)
+    was = [r["rec"] for r in node.cur.fetchall()]
+    node.cur.execute("UPDATE media_files SET recording_mbid = %s WHERE track_number = 3", (gid("lp/Night Bus"),))
+    node.cur.execute("UPDATE track_mbids SET recording_mbid = %s WHERE recording_mbid = %s",
+                     (gid("lp/Night Bus"), gid("cd/Night Bus")))
+    node.cur.execute("SELECT id FROM album_variants")
+    whole_copies.settle([r["id"] for r in node.cur.fetchall()])
+    node.cur.execute(bindings)
+    assert [r["rec"] for r in node.cur.fetchall()] == was == sorted(gid(f"cd/{t}") for t, _s in SONGS)
+
+
+FIRST = [(f"Dawn {i}", 131 + 17 * i) for i in range(5)]        # the other disc of a set
+
+
+def test_a_group_whose_songs_the_edition_tells_may_name_the_album(node):  # noqa: F811
+    """The set's second disc, numbered as a first and tagged by another name:
+    two of its five songs are printed in other words, and by the titles alone
+    it was no more than three fifths the group's."""
+    group = _group(node, [_edition("tape", FIRST), _edition("cd", Harbour="Přístav", Wheat="Pšenice")])
+    node.bring(BAND, "The Shore Sessions", SONGS)
+    node.canon()
+    node.cur.execute("SELECT DISTINCT musicbrainz_id::text AS grp FROM albums")
+    assert [r["grp"] for r in node.cur.fetchall()] == [group] and _bound(node, "The Shore Sessions") == ["cd"] * 5
+
+
+def test_a_group_that_may_not_name_an_album_answers_for_none_of_its_files(node):  # noqa: F811
+    """One folder of it is the set's second disc, the other four songs that are on other records of theirs."""
+    if node.fake:
+        pytest.skip("a slice never says which releases of a group it lacks: no group is refused by it")
+    _group(node, [_edition("tape", FIRST), _edition("cd", Wheat="Pšenice")])
+    more = [(f"Shoal {i}", 150 + 11 * i) for i in range(4)]
+    for t, s in more:
+        _group(node, [[(t, s, f"cd/{t}"), (f"{t} reprise", s + 5, f"cd/{t} reprise")]], title=t)
+    node.bring(BAND, "The Shore Sessions", SONGS, folder="a")
+    node.bring(BAND, "The Shore Sessions", more, folder="b")
+    node.canon()
+    node.cur.execute("SELECT DISTINCT musicbrainz_id::text AS grp FROM albums")
+    assert [r["grp"] for r in node.cur.fetchall()] == [None]
+    assert _bound(node, "The Shore Sessions")[3] is None
 
 
 def test_a_compilation_of_a_known_group_is_bound_song_by_song(node):  # noqa: F811
@@ -217,6 +345,32 @@ def test_a_compilation_of_a_known_group_is_bound_song_by_song(node):  # noqa: F8
         node.cur.execute("UPDATE artists SET last_mb_sync = NULL WHERE name = %s", (s,))
         node.canon()
     assert _state(node) == before
+
+
+def test_so_it_is_for_singers_who_have_no_other_song_here(node):  # noqa: F811
+    """The track layer's: each singer's songs are on a single of his too, under
+    their very titles, and the compilation prints them otherwise. The first
+    one asked binds the whole copy, and the others hear of it."""
+    from canon import content
+    singers = [f"Singer {n}" for n in "ABC"]
+    credits = [node.by(s) for s in singers]
+    songs = [(f"Song {i}", 200 + 7 * i, i % 3) for i in range(6)]
+    node.mb.release(gid("hits"), "Harbour Hits", node.mb.release_group(gid("group hits"), "Harbour Hits", node.by(BAND)), node.by(BAND),
+                    [(f"Píseň {i}", sec * 1000, gid(f"hits/{i}"), credits[k]) for i, (_t, sec, k) in enumerate(songs)])
+    for k, s in enumerate(singers):
+        _group(node, [[(t, sec, f"own/{t}") for t, sec, of in songs if of == k]], title=f"Single {k}", by=s)
+    node.bring("Various Artists", "Harbour Hits", [(t, sec, singers[k]) for t, sec, k in songs], album_artist="Various Artists")
+    node.canon()
+    assert _bound(node, "Harbour Hits") == [gid(f"own/{t}") for t, *_x in songs]
+    node.cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'user'", (gid("group hits"),))
+    node.cur.execute("UPDATE artists SET last_mb_sync = CASE WHEN name <> 'Singer A' THEN now() END")
+    content.canonicalize_pending()
+    its = [gid(f"hits/{i}") for i in range(6)]
+    assert _bound(node, "Harbour Hits") == its and _due(node) == singers
+    for _again in range(2):
+        node.canon()
+        assert _bound(node, "Harbour Hits") == its
+    assert _due(node) == []
 
 
 def test_the_step_wakes_whom_the_rule_answers_otherwise_and_nobody_twice(node):  # noqa: F811

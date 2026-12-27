@@ -675,6 +675,10 @@ def test_an_evening_finds_its_album_under_the_id_it_has_here(clones, tmp_path):
                  asked) == [(now,), (None,)]
     assert _rows(a, "SELECT album_id::text FROM session_tracks WHERE session_id = ANY(%(s)s::uuid[]) "
                     "ORDER BY session_id, position", asked) == [(now,), (now,), (None,)]
+    # gone on with there since: what comes to it here is of the album here
+    _exec(b, [("INSERT INTO session_tracks (session_id, position, track_id, album_id) VALUES (%s, 2, %s, %s)", (sid, str(T1), was))])
+    assert _merge(_backup(b, tmp_path / "again"), a)["merged"]["sessions_grown"] == 1
+    assert _rows(a, "SELECT album_id::text FROM session_tracks WHERE session_id = %s ORDER BY position", (sid,)) == [(now,)] * 3
 
 
 def test_a_session_gone_on_with_on_both_machines_merges_to_the_union_in_either_order(clones, tmp_path):

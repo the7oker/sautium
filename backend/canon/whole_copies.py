@@ -87,7 +87,7 @@ WITH asked AS MATERIALIZED (
       FROM (SELECT id FROM album_variants WHERE id = ANY(%(copies)s::int[])
             UNION SELECT id FROM album_variants WHERE album_id = ANY(%(albums)s::uuid[])) it
       JOIN album_variants av ON av.id = it.id AND NOT av.positional_bound
-      JOIN albums al ON al.id = av.album_id AND NOT al.loose
+      JOIN albums al ON al.id = av.album_id
       LEFT JOIN unnest(%(albums)s::uuid[], %(groups)s::uuid[]) q(album, rg) ON q.album = al.id
      WHERE q.rg IS NOT NULL
         OR (al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai')),

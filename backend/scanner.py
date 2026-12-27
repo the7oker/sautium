@@ -2983,15 +2983,10 @@ class LibraryScanner:
     def _missed(self, path: str) -> bool:
         """Whether a file the library has is not where the walk met others of
         its folder: gone, though its mark comes with the scan's end
-        (_set_aside). Nothing a limited walk or a folder it could not read
-        whole does not show is."""
-        if self.last_disk_paths is None or path in self._walked:
-            return False
-        folder = path.rpartition("/")[0]
-        if folder not in self._walked_folders:
-            return False
-        return not any(u == path or f"{folder}/".startswith(u.rstrip("/") + "/")
-                       for u in map(settings.translate_to_host_path, self.last_unread))
+        (_set_aside). Nothing a limited walk does not show is; of a folder it
+        could not read whole it has no file (find_audio_files)."""
+        return (self.last_disk_paths is not None and path not in self._walked
+                and path.rpartition("/")[0] in self._walked_folders)
 
     def _hand_in_pictures(self, pictures: Dict[str, "folder_pictures.Seen"], unread: List[str]) -> None:
         """The walk's pictures, to be matched with the library as this round

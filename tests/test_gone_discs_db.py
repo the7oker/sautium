@@ -246,6 +246,140 @@ def test_a_disc_keeps_its_number_while_another_is_away(house, tmp_path, road, fo
     assert [(r["id"], r["album"], r["copy"], r["raw_title"], r["disc"]) for r in h.rows()] == was
 
 
+@pytest.mark.parametrize("road", ROADS)
+def test_a_second_disc_that_is_away_is_no_first_disc_put_right(house, road):
+    """Numbers alone tell the two, and the songs are as long: those of the
+    first disc lay there all along, and came in nobody's place."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, name="a{n:02d}", titles="{title}")
+    h.rip("rip", "Tidewater", ONE, name="b{n:02d}", titles="{title} (Instrumental)", disc=2)
+    h.scan()
+    for path in (h.root / "rip").glob("b*.flac"):
+        path.unlink()
+    h.scan(road)
+    assert h.page(here=True) == ("Tidewater", {1: _titles(ONE)})
+    assert h.page(here=False) == ("Tidewater", {2: [f"{t} (Instrumental)" for t, _s in ONE]})
+    h.settled()
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_a_disc_whose_tag_says_another_is_not_in_the_gone_ones_place(house, road):
+    """CD1 out, CD2 in, in one folder and as long song by song: the tag says it is the second."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater CD1", ONE, name="a{n:02d}", titles="{title}")
+    h.scan()
+    for path in (h.root / "rip").glob("*.flac"):
+        path.unlink()
+    h.scan()
+    h.rip("rip", "Tidewater CD2", ONE, name="b{n:02d}", titles="{title} (Instrumental)")
+    h.scan(road)
+    assert h.page(here=True)[1] == {2: [f"{t} (Instrumental)" for t, _s in ONE]}
+    assert h.page(here=False)[1] == {1: _titles(ONE)}
+    h.settled()
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_the_disc_number_put_right_is_the_gone_files_too(house, road):
+    """A CD whose files said "disc 2": the old names lie on the one disc there is."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, disc=2)
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE)
+    h.scan(road)
+    assert h.page(here=True) == ("Tidewater", {1: _titles(ONE)})
+    assert h.page(here=False) == ("Tidewater", {1: [f"Track {n:02d}" for n in range(1, 5)]})
+    h.settled()
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_so_put_right_beside_another_rip_no_song_is_listed_twice(house, road):
+    """The other rip of the one disc says 2 still: a number said of every file
+    would put each song on two discs."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("a", "Tidewater", ONE, disc=2)
+    h.rip("b", "Tidewater", ONE, titles="{title}", disc=2)
+    h.scan()
+    h.put_right("a", "Tidewater", ONE)
+    h.scan(road)
+    assert sorted(t for songs in h.page(here=True)[1].values() for t in songs) == sorted(_titles(ONE))
+    h.settled()
+
+
+@pytest.mark.parametrize("folders", (("CD1", "CD2"), ("rip", "rip")), ids=("a folder each", "one folder"))
+@pytest.mark.parametrize("road", ROADS)
+def test_a_mark_put_right_is_the_discs_number(house, road, folders):
+    """"CD3" of an album of two, its files all numbered 1: the old mark is no file's that is here."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip(folders[0], "Tidewater CD1", ONE, name="a{n:02d}")
+    h.rip(folders[1], "Tidewater CD3", TWO, name="b{n:02d}")
+    h.scan()
+    h.put_right(folders[1], "Tidewater CD2", TWO, name="b{n:02d}")
+    h.scan(road)
+    assert h.page(here=True) == ("Tidewater", {1: [f"Track {n:02d}" for n in range(1, 5)], 2: _titles(TWO)})
+    h.settled()
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_no_card_is_called_by_what_a_gone_file_said(house, road):
+    """The album's old tag named its disc: its files say the album's name alone
+    now, and it is the copy whose songs are the group's."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater", ONE)
+    h.rip("live", "Tidewater", TWO, titles="{title}")
+    h.rip("rip", "Tidewater - Disc 2: The Shore", ONE)
+    h.scan()
+    h.put_right("rip", "Tidewater", ONE)
+    h.scan(road)
+    h.node.cur.execute("SELECT DISTINCT a.title, v.directory_path LIKE '%%/rip' AS rip FROM albums a "
+                       "JOIN album_variants v ON v.album_id = a.id")
+    called = {r["rip"]: r["title"] for r in h.node.cur.fetchall()}
+    assert called[True] == "Tidewater" and "Shore" not in called[False]
+    h.settled()
+
+
+def test_a_folder_that_did_not_answer_whole_has_lost_nothing(house, monkeypatch):
+    """Its listing broke behind the one file whose tags were changed: the
+    others are not gone, and the compilation is one."""
+    import os
+    import scanner
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, titles="{title}", guests=True)
+    for n, path in enumerate(sorted((h.root / "rip").glob("*.flac")), 1):
+        _tag(path, albumartist=f"Guest {n}")
+    h.scan()
+    was = h.rows()
+    (album,) = {r["album"] for r in was}
+    _tag(h.root / "rip" / "Track 01.flac", title="Amber (2024 mix)")
+    real = os.scandir
+
+    class Broken:
+        def __init__(self, listing):
+            self.listing = listing
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_e):
+            self.listing.close()
+
+        def __iter__(self):
+            yield from sorted(self.listing, key=lambda e: e.name)[:1]
+            raise OSError("the share is gone")
+    with monkeypatch.context() as mp:
+        mp.setattr(scanner.os, "scandir", lambda path=".": Broken(real(path)) if str(path).endswith("rip") else real(path))
+        h.scan("Rescan")
+    assert h.rows() == was
+    h.scan("Rescan")
+    assert {(r["album"], r["absent_since"]) for r in h.rows()} == {(album, None)}
+    h.settled()
+
+
 @pytest.mark.parametrize("back", ("where it was", "in another folder"))
 @pytest.mark.parametrize("road", ROADS)
 def test_an_album_that_is_away_whole_is_as_it_was(house, tmp_path, road, back):
@@ -411,9 +545,10 @@ def test_a_copy_the_removal_leaves_whole_is_of_its_edition_at_once(house):
     """CANON-WHOLE-1: a fifth song, of no edition, kept the copy from standing
     whole. No disc went, so its names are not dealt again; the edition is asked."""
     h = house
-    credit = h.node.by(BAND)
+    credit, with_her = h.node.by(BAND), h.node.by(BAND, "Ingrid Moss")
     h.node.mb.release(gid("release Tidewater"), "Tidewater", h.node.mb.release_group(gid("group Tidewater"), "Tidewater", credit),
-                      credit, [("Bříza" if t == "Birch" else t, s * 1000, gid(f"cd/{t}")) for t, s in ONE])
+                      credit, [("Bříza", s * 1000, gid("cd/Birch"), with_her) if t == "Birch" else (t, s * 1000, gid(f"cd/{t}"))
+                               for t, s in ONE])
     h.rip("rip", "Tidewater", [*ONE, ("Elm", 20)], titles="{title}")
     h.scan()
 
@@ -426,6 +561,10 @@ def test_a_copy_the_removal_leaves_whole_is_of_its_edition_at_once(house):
     assert birch() is None          # the song is away, and may come back
     h.remove("Rescan")
     assert birch() == gid("cd/Birch")
+    h.scan()                        # the next pass is told, and reads who else is on that recording
+    h.node.cur.execute("SELECT array_agg(ar.name) AS names FROM media_files f JOIN track_artists ta ON ta.track_id = f.track_id "
+                       "JOIN artists ar ON ar.id = ta.artist_id WHERE f.track_number = 2 AND ta.role = 'featured'")
+    assert h.node.cur.fetchone()["names"] == ["Ingrid Moss"]
     h.settled()
 
 

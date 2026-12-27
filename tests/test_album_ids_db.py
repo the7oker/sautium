@@ -115,11 +115,13 @@ def test_the_card_is_the_album_that_has_its_artists_id(node, imported, pick):  #
     album = _row(node, imported=imported, pick=pick)
     node.bring(TAG, ALBUM, SONGS)
     assert _cards(node)[0][:2] == (_id(TAG), 1)     # until the canon has read whose the files are
-    _rest(node)
-    assert _cards(node) == [(album, 1, 4, 4, pick)]
-    node.cur.execute("SELECT array_agg(ar.name ORDER BY ar.name) AS names FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id")
-    # an owned album's artists are its files', a pick's the seed's
-    assert node.cur.fetchone()["names"] == (sorted([LEAD, *OTHERS]) if pick else [LEAD])
+    # at the first pass (on slices his name waits for MusicBrainz's answers), and at rest
+    for passes in (node.canon,) * (not node.fake) + (lambda: _rest(node),):
+        passes()
+        assert _cards(node) == [(album, 1, 4, 4, pick)]
+        node.cur.execute("SELECT array_agg(ar.name ORDER BY ar.name) AS names FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id")
+        # an owned album's artists are its files', a pick's the seed's
+        assert node.cur.fetchone()["names"] == (sorted([LEAD, *OTHERS]) if pick else [LEAD])
 
 
 def test_a_card_nothing_has_the_id_of_takes_it(node):  # noqa: F811
@@ -465,6 +467,25 @@ def test_various_artists_is_nobody(node):  # noqa: F811
         assert ids_of_a_tag(db) == [(_id("VA of Pärnu", "Summer"), _id("Various Artists", "Summer"))]
 
 
+def test_the_ids_are_given_under_the_derives_lock(node, monkeypatch):  # noqa: F811
+    """Taken before the first row is written: an import beside it takes the
+    lock and then the rows, and each would wait for the other."""
+    from canon import occurrence
+    from credits import CREDITS_LOCK_KEY
+    from database import get_db_context
+    from sqlalchemy import text
+    first, held = occurrence._artists_of_files, []
+
+    def of_files(db, albums):
+        held.append(db.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() "
+                                    "AND granted AND ((classid::bigint << 32) | objid::bigint) = :k"), {"k": CREDITS_LOCK_KEY}).scalar())
+        return first(db, albums)
+    monkeypatch.setattr(occurrence, "_artists_of_files", of_files)
+    with get_db_context() as db:
+        occurrence.ids_follow_artists(db, [])
+    assert held == [1]
+
+
 def _left_out_of_a_share(node) -> set:  # noqa: F811
     """The albums another node would not take of this one's: no name in the file makes their ids."""
     import share
@@ -507,3 +528,37 @@ def test_the_start_step_wakes_the_artists_of_such_cards_once(node, second):  # n
     assert (album, 1, 4, 4, True) in _cards(node)
     assert db_migrate._wake_under_a_tags_id(node.cur.connection) == {"albums": 0, "artists": 0}
     assert _left_out_of_a_share(node) == set()
+
+
+def test_a_start_wakes_them_once(node, scratch_dsn, monkeypatch):  # noqa: F811
+    """Both one-time steps of CANON-WHOLE-1, by the start itself: the copy a
+    release before bound song by song, and the card under its tag's id."""
+    from urllib.parse import urlparse
+    import db_migrate
+    import seed_import
+    from config import settings
+    url = urlparse(scratch_dsn)
+    for key, value in dict(host=url.hostname, port=url.port, user=url.username, password=url.password,
+                           db=url.path.lstrip("/")).items():
+        monkeypatch.setattr(settings, f"postgres_{key}", value)
+    steps, marked = ("whole_copies_v1", "album_ids_v1"), db_migrate._marked
+    monkeypatch.setattr(db_migrate, "_marked", lambda c, name: marked(c, name) if name in steps else True)
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
+    _catalogue(node)
+    album = _row(node)
+    node.bring(TAG, ALBUM, SONGS)
+    with pytest.MonkeyPatch.context() as mp:
+        from canon import occurrence
+        mp.setattr(occurrence, "ids_follow_artists", lambda db, copies, credited: (0, set()))
+        _rest(node)
+    node.cur.execute("UPDATE media_files SET recording_mbid = NULL WHERE track_number = 2")
+    node.cur.execute("UPDATE artists SET last_mb_sync = now()")
+    node.cur.execute("DELETE FROM _schema_migrations WHERE filename = ANY(%s)", (list(steps),))
+    first = db_migrate.apply_pending()
+    # (the second finds his artist due already)
+    assert (first["whole_copies_woken"], first["album_ids_woken"]) == ({"copies": 1, "artists": 1}, {"albums": 1, "artists": 0})
+    _rest(node)
+    assert (album, 1, 4, 4, True) in _cards(node)
+    node.cur.execute("SELECT count(*) AS n FROM media_files WHERE recording_mbid IS NULL")
+    assert node.cur.fetchone()["n"] == 0
+    assert not {"whole_copies_woken", "album_ids_woken"} & db_migrate.apply_pending().keys()

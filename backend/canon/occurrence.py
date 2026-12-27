@@ -1582,19 +1582,16 @@ _OF_NO_FILE = """(NOT EXISTS (SELECT 1 FROM credited c WHERE c.album_id = a.id A
                                WHERE o.album_id = a.id AND o.role = 'primary'))"""
 
 # The albums (all, or those of `:copies`) that are under one artist, those of
-# no file left out (_artists_of_files takes them off), their group (the
-# evidence's, not the AI canon's) and what their copies' tags call him. No
-# given one, and none of a special-purpose artist (Various Artists), who is
-# nobody.
+# no file left out (_artists_of_files takes them off), and their group (the
+# evidence's, not the AI canon's). No given one, and none of a special-purpose
+# artist (Various Artists), who is nobody.
 _CREDITED_ALBUMS_SQL = f"""
     WITH its AS MATERIALIZED (
         SELECT DISTINCT album_id FROM album_variants
          WHERE CAST(:copies AS int[]) IS NULL OR id = ANY(CAST(:copies AS int[]))),
     credited AS MATERIALIZED ({_CREDITED} WHERE v.album_id IN (SELECT album_id FROM its))
     SELECT a.id::text AS album, a.title, min(ar.name) AS name,
-           CASE WHEN a.mb_match_confidence IS DISTINCT FROM 'ai' THEN a.musicbrainz_id::text END AS grp,
-           ARRAY(SELECT DISTINCT v.raw_artist FROM album_variants v
-                  WHERE v.album_id = a.id AND v.raw_artist IS NOT NULL) AS tags
+           CASE WHEN a.mb_match_confidence IS DISTINCT FROM 'ai' THEN a.musicbrainz_id::text END AS grp
       FROM albums a
       JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary' AND NOT {_OF_NO_FILE}
       JOIN artists ar ON ar.id = aa.artist_id
@@ -1607,11 +1604,12 @@ _CREDITED_ALBUMS_SQL = f"""
 
 def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tuple[str, str]]:
     """(album, the id its title and artist make) of the albums (all, or those
-    of `copies`) whose id is still made with their tags' credit though they
-    are under another artist: an album's id is its title and its first
-    artist's name (uuid_utils.album_uuid), the scanner has only the tag's, and
-    a reading that puts the files under a name inside it ("X, Y & Z" → X) or
-    MusicBrainz's own (_album_credit_follows) leaves the id behind. Only a row
+    of `copies`) whose id is not that one: it is still made with their tags'
+    credit though they are under another artist. An album's id is its title
+    and its first artist's name (uuid_utils.album_uuid), the scanner has only
+    the tag's, and a reading that puts the files under a name inside it ("X,
+    Y & Z" → X) or MusicBrainz's own (_album_credit_follows) leaves the id
+    behind. Only a row
     of the same release group is this album: one of another group, or of none,
     keeps the id, and the album its own. One with no group itself is no
     record MusicBrainz's evidence knows and keeps the tag's id, by which its
@@ -1621,8 +1619,7 @@ def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tu
     due = [(r["album"], str(album_uuid(r["title"], r["name"])), r["grp"]) for r in db.execute(
         text(_CREDITED_ALBUMS_SQL.format(given=_given("a"))),
         {"copies": None if copies is None else list(copies),
-         "nobody": list(SPECIAL_PURPOSE_ARTISTS)}).mappings()
-        if r["album"] in {str(album_uuid(r["title"], t)) for t in r["tags"]}]
+         "nobody": list(SPECIAL_PURPOSE_ARTISTS)}).mappings()]
     due = [d for d in due if d[0] != d[1]]
     if not due:
         return []
