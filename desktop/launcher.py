@@ -917,24 +917,31 @@ class LauncherApp(ctk.CTk):
             self._progress_text.configure(text="")
         self._start_p2p()
 
-    def make_key(self, username: str, password: str) -> bool:
-        """The account's key, derived in the background and placed beside its
-        account file (Tk thread). False when one is being made already. The
-        password's edge is read now, while it is in hand: a key that turns
-        out another identity than the records name is made only on the
-        owner's word, and not from a password under the setup's edge."""
+    def make_key(self, account: dict, password: str) -> bool:
+        """The key of `account`, whose password `password` is, derived in the
+        background and placed beside its file (Tk thread). False when one is
+        being made already. The password's edge is read now, while it is in
+        hand: a key that turns out another identity than the records name is
+        made only on the owner's word, and not from a password under the
+        setup's edge."""
         from desktop import node_identity, password_strength
-        account = node_identity.read_account(node_identity._identity_dir())
+        username = account["username"]
         verdict = password_strength.verdict(password, (username, account.get("email") or ""))
         weak = verdict if (verdict["zone"] == "refused"
                            or (verdict["zone"] == "word" and not account.get("kept"))) else None
         return self._birth.start(
             username, password, purpose="create",
-            done=lambda seed: self._key_derived(node_identity.key_from_seed(seed), weak),
+            done=lambda seed: self._key_derived(node_identity.key_from_seed(seed), weak, account),
             said=lambda state: self.ui_call(lambda: self._key_said(state)),
             failed=lambda e: self.ui_call(lambda: self._key_failed(e)))
 
-    def _key_derived(self, key, weak) -> None:
+    def _make_random_key(self, account: dict) -> None:
+        """The key of an account with no password: at once, off the Tk thread."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        threading.Thread(target=self._key_derived, args=(Ed25519PrivateKey.generate(), None, account),
+                         daemon=True, name="key-random").start()
+
+    def _key_derived(self, key, weak, account: dict) -> None:
         """A key's end, in the worker's thread (or a random key's): placed —
         unless the database names another identity as this node's, which is
         the owner's question first (_ask_another) — then the node settles on
@@ -945,17 +952,22 @@ class LauncherApp(ctk.CTk):
         d = node_identity._identity_dir()
         if node_identity.another_identity_at(self._get_local_db_dsn(),
                                              node_identity.public_hex(key)):
-            self.ui_call(lambda: self._ask_another(key, weak))
+            self.ui_call(lambda: self._ask_another(key, weak, account))
             return
-        node_identity.place_account_key(d, key, node_identity.read_account(d))
+        try:
+            node_identity.place_account_key(d, key, account)
+        except node_identity.AccountReplaced:
+            logger.info("The account was started over while its key was being made: the key is dropped")
+            return
         self.ui_call(self._key_placed)
 
-    def _ask_another(self, key, weak):
+    def _ask_another(self, key, weak, account: dict):
         """The key made is not the identity this node's database names: made
         on the owner's word (the records the lost one signed become another
         author's), or the account taken back — the identity notice offers
-        the ways in again."""
-        from desktop import node_identity
+        the ways in again. An account begun anew meanwhile (Settings &
+        Tools), or one that had a key before, stays, and the window says so."""
+        from desktop import node_identity, setup_words
         self._key_words = ""
         dialog = ctk.CTkToplevel(self)
         dialog.title("Another identity")
@@ -974,15 +986,34 @@ class LauncherApp(ctk.CTk):
         btns = ctk.CTkFrame(dialog, fg_color="transparent")
         btns.pack(fill="x", padx=18, pady=(4, 14))
 
+        def stays(words: str):
+            body.configure(state="normal")
+            body.delete("1.0", "end")
+            body.insert("1.0", words)
+            body.configure(state="disabled")
+            for button in btns.winfo_children():
+                button.destroy()
+            ctk.CTkButton(btns, text="Close", width=140, command=dialog.destroy).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
         def again():
-            dialog.destroy()
-            (node_identity._identity_dir() / node_identity.ACCOUNT_FILENAME).unlink(missing_ok=True)
-            self._identity.check()
+            d = node_identity._identity_dir()
+            if node_identity.take_account_back(d, account["account_id"]):
+                dialog.destroy()
+                self._identity.check()
+                return
+            held = node_identity.read_account(d)
+            stays(setup_words.ANEW_HAD_KEY.format(username=account["username"])
+                  if held is not None and held["account_id"] == account["account_id"]
+                  else setup_words.ANEW_KEY_UNUSED)
 
         def make():
+            try:
+                node_identity.place_account_key(node_identity._identity_dir(), key, account)
+            except node_identity.AccountReplaced:
+                stays(setup_words.ANEW_KEY_UNUSED)
+                return
             dialog.destroy()
-            d = node_identity._identity_dir()
-            node_identity.place_account_key(d, key, node_identity.read_account(d))
             logger.warning("A new identity was made on the owner's word, over records the identity "
                            "of record signed")
             self._key_placed()
@@ -999,10 +1030,55 @@ class LauncherApp(ctk.CTk):
             self._progress_text.configure(text="")
         if not self._services_ready:
             return                     # the services' next start settles it
-        threading.Thread(target=self._tell_backend_key, daemon=True, name="key-born").start()
+        threading.Thread(target=self._tell_backend, daemon=True, name="key-born").start()
         self._identity.check()
 
-    def _tell_backend_key(self) -> None:
+    def begin_anew(self):
+        """The password of an account whose key was never made is lost ("Finish
+        your identity", Settings & Tools): another account in its place, at
+        this window — which is the machine itself, so no code is asked. The
+        database is read first: where its records name an identity, the form
+        brings that one back. Tk thread."""
+        import psycopg2
+
+        from desktop import node_identity, setup_words
+        from desktop.settings import AccountAnewDialog
+
+        def ask():
+            try:
+                named = node_identity.another_identity_at(self._get_local_db_dsn(), "")
+            except psycopg2.Error as e:
+                logger.error("The account was not started over, the database could not be read: %s", e)
+                words = f"This node's database could not be read: {str(e)[:160]}"
+                self.ui_call(lambda: self._progress_text.configure(text=words))
+                return
+            account = node_identity.read_account(node_identity._identity_dir())
+            if account is None:                    # "Another identity" took it back meanwhile
+                self.ui_call(lambda: self._progress_text.configure(text=setup_words.ANEW_TAKEN_BACK))
+                return
+            self.ui_call(lambda: AccountAnewDialog(self, account=account, named=named,
+                                                   ui_call=self.ui_call, on_begun=self._begun_anew))
+
+        threading.Thread(target=ask, daemon=True, name="account-anew").start()
+
+    def _begun_anew(self, account: dict, password: str):
+        """The new account is in the folder: the key being made for the one
+        before is let go, the backend hears that its browsers are signed out,
+        and the new one's key is made."""
+        self._birth.let_go()
+        self._key_asked = True
+        self._key_words = ""
+        self._progress_text.configure(text="")
+        if self._services_ready:
+            threading.Thread(target=self._tell_backend, daemon=True, name="account-anew-said").start()
+        if account["anonymous"]:
+            self._make_random_key(account)
+        else:
+            self.make_key(account, password)
+
+    def _tell_backend(self) -> None:
+        """The backend follows the identity folder as it is now: a key laid,
+        an account begun anew (device_auth._born_elsewhere)."""
         import psycopg2
         conn = psycopg2.connect(self._get_local_db_dsn(), connect_timeout=10)
         try:
@@ -1035,22 +1111,21 @@ class LauncherApp(ctk.CTk):
         from desktop import node_identity
         if self._node_down or self._birth.state() is not None:
             return
-        if node_identity.read_account(node_identity._identity_dir()).get("anonymous"):
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-            key = Ed25519PrivateKey.generate()
-            threading.Thread(target=self._key_derived, args=(key, None), daemon=True,
-                             name="key-random").start()
+        account = node_identity.read_account(node_identity._identity_dir())
+        if account.get("anonymous"):
+            self._make_random_key(account)
             return
         if not self._key_asked:
             self._key_asked = True
             self._ask_key_password()
 
     def _ask_key_password(self):
-        from desktop import node_identity
+        from desktop import node_identity, setup_words
         account = node_identity.read_account(node_identity._identity_dir())
         dialog = ctk.CTkToplevel(self)
         dialog.title("Finish your identity")
-        dialog.geometry("480x260")
+        anew = node_identity.key_never_existed(node_identity._identity_dir())
+        dialog.geometry("480x340" if anew else "480x260")
         dialog.resizable(False, False)
         dialog.transient(self)
         ctk.CTkLabel(dialog, wraplength=430, justify="left", text=(
@@ -1073,7 +1148,7 @@ class LauncherApp(ctk.CTk):
                 caption.configure(text="That is not this account's password.")
                 return
             dialog.destroy()
-            self.make_key(account["username"], password)
+            self.make_key(account, password)
 
         def finish():
             password = field.get()
@@ -1089,6 +1164,15 @@ class LauncherApp(ctk.CTk):
         go.pack(side="right", padx=4)
         ctk.CTkButton(btns, text="Later", width=100, command=dialog.destroy,
                       fg_color="transparent", border_width=1).pack(side="right", padx=4)
+        if anew:
+            def lost():
+                dialog.destroy()
+                self.begin_anew()
+
+            ctk.CTkLabel(dialog, wraplength=430, text_color="gray", font=ctk.CTkFont(size=12),
+                         text=setup_words.ANEW_LOST).pack(padx=20, pady=(2, 4))
+            ctk.CTkButton(dialog, text="Start over…", width=140, command=lost,
+                          fg_color="transparent", border_width=1).pack()
         field.bind("<Return>", lambda _e: finish())
         field.focus()
 
@@ -1521,7 +1605,7 @@ class LauncherApp(ctk.CTk):
             on_merge=self._merge_life,
             subscribe_job=self._subscribe_job,
             identity_ops={"ui_call": self.ui_call, "another_identity": self._another_identity,
-                          "place": self._place_identity})
+                          "place": self._place_identity, "begin_anew": self.begin_anew})
 
     def _subscribe_job(self, cb):
         """`cb(kind, event)` on the Tk thread for every event of a running

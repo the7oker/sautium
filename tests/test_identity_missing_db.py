@@ -165,6 +165,7 @@ def _account(folder, password="hunter2xx") -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     account = node_identity.new_account("first", password, source="form", email="v@example.org")
     first = node_identity.key_from_seed(b"1" * 32)
+    node_identity.write_account(folder, account)
     node_identity.place_account_key(folder, first, account)
     return node_identity.rotate_identity(folder, "second", node_identity.key_from_seed(b"2" * 32), False,
                                          node_identity.signin_hash(password))["info"]

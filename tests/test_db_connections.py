@@ -61,7 +61,7 @@ HOLDERS = {
     ("desktop/backend_serve.py", "listen_for_ready"): ("launcher", 1),
     ("desktop/backend_serve.py", "LoopsStopped._send"): ("launcher", 1),
     ("desktop/launcher.py", "LauncherApp._record_node_started"): ("launcher", 1),
-    ("desktop/launcher.py", "LauncherApp._tell_backend_key"): ("launcher", 1),
+    ("desktop/launcher.py", "LauncherApp._tell_backend"): ("launcher", 1),
     ("desktop/p2p/diag_events.py", "record_or_spool"): ("launcher", 1),
     # P2PManager's own short reads and writes, on the executor: two at a time
     ("desktop/p2p/p2p_manager.py", "P2PManager._notify_blocking"): ("launcher", 1),

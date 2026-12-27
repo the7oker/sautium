@@ -41,6 +41,7 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import ipaddress
 import json
@@ -1353,30 +1354,121 @@ def backend_container() -> str:
     return " ".join(backend_ids("--all"))
 
 
-def postgres_remade() -> bool:
-    """Whether `up` would make PostgreSQL's container again: its service, as
-    the compose files and .env define it now, is not the one its running
-    container was made from — by compose's own hash of the service, which it
-    keeps as a label on the container. (A PG_* line of .env that moved with
-    the machine's memory; a release that changed the service's lines.)"""
-    held = out(run(agent.compose_cmd(ROOT) + ["ps", "-q", "--status", "running", "postgres"])).split()
-    if not held:
-        return False
-    wanted = out(run(agent.compose_cmd(ROOT) + ["config", "--hash", "postgres"])).split()
+def lines_moved(service: str, container: str) -> bool:
+    """Whether `service`, as the compose files and .env define it now, is not
+    the one its running `container` was made from — by compose's own hash of
+    the service, which it keeps as a label on the container: `up` makes it
+    again then."""
+    wanted = out(run(agent.compose_cmd(ROOT) + ["config", "--hash", service])).split()
     made_from = out(run(["docker", "inspect", "--format",
-                         '{{index .Config.Labels "com.docker.compose.config-hash"}}', held[0]]))
+                         '{{index .Config.Labels "com.docker.compose.config-hash"}}', container]))
     return len(wanted) == 2 and bool(made_from) and made_from != wanted[1]
 
 
+def postgres_remade() -> bool:
+    """Whether `up` would make PostgreSQL's container again. (A PG_* line of
+    .env that moved with the machine's memory; a release that changed the
+    service's lines.)"""
+    held = out(run(agent.compose_cmd(ROOT) + ["ps", "-q", "--status", "running", "postgres"])).split()
+    return bool(held) and lines_moved("postgres", held[0])
+
+
+def backend_remade() -> bool:
+    """Whether `up` would make the running backend's container again: its
+    lines moved (a music folder), or its image did."""
+    held = backend_ids("--status", "running")
+    if not held:
+        return False
+    runs = out(run(["docker", "inspect", "--format", "{{.Image}}", held[0]]))
+    return lines_moved("backend", held[0]) or runs != out(
+        run(["docker", "image", "inspect", "--format", "{{.Id}}", agent.image_of(ROOT)]))
+
+
+# While the account's key is one of these a start again loses it: the node
+# holds in memory the one being made, and the one it asks the person about
+KEY_IN_MEMORY = ("deriving", "another_identity")
+KEY_WAIT = ("Making your account's key takes {took}. Sautium has to restart, and that would lose the key,\n"
+            "so the setup waits.")
+KEY_NOW = ("To restart without waiting, type now and press Enter: Sautium then asks for your password and makes\n"
+           "the key from the start.")
+KEY_ASKED = ("The key is made, but it is not the identity this node had before. Answer the question on Sautium's\n"
+             "page; the setup waits.")
+KEY_MADE = "The key is made."
+
+
+def let_the_key_finish() -> None:
+    """Before the running node is started again: an account's key it is
+    making, minutes of work no start again keeps, is waited for (B-705) — on
+    the node's own word, the identity event of its stream — or left at the
+    person's: with nobody at the terminal the key alone is waited for, never
+    an answer to the node's question. The key's file ends the wait whatever
+    the state says: an older node, or one whose database was away, may leave
+    "deriving" behind it. A node with no such key is not held a moment, and
+    one whose stream ends has nothing left to cut."""
+    import select
+    import threading
+    stream = signed_open("/api/events", timeout=90)       # its keepalives come far within
+    if stream is None:
+        return
+    told, tell = os.pipe()
+    laid = ROOT / "data" / "node_identity" / "node_ed25519.key"
+
+    def listen() -> None:
+        with stream, os.fdopen(tell, "wb", buffering=0) as pipe:
+            try:
+                for line in iter(lambda: stream.readline(SMALL_FILE), b""):
+                    if laid.exists():                     # on the stream's own lines, its keepalives too: no polling
+                        pipe.write(b'{"status": "made"}\n')
+                        return
+                    if line.startswith(b'data: {"t": "identity"'):
+                        pipe.write(json.dumps(json.loads(line[6:])["d"]).encode() + b"\n")
+            except (OSError, http.client.HTTPException):
+                return                                    # the node or this wait is over: the pipe's end says it
+    threading.Thread(target=listen, daemon=True, name="key-wait").start()
+    asks, status = sys.stdin.isatty(), None
+    held_for = KEY_IN_MEMORY if asks else KEY_IN_MEMORY[:1]
+    try:
+        while True:
+            ready = select.select([told] + ([sys.stdin] if asks else []), [], [])[0]
+            if told not in ready:
+                typed = sys.stdin.readline()
+                if typed.strip().lower() == "now":
+                    return
+                if not typed:                             # a terminal gone answers no question either
+                    asks, held_for = False, KEY_IN_MEMORY[:1]
+                    if status not in (None, *held_for):
+                        return
+                continue
+            news = os.read(told, 65536).splitlines()
+            was, held = status, json.loads(news[-1]) if news else {}
+            status = held.get("status")
+            if status not in held_for:
+                if was and status not in (None, "interrupted", "another_identity", "refused"):
+                    say(KEY_MADE)
+                return
+            if status == was:
+                continue
+            took = held.get("expected_s")
+            say(KEY_ASKED if status == "another_identity" else KEY_WAIT.format(
+                took=f"about {max(2, round(took / 60))} minutes" if isinstance(took, int) else "some minutes"))
+            if asks:
+                say(KEY_NOW)
+    finally:
+        os.close(told)
+
+
 def start() -> None:
+    before = backend_container()
+    database = bool(before) and postgres_remade()
+    if before and (database or backend_remade()):
+        let_the_key_finish()
     say("Starting Sautium (its first start prepares the database: a few minutes) …")
     # `up` makes the backend's container again where its image or its lines
     # changed, and the old one's log goes with it: taken first, and kept only
     # if the container did go — a run that changed nothing must not push an
     # update's kept log out
-    before = backend_container()
     kept = agent.take_log(ROOT, "setup") if before else None
-    if before and postgres_remade() and node_running():
+    if database and node_running():
         # PostgreSQL is stopped by its smart shutdown, which waits for its
         # clients to leave: made again under a running backend it would wait
         # its whole grace out and be killed. The backend goes first, as at
@@ -1785,6 +1877,9 @@ def last_screen(m: dict, preset: Optional[str], born: Optional[str] = None) -> N
     address = addresses[0] if addresses else "127.0.0.1"
     url = f"http://{address}:{WEB_PORT}/"
     code = setup_code()
+    # An account whose key was never made keeps its code: it begins the
+    # account anew, and is no invitation to set the node up
+    keyless = code is not None and (ROOT / "data" / "node_identity" / "account.json").exists()
     say()
     say("Sautium is running.")
     say()
@@ -1794,7 +1889,11 @@ def last_screen(m: dict, preset: Optional[str], born: Optional[str] = None) -> N
     tailnet = tailnet_address()
     if tailnet:
         say(f"  With Tailscale http://{tailnet}:{WEB_PORT}/")
-    if code:
+    if keyless:
+        say("  This node has its account: sign in with its nickname and password.")
+        say("  Password lost? The account has no key yet, so you can start over on the sign-in page, and")
+        say(f"                 your library stays. The setup code it asks for: {code}")
+    elif code:
         say(f"  Setup code     {code:<32} asked once, when you create your account")
         picture = qr(f"{url}#setup={code}")
         if picture:
@@ -2909,6 +3008,7 @@ def cmd_setup(args) -> int:
     if agent.install(ROOT) != 0:
         raise Stop("the host agent could not be installed (its own lines above say why)")
     if not by_line and automount_renewed(state) and node_running():
+        let_the_key_finish()
         say(node_stop.STOP_WAIT_WORDS)
         run(agent.compose_cmd(ROOT) + ["restart", "backend"], timeout=node_stop.COMPOSE_STOP_TIMEOUT_S)
     start()
@@ -2918,9 +3018,10 @@ def cmd_setup(args) -> int:
     return 0
 
 
-def signed_get(path: str) -> Optional[dict]:
-    """GET `path` on this node's own API on loopback, signed as the host
-    with the node's API secret — a file the node writes, read as such."""
+def signed_open(path: str, timeout: float):
+    """The answer to a GET of `path` on this node's own API on loopback,
+    signed as the host with the node's API secret — a file the node writes,
+    read as such; None where there is none."""
     raw = read_small(ROOT / "data" / "node_identity" / ".api_secret")
     if not raw:
         return None
@@ -2932,9 +3033,20 @@ def signed_get(path: str) -> Optional[dict]:
         "X-Sautium-Ts": ts, "X-Sautium-Nonce": nonce, "X-Sautium-Sig": sig})
     opener = urllib.request.build_opener(agent._NoRedirect, urllib.request.ProxyHandler({}))
     try:
-        with opener.open(request, timeout=10) as response:
+        return opener.open(request, timeout=timeout)
+    except (urllib.error.URLError, OSError, http.client.HTTPException):
+        return None
+
+
+def signed_get(path: str) -> Optional[dict]:
+    """The JSON of signed_open; None where there is none."""
+    response = signed_open(path, timeout=10)
+    if response is None:
+        return None
+    try:
+        with response:
             return json.loads(response.read(65536))
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, ValueError):
         return None
 
 
@@ -2978,6 +3090,7 @@ def cmd_update(args) -> int:
     refuse_root()
     if not agent_installed():
         raise Stop("this node has no host agent: run ./sautium to install it")
+    let_the_key_finish()
     requests = ROOT / "run" / "requests"
     try:
         fd = os.open(requests, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -3052,6 +3165,9 @@ def cmd_status(args) -> int:
     say("Containers:")
     for line in out(run(agent.compose_cmd(ROOT) + ["ps", "--format", "{{.Name}}\t{{.Status}}"])).splitlines():
         say("  " + line)
+    if setup_code() and (ROOT / "data" / "node_identity" / "account.json").exists():
+        say("Account: no key yet. Password lost? Start over on the sign-in page, and your library stays: it asks for "
+            "the setup code in data/node_identity/setup_code.txt.")
     say(f"Host agent: {'installed' if (agent.host_dir(ROOT) / 'bin' / 'sautium-host-agent').exists() else 'not installed'}"
         f" · lingering {'on' if lingering() else 'off (updates run only while you are signed in)'}")
     hqp = hqp_held()
@@ -3868,6 +3984,8 @@ def main(argv: List[str]) -> int:
     remove = sub.add_parser("remove", help="take Sautium off this machine")
     remove.add_argument("--data", action="store_true", help="the database, the identity and the backups too")
     args = parser.parse_args(argv)
+    if sys.stdin is None:                      # closed by the caller (`<&-`): nobody at the terminal
+        sys.stdin = open(os.devnull)
     command = {None: cmd_setup, "setup": cmd_setup, "status": cmd_status, "roots": cmd_roots,
                "pair": cmd_pair, "identity": cmd_identity, "update": cmd_update,
                "remove": cmd_remove, "hqplayer": cmd_hqplayer, "power": cmd_power}[args.command]

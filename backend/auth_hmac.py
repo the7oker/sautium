@@ -160,10 +160,11 @@ WHITELIST_EXACT = {
     # A client with no token yet cannot sign — these ARE the credential
     # checks. They defend themselves: /login costs an Argon2id derivation
     # under a semaphore, /pair compares a code of 140 bits, and
-    # /create-account only answers while the node has no identity at all
-    # (first-run setup), with the setup code the node wrote at its start,
-    # and refuses every call after that. The setup form's meter and its
-    # phrase answer only in that same window, one estimate at a time.
+    # /create-account only answers while the node's account has no key
+    # (first-run setup, or that account begun anew: device_auth.setup_open),
+    # with the setup code the node wrote at its start, and refuses every
+    # call after that. The setup form's meter and its phrase answer only in
+    # that same window, one estimate at a time.
     "/api/auth/status",
     "/api/auth/handshake",
     "/api/auth/login",

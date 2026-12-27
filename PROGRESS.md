@@ -1436,6 +1436,16 @@ took to make a key cost minutes without the node waiting for it:
   password as typed, so a "й" composed or not was two keys.
 - **No version kept**: a key with no account file was made anew (the
   owner's word — only test nodes existed).
+- **A key that never existed is no identity to protect (2026-12-27, B-702,
+  the owner's decision).** A restart in the key's minutes left an account
+  only its password could finish; lost, the way out was `remove --data`, the
+  library with it. The account is begun anew instead, by the setup code. What
+  makes that safe is the order of two writes: `pubkey` before the key, so
+  "never existed" errs closed at a stop between them (median 1.5 ms on ext4,
+  measured), and one lock for "lay the key beside this account" and "replace
+  the account". The derivation under way cannot be stopped — one C call of
+  minutes — so its key finds no account and is dropped, and the next one
+  starts when it ends.
 
 ### Account & chat (P4)
 
@@ -2332,7 +2342,8 @@ user brings.
 - **A fresh node's account needs its setup code (2026-11-05)**: whoever
   reached an account-less node's port first could create one and own the
   node. A one-time code goes to the log and to `setup_code.txt` in the
-  identity folder. Not a loopback rule: in Docker every request comes from
+  identity folder; since 2026-12-27 it lives until the account's key does and
+  begins an account without one anew (B-702). Not a loopback rule: in Docker every request comes from
   the bridge gateway.
 - **Wrong passwords shut the login door for a while (2026-11-05)**: past
   five in a row a delay doubling to 15 min, one count for the node (behind

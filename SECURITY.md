@@ -108,8 +108,10 @@ the token never travels, and the exchange that earns it is boxed, as is,
 since 2026-11-18, every other secret typed in the Web UI (an AI provider's
 key, a sign-in's code, the email's code, a friend's invite link pasted to
 add them); a paired browser is the owner (since 2026-12-01): only a change
-of who the node is asks again — the account's password, or the host's
-pairing code on an account with no password — and the changes that act
+of who the node is asks again — the account's password, the host's
+pairing code on an account with no password, or (since 2026-12-27) the
+host's setup code to start over an account whose key was never made, which
+nothing in the network knows — and the changes that act
 outside the node and outlast every sign-out (the account email, an
 invite link with rights or any widening of a link, the AI key, an agent's
 sign-in) ask for nothing more, but each is said on every open page until it
