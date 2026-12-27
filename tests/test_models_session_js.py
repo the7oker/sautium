@@ -87,10 +87,9 @@ def test_the_session_is_said_to_each_connection_while_there_is_one():
 def _screen(warming_for: str) -> str:
     return f"""
         const notes = [{{ textContent: 'loading' }}];
-        const emptyP = {{ textContent: 'loading' }};
         _discoveryScreen = {{ isConnected: true, _warmingFor: {warming_for}, _warmingQueryId: 7,
                              _activeQueryId: 7,
-                             querySelectorAll: () => notes, querySelector: () => emptyP }};
+                             querySelectorAll: () => notes }};
     """
 
 
@@ -115,10 +114,10 @@ def test_a_load_that_ended_without_its_model_is_said_not_retried():
         const pending = _discoveryScreen._warmingFor !== null;
         heard('models', { loaded: ['clap'], loading: [] });   // a change heard: that load ended without it
         rerunWarmedDiscovery(true);
-        console.log(JSON.stringify([pending, reruns, notes[0].textContent, emptyP.textContent,
+        console.log(JSON.stringify([pending, reruns, notes[0].textContent,
                                     _discoveryScreen._warmingFor]));
     """)
-    assert out == [True, 0, "FAILED", "FAILED", None]
+    assert out == [True, 0, "FAILED", None]
 
 
 def test_a_search_typed_since_is_not_run_again():

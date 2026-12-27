@@ -52,7 +52,6 @@ async function search(answers, clocks = null) {
   const ctx = {
     window: win, document: win.document, Promise, String, URLSearchParams, Object, Set,
     console: { warn() {} }, DISCOVERY_FETCH_WINDOW: 30,
-    DISCOVERY_MODEL_LOADING: 'loading', discoveryNoModels: () => 'no models',
     sayDiscoveryModels() {}, appendFilterParams() {}, rerunWarmedDiscovery() {},
     renderDiscoveryBlock: (screen, b, data) => {
       screen.querySelector('#dBlock-' + b.id).hidden = !data.results.length;
@@ -131,6 +130,77 @@ def test_a_miss_is_a_result_and_no_guess_at_what_was_meant_stands_by_it(said):
     """The owner's word (2026-12-27): "No matches." offers no search by sound;
     the MusicBrainz catalogue, for a name the library lacks, is all."""
     assert said["noneOffers"] == ["dEmptyMbBtn"]
+
+
+STATE_CODE = "\n".join([
+    _between("  const DISCOVERY_BLOCKS = [", "  // Filter rows for the advanced panel."),
+    _between("  const DISCOVERY_SEARCH_URL", "\n"), _between("  const DISCOVERY_MODEL_LOADING", "\n"),
+    _function("unansweredWords"), _function("clearDiscoveryBlock"), _function("runUnifiedSearch"),
+    _function("renderDiscoveryBlock"),
+])
+
+STATE_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const { code, empty } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const win = new Window({ innerWidth: 360, innerHeight: 800 });
+win.Sautium = { auth: { clocksApart: () => null } };
+let answers;
+const ctx = {
+  window: win, document: win.document, Promise, String, URLSearchParams, Object, Set, console: { warn() {} },
+  DISCOVERY_FETCH_WINDOW: 30, DISCOVERY_TRACK_STEP: 10, escapeHtml: s => s, discoveryNoModels: () => 'No models.',
+  DISCOVERY_RENDERERS: { tracks: () => '', albums: () => '', artists: () => '', genres: () => '<i>found</i>' },
+  sayDiscoveryModels() {}, appendFilterParams() {}, rerunWarmedDiscovery() {}, wireDetailHandlers() {}, attachBlockPaging() {},
+  fetch: async url => {
+    const a = answers(new URLSearchParams(url.split('?')[1]).get('target'));
+    return a === 500 ? { ok: false, status: a } : { ok: true, json: async () => ({ results: [], ...a }) };
+  },
+};
+vm.createContext(ctx);
+vm.runInContext(code + '\nthis.__run = runUnifiedSearch;', ctx);
+const screen = win.document.createElement('div');
+screen.innerHTML = `<div id="discoveryShuffle"></div><button id="discoveryMbChip"></button>
+  <section id="discoveryResults"><div id="dSearching"></div>
+    ${['artists', 'albums', 'tracks', 'genres'].map(b => `<div id="dBlock-${b}"><div class="discovery-section-head"><h3></h3></div><div id="dBody-${b}"></div></div>`).join('')}
+    ${empty}</section>`;
+const shown = el => { for (let e = el; e; e = e.parentElement) if (e.hidden) return false; return true; };
+async function said(answer, scope) {
+  answers = answer;
+  screen._filters = { scope };
+  ctx.__run(screen, 'moon', 1, () => 1);
+  await new Promise(r => setTimeout(r, 20));
+  const p = [...screen.querySelectorAll('p')].filter(shown).map(e => e.textContent);
+  return { said: p, offer: shown(screen.querySelector('#dEmptyMbBtn')) };
+}
+(async () => {
+  const out = {};
+  for (const scope of ['bio', 'sound', 'lyrics']) out[scope] = await said(() => ({ warming: true }), scope);
+  out.limited = await said(() => ({ limited: true, warming: true }), 'sound');
+  out.unavailable = await said(() => ({ unavailable: true }), 'sound');
+  out.genresFound = await said(t => ({ limited: true, results: t === 'genre' ? [{}] : [] }), 'sound');
+  out.albumsSilent = await said(t => (t === 'album' ? 500 : { warming: true }), 'sound');
+  out.loadedAfter = await said(() => ({}), 'sound');
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def test_the_state_of_a_searchs_models_is_said_once():
+    """B-710: the Tracks block said it and the block under the lists again, in
+    every AI scope. A list that did not answer, and a miss once the models
+    are in, still have their words there."""
+    proc = subprocess.run([NODE, "-e", STATE_DRIVER, str(PAGE)], input=json.dumps({"code": STATE_CODE, "empty": EMPTY}),
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    loading = "Loading the AI model for this search — the results follow by themselves."
+    limited = "Limited on this device: non-English Sound queries match genre descriptions only."
+    assert {case: o["said"] for case, o in out.items()} == {
+        "bio": [loading], "sound": [loading], "lyrics": [loading], "limited": [limited], "unavailable": ["No models."],
+        "genresFound": [limited], "albumsSilent": [loading, FAILED], "loadedAfter": ["No matches."]}
+    # The catalogue's offer under a search that found nothing is as it was
+    assert {case for case, o in out.items() if not o["offer"]} == {"genresFound", "albumsSilent"}
 
 
 MB_CODE = "\n".join([
