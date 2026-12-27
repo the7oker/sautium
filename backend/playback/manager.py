@@ -2168,12 +2168,12 @@ class PlaybackManager:
         slot of its latest status — by the item it named, never its number,
         which an edit since may have given another —, the track that sounds
         while that slot waits for its stream, or the slot of a start the
-        status does not name yet (PlayerBackend.start_slot)."""
+        status does not name yet (PlayerBackend.live_start)."""
         status = self._latest_status
         if (status.get("state") in _SOUNDING and status.get("track_index")
                 and (item is self._anchor_item or item is self._under)):
             return True
-        starts = backend.start_slot() if backend is not None else None
+        starts = backend.live_start() if backend is not None else None
         return starts is not None and item is self.queue.item_at(starts)
 
     def _emit_idle_status(self, *, slots_moved: bool = False, held: Optional[Spot] = None,

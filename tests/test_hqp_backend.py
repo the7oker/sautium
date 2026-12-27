@@ -12813,6 +12813,105 @@ def test_the_slot_hqplayer_opens_by_itself_between_two_tracks_stays_in_the_queue
     assert (fake.playlist, fake.track, b._mirror) == (held, at + 1, "tail" if tail else "step")
 
 
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("tail", [False, True])
+def test_next_pressed_as_the_removal_of_what_plays_is_refused_goes_past_it(fake, output, monkeypatch, tail,
+                                                                           protocol):
+    """HQPlayer moved on to the slot by itself, no status said so yet; its ×
+    comes, and Next while HQPlayer answers. The removal is refused, and the
+    Next counts from the track that plays: held on the tick before, it started
+    that very one again, from its beginning."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    if not tail:
+        assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    plays, onto = _in_step_or_tail(mgr, b, fake, protocol, tail)
+    _unpolled(b)
+    fake.end_now()
+    go, came, said = fake.hold("Status"), len(fake.arrivals), []
+
+    def x():
+        try:
+            said.append(mgr.remove(onto, f"track-{onto}"))
+        except SlotPlays:
+            said.append("plays")
+    removal = threading.Thread(target=x, daemon=True)
+    removal.start()
+    assert _wait(lambda: "Status" in [c for _, c in fake.arrivals[came:]], timeout=5)
+    _quick(b.next)
+    go()
+    removal.join(10)
+    _polled(b)
+    _settled(fake)
+    assert said == ["plays"]
+    assert _read_on(fake, lambda: (mgr._latest_status.get("state"), mgr._latest_status.get("track_id"))
+                    == ("playing", f"track-{onto + 1}")), mgr._latest_status
+    assert fake.playlist[fake.track - 1] == _A.format(onto + 1)
+
+
+def _does_not_start(mgr, b, fake, how):
+    """HQPlayer refuses slot 2 — a rate its output does not take —, tapped or
+    come to by itself, or never makes the tap: stopped, its window run out."""
+    _polls(fake, 2)
+    if how == "a tap never made":
+        assert b.stop()
+        _stopped(mgr, fake)
+        fake.cuda_polls = 10 ** 6
+    else:
+        fake.refuse_play.add("02.flac")
+    if how == "its own advance":
+        with fake._lock:
+            fake.position = 296.0
+    else:
+        assert b.select(2, "track-2")
+    _polls(fake, 90)
+    assert mgr._latest_status["state"] == "stopped", mgr._latest_status
+
+
+@pytest.mark.parametrize("how, then, protocol", [
+    (how, then, protocol) for how in ("a tap", "a tap never made", "its own advance")
+    for then in ("", "a Stop") for protocol in (6, 5)
+    if (how, then, protocol) != ("its own advance", "", 5)])
+def test_a_track_that_did_not_start_is_removed(fake, output, how, then, protocol):
+    """Nothing plays, and the status says why: the row goes, though a radio
+    begun now would keep it (start_slot). HQPlayer 5's own advance onto a
+    track it refuses is judged by nothing — no take tells it from the build of
+    that track — till a Stop, or till HQPlayer plays."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _does_not_start(mgr, b, fake, how)
+    if then:
+        assert b.stop()
+        _polls(fake, 3)
+    assert mgr.remove(2, "track-2")
+    assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-3"]
+
+
+@pytest.mark.parametrize("protocol", [6, 5])
+@pytest.mark.parametrize("read", [False, True], ids=["the stop not read yet", "the stop read"])
+def test_the_slot_behind_a_track_stopped_near_its_end_is_removed(fake, output, read, protocol):
+    """A Stop in a track's last five seconds reads as HQPlayer going on to the
+    next by itself: the node's own Stop came after, and that one never began."""
+    mgr, b = output
+    if protocol == 5:
+        fake.as_5()
+    _polls(fake, 2)
+    with fake._lock:
+        fake.position = 296.0
+    _polls(fake, 1)
+    if not read:
+        _unpolled(b)
+    assert b.stop()
+    if read:
+        _polls(fake, 3)
+        assert (mgr._latest_status["state"], mgr._latest_status["track_index"]) == ("stopped", 1)
+    assert mgr.remove(2, "track-2")
+    if not read:
+        _polled(b)
+    assert _read_on(fake, lambda: fake.playlist == [_A.format(i) for i in (1, 3)]), fake.playlist
+
+
 def test_the_slot_a_stopped_hqplayer_stood_on_is_removed(fake, output):
     """Nothing plays: Play starts what took its place."""
     mgr, b = output
@@ -12863,6 +12962,24 @@ def test_a_removal_that_reads_no_entry_it_may_go_by_removes_nothing(fake, output
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-3"]
     assert b._mirror == "lost" or b._lost_by == "silence", b._mirror
+
+
+@pytest.mark.parametrize("tail", [False, True])
+def test_a_removal_an_hqplayer_says_nothing_to_is_the_queues(fake, output, tail):
+    """On a tail mirror as in step: the slot leaves the queue, the list handed
+    over again once HQPlayer answers."""
+    mgr, b = output
+    _polls(fake, 2)
+    if tail:
+        b._move_mirror("tail")
+    _unpolled(b)
+    fake.silence(120)
+    try:
+        assert mgr.remove(3, "track-3") and b._mirror == "lost"
+    finally:
+        fake.end_silence()
+        _polled(b)
+    assert _read_on(fake, lambda: fake.playlist[fake.track - 1:] == [_A.format(i) for i in (1, 2)]), fake.playlist
 
 
 _A = "file:///E:/Music/A/0{}.flac"
@@ -17649,6 +17766,26 @@ def test_a_play_presss_target_stays_in_the_queue_during_its_rebuild(fake, output
     assert fake.state == int(PlaybackState.PLAYING)
     assert fake.playlist[fake.track - 1:] == [_A.format(i) for i in (2, 3)]
     assert ("Seek", "30") in [(c, a.get("position")) for c, a in fake.commands], fake.commands
+
+
+@pytest.mark.parametrize("word", ["pause", "stop"])
+def test_a_play_presss_target_is_removed_once_it_is_halted(fake, output, word):
+    """A Pause or a Stop held as HQPlayer takes the queue: the press starts
+    nothing, its row goes, and the next Play starts what took its place."""
+    mgr, b = output
+    _pressing_slowly(mgr, b, fake, add=0.3)
+    b._set_spot(mgr.queue.item_at(2), 30)
+    assert b.play()
+    _adding(fake)
+    assert getattr(b, word)()
+    assert mgr.remove(2, "track-2")
+    _settled(fake)
+    assert fake.state == int(PlaybackState.STOPPED)
+    fake.service.clear()
+    assert b.play()
+    _settled(fake)
+    assert _read_on(fake, lambda: (mgr._latest_status.get("state"), mgr._latest_status.get("track_id"))
+                    == ("playing", "track-3")), mgr._latest_status
 
 
 def _built(fake):

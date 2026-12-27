@@ -1093,8 +1093,11 @@ comes after the control port answers again — so neither can end the wait.
     (QUEUE-NOW-1, the owner's rule for every output: the track that plays, is
     paused or is being started is not taken out; Next skips it). The manager
     judges it first, by the item its latest status names, the track that
-    sounds while that slot waits for its stream, or the slot a start on its
-    way goes to (`PlaybackManager._on_deck`) — the slot, never the track: the
+    sounds while that slot waits for its stream, or the slot a start that
+    still runs goes to (`PlaybackManager._on_deck`,
+    `PlayerBackend.live_start`: not one an attempt closed on unplayed, nor
+    one a Stop came after, though a radio begun then keeps it still,
+    `start_slot`) — the slot, never the track: the
     other slot of a track queued twice goes. Then the removal's own sequence
     reads HQPlayer, which may have moved on by itself since that status: the
     slot it reads there — by what its entry names, never by its place alone
@@ -1102,14 +1105,18 @@ comes after the control port answers again — so neither can end the wait.
     a Status that gave the place from before a removal ahead of it, was taken
     for that track's, and the one removed stayed in HQPlayer right behind it)
     — or is about to open between two tracks stays as well. Either way nothing
-    is sent and the route answers 409, `reason` `playing`. At rest — stopped,
+    is removed and the route answers 409, `reason` `playing`; a word held
+    meanwhile, a Next, counts from the track that plays. At rest — stopped,
     or not answering — any slot goes, the one it stood on too: what took its
     place is the current one, and Play starts it. Left with it (as of
     2026-12-27): on a playlist that is no mirror (lost, drift) the removal
     asks HQPlayer nothing, so a slot HQPlayer moved on to since the last
-    status, a poll ago at most, leaves the queue and plays out; and HQPlayer 5,
+    status, a poll ago at most, leaves the queue and plays out; HQPlayer 5,
     which names no take, is read as past a start the moment a tick finds it
-    playing at all.
+    playing at all; and what reads as its own move to the next slot with no
+    attempt to judge it — HQPlayer 5's onto a track it refuses, a Stop made in
+    HQPlayer's own window in a track's last five seconds — keeps that slot
+    until HQPlayer plays or a Stop goes from here.
     A track the queue let go of still plays out where a radio begins while a
     start is on its way to another: the queue keeps the one the start goes to,
     and what HQPlayer still plays under it (since 2026-12-26) the node knows

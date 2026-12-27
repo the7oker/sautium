@@ -16,7 +16,7 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, SlotPlays, WalkedPast  # noqa: E402
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, SlotPlays, Sounding, WalkedPast  # noqa: E402
 from async_upnp_client.exceptions import (  # noqa: E402
     UpnpConnectionError, UpnpConnectionTimeoutError)
 from playback.dlna_backend import DlnaBackend, renderer_online  # noqa: E402
@@ -372,7 +372,7 @@ def _plays(monkeypatch, *ids, slot=2, state="playing"):
 
 
 @pytest.mark.parametrize("state, goes", [("playing", False), ("paused", False), ("loading", False),
-                                         ("stopped", True)])
+                                         ("unknown", False), ("stopped", True)])
 def test_the_slot_that_plays_is_removed_on_no_output(monkeypatch, state, goes):
     """The owner's rule of 2026-12-27, judged once for every output: nothing
     is asked of it. It is the slot, never the track: queued twice, the other
@@ -394,6 +394,19 @@ def test_the_slot_that_plays_is_removed_on_no_output(monkeypatch, state, goes):
     mgr._active = None                              # its output let go: nothing plays
     mgr._latest_status = {"state": "disconnected"}
     assert mgr.remove(1, "t2")
+
+
+def test_the_track_that_sounds_under_a_start_that_waits_is_removed_once_that_one_has_begun(monkeypatch):
+    """Slot 3 waits for its stream while track 1 sounds: neither goes. Once
+    slot 3 plays, slot 1 is a row like any other."""
+    mgr, b = _plays(monkeypatch, "t1", "t2", "t3", slot=1)
+    first, waits = mgr.queue.item_at(1), mgr.queue.item_at(3)
+    b._emit(PlaybackStatus(state="loading", queue_index=3, item=waits, sounding=Sounding(first, "playing", 9.0, 200.0)))
+    for slot in (1, 3):
+        with pytest.raises(SlotPlays):
+            mgr.remove(slot)
+    b._emit(PlaybackStatus(state="playing", queue_index=3, item=waits))
+    assert mgr.remove(1, "t1") and b.asked == [1]
 
 
 def test_the_x_of_a_list_a_moment_old_takes_no_track_that_plays(monkeypatch):

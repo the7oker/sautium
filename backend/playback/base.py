@@ -301,10 +301,17 @@ class PlayerBackend(ABC):
     def start_slot(self) -> Optional[int]:
         """The queue's slot a start on its way goes to — asked for, and not
         read playing yet: the status may still name the one before it. What
-        is queued next goes behind it, a radio keeps it, and no removal takes
-        it. None with no such start. Default: none — an output whose status
-        names a start as it begins."""
+        is queued next goes behind it, and a radio keeps it. None with no
+        such start. Default: none — an output whose status names a start as
+        it begins."""
         return None
+
+    def live_start(self) -> Optional[int]:
+        """start_slot, while that start still runs: what no removal takes.
+        None once it came to nothing or a Stop came after it, though the
+        output may be making it still. Default: start_slot — an output that
+        names none then."""
+        return self.start_slot()
 
     @abstractmethod
     def next(self) -> Optional[bool]:
