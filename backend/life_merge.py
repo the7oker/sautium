@@ -607,7 +607,7 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
                 for sid, later in grown:
                     dcur.execute(f"""SELECT st.track_id::text AS track_id,
                                             {_MEDIA_FILE_FOR.format(track='st.track_id')} AS media_file_id,
-                                            ({_ALBUM_FOR.format(slot='st')})::text AS album_id,
+                                            (SELECT a.id::text FROM albums a WHERE a.id = st.album_id) AS album_id,
                                             st.stop_seconds
                                        FROM {SCRATCH}.session_tracks st
                                       WHERE st.session_id = %s::uuid ORDER BY st.position""", (sid,))

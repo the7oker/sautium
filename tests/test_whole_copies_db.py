@@ -284,34 +284,33 @@ def test_a_recording_no_file_has_any_more_is_not_the_songs(node):  # noqa: F811
     assert [r["rec"] for r in node.cur.fetchall()] == was == sorted(gid(f"cd/{t}") for t, _s in SONGS)
 
 
-FIRST = [(f"Dawn {i}", 131 + 17 * i) for i in range(5)]        # the other disc of a set
+DAWN = [("Dawn", 131), ("Dawn again", 148)]       # the other disc of a set
+TEN = SONGS + [(f"Reef {i}", 160 + 13 * i) for i in range(5)]
 
 
 def test_a_group_whose_songs_the_edition_tells_may_name_the_album(node):  # noqa: F811
     """The set's second disc, numbered as a first and tagged by another name:
-    two of its five songs are printed in other words, and by the titles alone
-    it was no more than three fifths the group's."""
-    group = _group(node, [_edition("tape", FIRST), _edition("cd", Harbour="Přístav", Wheat="Pšenice")])
-    node.bring(BAND, "The Shore Sessions", SONGS)
+    three of its ten songs are printed in other words, and by the titles alone
+    seven tenths of it were the group's, too few to name it."""
+    group = _group(node, [_edition("tape", DAWN), _edition("cd", TEN, Harbour="Přístav", Wheat="Pšenice", TinRoof="Plech")])
+    node.bring(BAND, "The Shore Sessions", TEN)
     node.canon()
-    node.cur.execute("SELECT DISTINCT musicbrainz_id::text AS grp FROM albums")
-    assert [r["grp"] for r in node.cur.fetchall()] == [group] and _bound(node, "The Shore Sessions") == ["cd"] * 5
+    node.cur.execute("SELECT DISTINCT musicbrainz_id::text AS grp, mb_match_confidence::text AS how FROM albums")
+    assert [tuple(r.values()) for r in node.cur.fetchall()] == [(group, "overlap_verified")]
+    assert _bound(node, "The Shore Sessions")[:5] == ["cd"] * 5
 
 
 def test_a_group_that_may_not_name_an_album_answers_for_none_of_its_files(node):  # noqa: F811
-    """One folder of it is the set's second disc, the other four songs that are on other records of theirs."""
+    """One folder of it is the set's second disc, the other three songs that are on no record MusicBrainz knows."""
     if node.fake:
         pytest.skip("a slice never says which releases of a group it lacks: no group is refused by it")
-    _group(node, [_edition("tape", FIRST), _edition("cd", Wheat="Pšenice")])
-    more = [(f"Shoal {i}", 150 + 11 * i) for i in range(4)]
-    for t, s in more:
-        _group(node, [[(t, s, f"cd/{t}"), (f"{t} reprise", s + 5, f"cd/{t} reprise")]], title=t)
-    node.bring(BAND, "The Shore Sessions", SONGS, folder="a")
-    node.bring(BAND, "The Shore Sessions", more, folder="b")
+    _group(node, [_edition("tape", DAWN), _edition("cd", TEN, Wheat="Pšenice")])
+    node.bring(BAND, "The Shore Sessions", TEN, folder="a")
+    node.bring(BAND, "The Shore Sessions", [(f"Shoal {i}", 150 + 11 * i) for i in range(3)], folder="b")
     node.canon()
     node.cur.execute("SELECT DISTINCT musicbrainz_id::text AS grp FROM albums")
     assert [r["grp"] for r in node.cur.fetchall()] == [None]
-    assert _bound(node, "The Shore Sessions")[3] is None
+    assert _bound(node, "The Shore Sessions")[:5] == ["cd", "cd", "cd", None, "cd"]
 
 
 def test_a_compilation_of_a_known_group_is_bound_song_by_song(node):  # noqa: F811

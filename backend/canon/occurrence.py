@@ -1609,12 +1609,12 @@ def ids_of_a_tag(db: Session, copies: Optional[Sequence[int]] = None) -> List[Tu
     and its first artist's name (uuid_utils.album_uuid), the scanner has only
     the tag's, and a reading that puts the files under a name inside it ("X,
     Y & Z" → X) or MusicBrainz's own (_album_credit_follows) leaves the id
-    behind. Only a row
-    of the same release group is this album: one of another group, or of none,
-    keeps the id, and the album its own. One with no group itself is no
-    record MusicBrainz's evidence knows and keeps the tag's id, by which its
-    next copy finds it — unless the copies of that very tag are at the other
-    row already, which it joins as it would have by the id they had."""
+    behind. Only a row of the same release group is this album: one of
+    another group, or of none, keeps the id, and the album its own. One with
+    no group itself is no record MusicBrainz's evidence knows and keeps the
+    tag's id, by which its next copy finds it — unless the copies of that
+    very tag are at the other row already, which it joins as it would have by
+    the id they had."""
     from canon.match import SPECIAL_PURPOSE_ARTISTS
     due = [(r["album"], str(album_uuid(r["title"], r["name"])), r["grp"]) for r in db.execute(
         text(_CREDITED_ALBUMS_SQL.format(given=_given("a"))),
@@ -1667,12 +1667,12 @@ def ids_follow_artists(db: Session, copies: Sequence[int], credited: Iterable[st
     stands: the group's phantom, a seed pick, another copy's card. Left apart
     the two were one record twice on the artist's page, owned and missing, and
     nothing folds a pick into the copy's (discography.fold_group_rows). The
-    merged album's slots go onto its copies' tracks. Before and after, the
-    albums' artists are their files' (_artists_of_files). Returns how many
-    took an id, and the artists of the files of every album changed, of
-    `credited` too (settle_copies): due again, for a card that took another's
-    copies in, or is another artist's now, is to be dealt with its fellows.
-    The caller commits."""
+    merged album's slots go onto its copies' tracks. First, the albums'
+    artists are their files' (_artists_of_files). Returns how many took an
+    id, and the artists of the files of every album changed, of `credited`
+    too (settle_copies): due again, for a card that took another's copies in,
+    or is another artist's now, is to be dealt with its fellows. The caller
+    commits."""
     from canon.identity import _update_album_uuid
     from credits import lock_credits
     lock_credits(db)
@@ -1684,7 +1684,6 @@ def ids_follow_artists(db: Session, copies: Sequence[int], credited: Iterable[st
         _update_album_uuid(db, album, new)
     if due:
         taken = sorted({new for _album, new in due})
-        _artists_of_files(db, taken)
         slots_onto_copies(db, taken)
         logger.info("albums under the id their artist makes, no longer the tag's: %d", len(due))
         changed = changed - {album for album, _new in due} | set(taken)
