@@ -3524,7 +3524,7 @@ class DlnaBackend(PlayerBackend):
             return False
         if self._unslotted is not None:
             # Ours at no slot: Next and Previous count from the slot Play
-            # loads, as from a removal playing out (§6.1 P13) — Next loads
+            # loads, as from a track let go playing out (§6.1 P13) — Next loads
             # that very slot, Previous (below) the one before it
             return self._call_async(self._load_and_play(self._queue.item_at(max(1, self._index))))
         place, out = self._place()

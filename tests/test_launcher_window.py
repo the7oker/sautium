@@ -279,3 +279,17 @@ def test_the_database_does_not_move_under_a_backup(app, saved):
     assert saved.did == [] and not get_config_path().exists()
     assert app.config["ports"]["postgres"] == dialog.config["ports"]["postgres"] == 15432
     dialog.destroy()
+
+
+def test_a_restore_looks_for_the_backup_where_this_node_puts_them(app, tmp_path, monkeypatch):
+    """The picker opened at Windows' Home, and nothing said where the backups
+    are (the owner's Sandbox, 2026-12-27)."""
+    from tkinter import filedialog
+
+    from desktop import restore
+    asked = []
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **how: asked.append(how["initialdir"]) or "")
+    dialog = restore.RestoreDialog(app, on_ready=lambda path, manifest: None)
+    dialog._choose()
+    dialog.destroy()
+    assert asked == [str(tmp_path / "Sautium" / "backup")]

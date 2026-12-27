@@ -32,6 +32,7 @@ import device_auth
 from auth_hmac import ensure_secret, secret_path
 from db_pool import in_grant_lane
 from desktop.console_command import INSTALLED_FOLDER, PAIR_IN_CONTAINER, Place, console_command
+from desktop.node_identity import AccountReplaced, KeyExists
 
 logger = logging.getLogger(__name__)
 
@@ -204,6 +205,8 @@ async def auth_status() -> dict:
     pairing PIN is currently outstanding."""
     configured = device_auth.account_configured()
     onboarding = not configured and not device_auth.identity_key_on_disk()
+    begin_anew = device_auth.begin_anew_at()
+    form = onboarding or begin_anew == "code"
     older = device_auth.older_identity()
     return {
         # An anonymous account (wizard, random password nobody has seen) is
@@ -221,12 +224,17 @@ async def auth_status() -> dict:
         "key_here": device_auth.births_here(),
         "older_identity": older,
         # No account yet: the node cannot be signed into at all, so the UI
-        # offers to create one. The window closes for good the moment it is
-        # — and is never open over a key on disk, named or not.
+        # offers to create one. Never open over a key on disk, named or not.
         "onboarding": onboarding,
+        # An account whose key has never existed: a lost password loses the
+        # account alone, which is begun anew by the setup code ("code") or in
+        # the launcher's window ("window"). `begin_anew_of`: that account, as
+        # the request that replaces it names it
+        "begin_anew": begin_anew,
+        "begin_anew_of": device_auth.begin_anew_of() if begin_anew == "code" else None,
         # No identity, while the database says the node had one: the setup
         # brings that one back, and makes another only when told to
-        "identity_missing": onboarding and device_auth.identity_missing(),
+        "identity_missing": form and device_auth.identity_missing(),
         # A key with no account beside it: nothing here can sign a browser in
         "unnamed_key": not configured and device_auth.identity_key_on_disk(),
         "pairing_open": device_auth.pin_state() is not None,
@@ -241,7 +249,7 @@ async def auth_status() -> dict:
         # While the setup form is open: this node never earns its identity
         # by computing (it runs no model — routers/p2p._email_road), so the
         # form's optional email is the way to one, and says so
-        "email_road": onboarding and _runs_no_model(),
+        "email_road": form and _runs_no_model(),
         # The setup's and the password block's sentences, one source with the
         # launcher's wizard (desktop/setup_words): here, so a form has them
         # before any sealed exchange — a node not yet accepted answers none
@@ -329,6 +337,10 @@ class CreateAccountRequest(BaseModel):
     # The owner's word, asked by the page after a refusal said so: an
     # identity other than the one this node's records were signed with
     new_identity: bool = False
+    # The account begun anew over one whose key has never existed, its
+    # password lost: which one goes (the status's `begin_anew_of`, as the
+    # form was opened); empty from every other form
+    anew: str = Field(default="", max_length=32)
 
 
 @router.post("/create-account")
@@ -338,9 +350,10 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
 
     Unsigned, because nothing exists yet to sign with; what stands in for
     a credential is the setup code the node wrote where only its owner
-    reads (its log, its identity folder — device_auth.prepare_setup). The
-    window shuts the instant an account exists, and a second call is
-    refused.
+    reads (its log, its identity folder — device_auth.prepare_setup). An
+    account that exists refuses a second call — but for `anew`, the account
+    begun anew by the same code while its key has never existed
+    (device_auth.begin_anew_at); once the key is there, that too.
 
     The account is the node's P2P identity, not a local login — so this also
     turns on sync, chat and analysis signing, which stay dark without one.
@@ -356,9 +369,12 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
         # The check lives inside create_account, under its lock — testing it
         # out here as well would only re-open the race it exists to close.
         info = await device_auth.create_account(req.username, req.password, req.setup_code,
-                                                req.new_identity, req.keep, req.email)
+                                                req.new_identity, req.keep, req.email, req.anew)
     except device_auth.WeakPassword as e:
         return reply(_weak(e))
+    except (KeyExists, AccountReplaced) as e:
+        from desktop import setup_words
+        raise HTTPException(status_code=409, detail=setup_words.anew_refused(e, device_auth.account_username()))
     except device_auth.AccountExists:
         raise HTTPException(status_code=409, detail="account already exists")
     except device_auth.WrongSetupCode:
@@ -438,19 +454,16 @@ class EstimateRequest(BaseModel):
 _setup_estimates = 0
 
 
-def _onboarding() -> bool:
-    return not device_auth.account_configured() and not device_auth.identity_key_on_disk()
-
-
 @router.post("/setup-estimate")
 async def setup_estimate(opened=boxed(EstimateRequest)) -> dict:
     """The first-run form's meter: the time one GPU would take to find the
-    password typed, as the setup door will read it. Only while the node has
-    no account; the words an attacker tries first are what the request
-    carries — the nickname and email typed beside it — never the node's own."""
+    password typed, as the setup door will read it. Only while that door is
+    open (device_auth.setup_open); the words an attacker tries first are what
+    the request carries — the nickname and email typed beside it — never the
+    node's own."""
     global _setup_estimates
     req, reply = opened
-    if not _onboarding():
+    if not device_auth.setup_open():
         raise HTTPException(status_code=409, detail="account already exists")
     if _setup_estimates:
         raise HTTPException(status_code=503, detail="busy", headers={"Retry-After": "1"})
@@ -476,10 +489,10 @@ async def estimate(opened=boxed(EstimateRequest)) -> dict:
 @router.post("/setup-phrase")
 async def setup_phrase(opened=boxed(EmptyPayload)) -> dict:
     """A phrase for the first-run form, drawn by `secrets` on the node, with
-    the draw's own count; sealed, as a password is. Only while the node has
-    no account."""
+    the draw's own count; sealed, as a password is. Only while the setup's
+    door is open."""
     _, reply = opened
-    if not _onboarding():
+    if not device_auth.setup_open():
         raise HTTPException(status_code=409, detail="account already exists")
     from desktop import password_strength
     return reply(password_strength.phrase_offer())
@@ -505,6 +518,9 @@ async def login(opened=boxed(LoginRequest)) -> dict:
     derived; each wrong one is counted and told to the owner
     (device_auth.password_tried)."""
     req, reply = opened
+    # Read before the password is: an account begun anew, or a password
+    # changed, between the check and the answer gives its own token to nobody
+    grant = device_auth._grant()
     try:
         ok = await device_auth.password_tried(req.password)
     except device_auth.Shut as e:
@@ -518,7 +534,7 @@ async def login(opened=boxed(LoginRequest)) -> dict:
     # The first sign-in of this key's password since S2: its time, said
     # once when it is under a year (the page shows it, nothing keeps it)
     told = await asyncio.to_thread(device_auth.told_once, req.password)
-    return reply({"token": device_auth.current_token(_secret()),
+    return reply({"token": device_auth.token_of(_secret(), grant),
                   **({"password": told} if told else {})})
 
 

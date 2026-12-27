@@ -31,7 +31,7 @@ import psycopg2
 import psycopg2.extensions
 from config import settings
 from desktop import tls_trust
-from desktop.node_identity import read_account, write_account, write_info
+from desktop.node_identity import write_account_email, write_info
 from routers.auth import EmptyPayload, act_as_signer, boxed
 from db_pool import Listener, db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute, get_conn as _get_conn
 
@@ -341,9 +341,7 @@ def _write_email(info_path, email: str) -> None:
     data["email_verified"] = False
     folder = info_path.parent
     write_info(folder, data)             # resolve_identity re-reads on mtime change
-    account = read_account(folder)
-    if account is not None:              # what a lost node_info.json is made again from (mend_info)
-        write_account(folder, {**account, "email": email})
+    write_account_email(folder, email)
     _record_email_verified(False)
 
 

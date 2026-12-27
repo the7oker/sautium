@@ -420,6 +420,24 @@ def test_a_set_up_with_no_network_says_so(bootstrap, monkeypatch):
         bootstrap.pip_install(["-r", "/no/such/requirements.txt"], heard.append)
 
 
+def test_what_the_set_up_prints_of_a_name_in_another_alphabet_is_read(bootstrap):
+    """A Python writes into a pipe in the machine's code page, and the window
+    read "C:\\Users\\\ufffd\ufffd\ufffd" (v0.3.23, a home folder in Cyrillic)."""
+    if "windows" not in bootstrap.__name__:
+        pytest.skip("a Mac's Python prints UTF-8")
+    page = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "cp1251"}
+    heard = []
+    bootstrap.run_streamed([sys.executable, "-c", r"print('in C:/Users/\u041e\u043b\u044c\u0433\u0430')"], heard.append, page)
+    assert heard == ["in C:/Users/Ольга"]
+
+
+def test_the_set_up_gives_no_advice_about_the_path(bootstrap, monkeypatch):
+    ran = []
+    monkeypatch.setattr(bootstrap, "run_streamed", lambda cmd, *rest, **how: ran.append(cmd) or 0)
+    bootstrap.pip_install(["x"], lambda line: None)
+    assert "--no-warn-script-location" in ran[0]
+
+
 def test_a_full_disk_after_one_lost_try_is_not_said_to_be_the_network(bootstrap, tmp_path, monkeypatch):
     pip = tmp_path / "pip.sh"
     pip.write_text("#!/bin/sh\n"
@@ -639,7 +657,7 @@ def test_what_the_setup_runs_ends_with_its_window(bootstrap, tmp_path, monkeypat
             with contextlib.suppress(psutil.NoSuchProcess):     # its child killed, the parent ends by itself
                 process.kill()
     monkeypatch.setattr(subprocess, "run", run)
-    how = {"env": None} if "windows" in bootstrap.__name__ else {}
+    how = {"env": dict(os.environ)} if "windows" in bootstrap.__name__ else {}
     ended = []
 
     def worker():

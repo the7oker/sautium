@@ -1088,48 +1088,61 @@ comes after the control port answers again — so neither can end the wait.
     answers in transit's shape) put the edit one entry further on. A play next whose anchor HQPlayer
     moved past since the status it came from goes behind what HQPlayer
     reads, on a tail mirror as in step (since 2026-10-24). The slot
-    HQPlayer plays or pauses is
-    never removed from it, on a tail mirror as in step (since 2026-10-23):
-    read in the removal's own sequence — by what its entry names, never by
-    its place alone (since 2026-12-19, B-502: a removal right after it,
-    under a Status that gave the place from before a removal ahead of it,
-    was taken for it, nothing sent, and the track stayed in HQPlayer right
-    behind the one playing — the canary's next tick called the node's own
-    edits drift, and HQPlayer played it, untracked, once the track ended;
-    the other way round, the entry played was removed from under it) — it
-    leaves the queue alone, the track
-    plays out, and the node knows it for its own — by its take, the
-    track_serial its Status gives there — until HQPlayer passes it. It keeps
-    a place in the queue's order, behind the last of the slots that were
-    before it still queued: behind it HQPlayer holds the queue from there,
-    an append included, and these count from that place — a second
-    removal, a play next (right behind it), the canary, the reconverge's
-    repair, Previous (the slot before it, as a press: HQPlayer's own would
-    leave the removed entry behind the one it lands on) and Next (HQPlayer's
-    own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
-    entry then, the radio behind it — and what HQPlayer still plays under a
-    radio begun on another track's start is known the same way (since
-    2026-12-26). A new order made while it plays out is refused: the reorder
-    route asks for a playing slot (409). Left with it
-    (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
-    answered late — or a tick read just before it — loses it, reported as
-    another controller's with a short skip written; Previous pressed in
-    HQPlayer's own window replays the removed track after the one it lands
-    on, as another controller's, untracked; a Next or a Previous held during
-    a play next or a removal while it plays out counts from nothing and goes
-    nowhere; a DSP change that leaves HQPlayer stopped meanwhile resumes
-    nothing; and the end-of-queue archive does not run when the queue's last
-    slot played out. The other outputs keep the same place since 2026-12-25
-    (B-633 b: until then a DLNA renderer went on one slot too far, and it and
-    the local engine played the next they held already, whatever the queue said
-    by then). DLNA, where the removed track plays out too, takes back the next
-    it armed the moment another track follows, and knows any it may still hold;
-    a new order is taken there, the track that plays out standing where the
-    fewest others change their side of it. On this machine and in the browser
-    what took the place starts at once, and the local engine drops from its
-    buffer what no longer follows and decodes anew from there. The status names
-    it at no slot and as no other controller's, and its listen goes on;
-    stopped on it, the play press goes on with what followed it. A mirror
+    HQPlayer plays or pauses is never removed from it, on a tail mirror as in
+    step (since 2026-10-23), and since 2026-12-27 it stays in the queue too
+    (QUEUE-NOW-1, the owner's rule for every output: the track that plays, is
+    paused or is being started is not taken out; Next skips it). The manager
+    judges it first, by the item its latest status names, the track that
+    sounds while that slot waits for its stream, or the slot a start that
+    still runs goes to (`PlaybackManager._on_deck`,
+    `PlayerBackend.live_start`: not one an attempt closed on unplayed, nor
+    one a Stop came after, though a radio begun then keeps it still,
+    `start_slot`) — the slot, never the track: the
+    other slot of a track queued twice goes. Then the removal's own sequence
+    reads HQPlayer, which may have moved on by itself since that status: the
+    slot it reads there — by what its entry names, never by its place alone
+    (since 2026-12-19, B-502: a removal right after the playing track, under
+    a Status that gave the place from before a removal ahead of it, was taken
+    for that track's, and the one removed stayed in HQPlayer right behind it)
+    — or is about to open between two tracks stays as well. Either way nothing
+    is removed and the route answers 409, `reason` `playing`; a word held
+    meanwhile, a Next, counts from the track that plays. At rest — stopped,
+    or not answering — any slot goes, the one it stood on too: what took its
+    place is the current one, and Play starts it. Left with it (as of
+    2026-12-27): on a playlist that is no mirror (lost, drift) the removal
+    asks HQPlayer nothing, so a slot HQPlayer moved on to since the last
+    status, a poll ago at most, leaves the queue and plays out; HQPlayer 5,
+    which names no take, is read as past a start the moment a tick finds it
+    playing at all; and what reads as its own move to the next slot with no
+    attempt to judge it — HQPlayer 5's onto a track it refuses, a Stop made in
+    HQPlayer's own window in a track's last five seconds — keeps that slot
+    until HQPlayer plays or a Stop goes from here.
+    A track the queue let go of still plays out where a radio begins while a
+    start is on its way to another: the queue keeps the one the start goes to,
+    and what HQPlayer still plays under it (since 2026-12-26) the node knows
+    for its own — by its take, the track_serial its Status gives there — until
+    HQPlayer passes it. It stands before the queue's first slot: behind it
+    HQPlayer holds the queue whole, and a removal, a play next (right behind
+    it), the canary, the reconverge's repair and Next (HQPlayer's own, onto
+    the first slot) count from there. A new order made while it plays out is
+    refused: the reorder route asks for a playing slot (409). Left with it (as
+    of 2026-10-24): on HQPlayer 5 the radio's clear answered late — or a tick
+    read just before it — loses it, reported as another controller's with a
+    short skip written; a Next or a Previous held during a play next or a
+    removal while it plays out counts from nothing and goes nowhere; and a DSP
+    change that leaves HQPlayer stopped meanwhile resumes nothing. The other
+    outputs start what they are asked to at once, and let a track go only as
+    they move on to it by themselves while its removal is made: a DLNA
+    renderer the next it was armed with, taken out too late for the disarm,
+    which plays out — it takes back the next it armed after that the moment
+    another track follows, and knows any it may still hold (since 2026-12-25,
+    B-633 b); a new order is taken there, the track that plays out standing
+    where the fewest others change their side of it —, and on this machine and
+    in the browser what took the place starts at once, the local engine
+    dropping from its buffer what no longer follows and decoding anew from
+    there. The status names a track that plays out at no slot and as no other
+    controller's, and its listen goes on; stopped on it, the play press goes
+    on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
     entry it may go by — or, in step, one not the queue's (since 2026-12-19:
     the place alone had it remove the entry there, another controller's
@@ -1267,9 +1280,10 @@ comes after the control port answers again — so neither can end the wait.
     append follows behind what HQPlayer took (in step); anything else — a
     radio begun meanwhile too, which keeps the track the press starts (since
     2026-12-26) — loses the mirror, the start going at HQPlayer's own entry
-    for the target — a target removed starts the next track still queued —
-    and what lies behind
-    it is the queue's once that start is over (since 2026-12-26, B-671: a row
+    for the target — one taken out of the queue in the very moment of the tap
+    starts the next track still queued (since 2026-12-27 no later removal
+    takes it, QUEUE-NOW-1) — and what lies behind it is the queue's once that
+    start is over (since 2026-12-26, B-671: a row
     removed right after a tap played all the same, till the next Play). A queue
     that holds nothing for HQPlayer by the time the press hands it over
     (emptied while the press waited its turn, every slot left a gap there)
@@ -2331,7 +2345,7 @@ armed). A URI of ours an earlier attachment handed is ours too (since 2026-11-09
 ours at no slot: the external state ends, the node's Pause and Stop reach it, Now Playing names
 it by what the renderer reports of it with no slot, no listen of it is kept, its end advances
 nothing, and the next Play loads the queue's slot; Next and Previous count from that slot, as
-from a removal playing out — Next loads it, Previous the one before (since 2026-11-10). A take-back of the person's under way — its load, or its wait for the slot's stream
+from a track the queue let go playing out — Next loads it, Previous the one before (since 2026-11-10). A take-back of the person's under way — its load, or its wait for the slot's stream
 — is the newer word: nothing is ours again meanwhile.
 
 **A restarted HQPlayer gets the queue back.** The status poller
@@ -3013,7 +3027,7 @@ the start is for (a track queued twice is two) and the second it starts at
 entry a Play from a stop starts, where the last status names the one
 HQPlayer rests on (none named, none known); the one HQPlayer's own Next or
 Previous moves to, from the entry the start under way is for, else from the
-place of the node's own removal playing out, else, on the whole mirror, from
+place of a track the queue let go playing out, else, on the whole mirror, from
 what the last status named; or the one its own advance moves on to (out of
 such a removal, the slot after its place) — from 0. So a tap, always from 0,
 of a track resuming at 1:30 is another start, and goes. Every word is

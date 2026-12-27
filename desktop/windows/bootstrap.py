@@ -297,6 +297,9 @@ def run_streamed(cmd: list, report: Callable[[str], None], env: dict,
     exit code, which must be one of `ok`."""
     cmd = [str(part) for part in cmd]
     log(f"$ {' '.join(cmd)}")
+    # A Python of ours prints into a pipe in the machine's code page: a path
+    # through a home folder of another alphabet reached the window as U+FFFD
+    env = {**env, "PYTHONIOENCODING": "utf-8"}
     proc = CHILD.start(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=cwd,
@@ -453,7 +456,10 @@ def pip_install(args: list, report: Callable[[str], None]) -> None:
         said.append(line)
         report(line)
     try:
-        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", *args], heard, launcher_env())
+        # Nothing it installs is to be run from the PATH: its advice to add the
+        # scripts' folder there, a warning a package, is nobody's to follow
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check",
+                      "--no-warn-script-location", *args], heard, launcher_env())
     except RuntimeError as exc:
         unanswered = any("Retrying (Retry(" in line for line in said)
         if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line

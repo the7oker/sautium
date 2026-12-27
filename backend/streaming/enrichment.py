@@ -286,7 +286,9 @@ class PreviewEnricher(_StreamWorker):
         audio, rec = self._path(track_id, _AUDIO), self._path(track_id, _RECORD)
         parts = (audio.with_name(audio.name + _PART), rec.with_name(rec.name + _PART))
         try:
-            self._spool.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # Private by the user's folder it lies in on Windows, where 0o700 is
+            # the owner's: the Administrators', made by a start with their rights
+            self._spool.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
             _write_own(parts[0], data)
             _write_own(parts[1], json.dumps(record).encode())
         except OSError as e:

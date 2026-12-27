@@ -399,8 +399,22 @@ its first second as `account.json` beside the identity — its nickname, a
 sign-in hash (Argon2id t=8 over 128 MiB, a salt of its own: what a sign-in
 checks, never the key again) and a random id the device token is derived from
 — and its key is derived once in the background (`desktop/identity_birth`),
-its estimate said at the start and its end an event; P2P, the notary's seals
-and the email's code wait for it, nothing else does. `desktop/node_identity.
+its estimate said at the start and its end an event (the landing's own since
+2026-12-27: said by the identity worker alone, it was never heard with P2P off
+or no certificate service in reach); P2P, the notary's seals
+and the email's code wait for it, nothing else does. **While that key has
+never existed the account may be begun anew** (since 2026-12-27, B-702: a
+password lost in those minutes used to cost the node its library): nothing
+was signed by it and nobody in the network knows it, so another account takes
+its place at the setup code, or at the launcher's own window on the node the
+launcher makes the key of. `node_identity.key_never_existed` is the one
+definition, read from the folder at each ask: `account.json` with a null
+`pubkey` and no key file. `pubkey` is therefore written before the key is
+laid; a stop between the two leaves an account whose key was made, which its
+password makes again and nothing else replaces. The key is laid only beside
+the very account it was derived for; an account is replaced, or taken back,
+only while the definition holds, and only the one the request names; all
+under one lock. `desktop/node_identity.
 derive_seed` is the one derivation every road calls. An account made with no
 password (an empty field at any door — the Web UI's setup, the wizard, a
 change of identity — and the master's) has a random key, made at once: nothing would derive it again, and

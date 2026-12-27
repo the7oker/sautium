@@ -3083,17 +3083,23 @@
     // The queue as an edit would leave it, drawn at the tap; gives back what
     // draws it as it was — unless the node's own word of it came meanwhile.
     // An edit made over one still out goes back past it, if that one fails.
+    // A list a row shorter has a nearer end: one scrolled past it moves, and
+    // goes back too — unless the person scrolled on.
     _drawAhead(tracks) {
       const edit = { tracks, before: this.tracks, over: null };
       if (this._edit && this._edit.tracks === this.tracks) this._edit.over = edit;
       this._edit = edit;
       this.tracks = tracks;
+      const stood = this.list.scrollTop;
       this.render();
+      const moved = this.list.scrollTop;
       return () => {
         if (edit.over) edit.over.before = edit.before;
         if (this.tracks !== tracks) return;
         this.tracks = edit.before;
+        const scrolled = this.list.scrollTop !== moved;
         this.render();
+        if (!scrolled) this.list.scrollTop = stood;
       };
     },
 
@@ -3109,12 +3115,17 @@
       // The slot's identity rides along: a queue that moved under us
       // (radio refill, another device) makes the server refuse rather
       // than remove whatever now sits at that index (409) — the refresh
-      // below shows it.
-      await drawnAhead(back, () => fetch('/api/player/remove', {
+      // below shows it. The track that plays stays (`playing`): its row may
+      // have become that one since it was drawn.
+      const r = await drawnAhead(back, () => fetch('/api/player/remove', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({index, track_id: (victim && victim.track_id) || null}),
       }), { key: 'queue.edit', title: 'Not removed', shown: [409] });
+      const { detail } = r.ok ? {} : await r.json().catch(() => ({}));
+      if (detail && detail.reason === 'playing') {
+        notices.toast({ kind: 'info', key: 'queue.edit', title: 'Not removed', text: escapeHtml(detail.message) });
+      }
       // Force a refresh — the SSE poller picks up the change
       // within ~1s but tapping refresh removes the visible delay.
       if (typeof window.fetchPlaylist === 'function') window.fetchPlaylist();
@@ -15835,6 +15846,27 @@
       </div>`;
   }
 
+  // Profile's way out of a password lost before the account had a key: its
+  // door here (the setup code's form), or in words where the launcher's
+  // window is. Gone at the identity event that says the key is laid
+  // (KEY_TO_COME)
+  const KEY_TO_COME = ['deriving', 'interrupted', 'another_identity'];
+  function accountAnewRowHTML(st) {
+    if (!st || !st.begin_anew || !st.password_login) return '';
+    const w = window.Sautium.auth.words().anew;
+    const here = st.begin_anew === 'code';
+    const door = !here ? '' : `
+          <div class="form-row is-clickable" data-account-anew data-action="account-anew">
+            <span class="form-label">${escapeHtml(w.ask)}</span>
+            <span class="form-actions">
+              <span class="form-value action">Start over</span>
+              <span class="link-chev">${PROFILE_ICONS.chev}</span>
+            </span>
+          </div>`;
+    return `${door}
+          <div class="form-row stacked" data-account-anew><div class="row-stack-sub">${escapeHtml(here ? w.can : anewWords(st.begin_anew))}</div></div>`;
+  }
+
   async function _refreshEmailRow(root, account) {
     // Background fetch — the backend itself has a 15s timeout on the
     // Worker call (httpx Timeout(15.0)) so we don't add a redundant
@@ -16561,6 +16593,7 @@
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>
+          ${accountAnewRowHTML(authStatus)}
         </div>
         </section>
 
@@ -16727,6 +16760,9 @@
 
     const identityRow = root.querySelector('[data-action="change-identity"]');
     if (identityRow) identityRow.addEventListener('click', () => openChangeIdentityFlow(account, authStatus));
+
+    const anewRow = root.querySelector('[data-action="account-anew"]');
+    if (anewRow) anewRow.addEventListener('click', () => window.Sautium.auth.showLoginGate({ anew: true }));
 
     const backupRow = root.querySelector('[data-action="backup"]');
     if (backupRow) {
@@ -21888,6 +21924,12 @@
   // (routers/auth: new-identity, resume-key). Closing the sheet decides
   // nothing: the next load asks again.
   let keySheetOpen = false;
+  // What a password lost before its key was made costs, and where an account
+  // begun anew in the launcher's window is begun (the node's words, desktop/setup_words)
+  function anewWords(at) {
+    const w = window.Sautium.auth.words().anew;
+    return `${w.ask} ${w.can}${at === 'window' ? ` ${w.in_window}` : ''}`;
+  }
   async function askAboutTheKey(status) {
     if (keySheetOpen) return;
     keySheetOpen = true;
@@ -21895,8 +21937,9 @@
     // An account with no password (a random key) is vouched for by its host's code
     const st = await window.Sautium.auth.status().catch(() => null);
     const noPassword = !!st && st.password_login === false;
-    // A key never made has no other door than the password that makes it
-    const again = another ? null : consoleCommandHtml('remove --data');
+    // A password lost before its key was made: the account is begun anew,
+    // here by the setup code or in the launcher's window (the status's begin_anew)
+    const lost = noPassword || !st ? null : st.begin_anew;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -21925,7 +21968,8 @@
           ${another && !noPassword ? '<label class="pw-keep" hidden><input type="checkbox" data-key-keep> I understand, keep it</label>' : ''}
           <button class="profile-btn primary" data-go>${another ? 'Set up again' : 'Make the key'}</button>
           ${another ? '<button class="profile-btn destructive" data-make>Make a new identity</button>' : ''}
-          ${again ? `<p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">Password lost? Then set Sautium up again: on the machine, run ${again}, then ${consoleCommandHtml('')}. Its library, its analysis and its backups here go; your music files stay.</p>` : ''}
+          ${lost ? `<p data-lost style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">${escapeHtml(anewWords(lost))}</p>` : ''}
+          ${lost === 'code' ? '<button class="profile-btn secondary" data-anew>Start over</button>' : ''}
           <div data-line style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>`;
@@ -21962,6 +22006,11 @@
     go.addEventListener('click', () => act(go, another
       ? (pw) => window.Sautium.auth.decideNewIdentity(false, pw)
       : (pw) => window.Sautium.auth.resumeKey(pw)));
+    const anew = overlay.querySelector('[data-anew]');
+    if (anew) anew.addEventListener('click', () => {
+      close();
+      window.Sautium.auth.showLoginGate({ anew: true });
+    });
     const make = overlay.querySelector('[data-make]');
     if (make) make.addEventListener('click', () => act(make, (pw) =>
       window.Sautium.auth.decideNewIdentity(true, pw, !!(keepBox && keepBox.checked))));
@@ -21981,6 +22030,8 @@
     if (st.status === 'deriving') return keyBirthWords(st);
     if (st.status === 'another_identity') return 'the key made is another identity — asked';
     if (st.status === 'interrupted') return 'its key was not finished — your password makes it';
+    // Said by the key's landing: the worker's own word follows, where it has one
+    if (st.status === 'made') return 'its key is made';
     if (st.status === 'ready') return st.detail === 'email' ? 'email-verified' : 'proof ready';
     if (st.status === 'checking') return 'checking proof…';
     if (st.status === 'mining') {
@@ -27119,6 +27170,10 @@
     window.addEventListener('sautium:identity', () => {
       const line = document.querySelector('[data-email-line]');
       if (line && !line.hidden) paintEmailLine(document, { verified: false });
+      const s = nodeIdentity.state;
+      if (s.status && !KEY_TO_COME.includes(s.status)) {
+        document.querySelectorAll('[data-account-anew]').forEach(row => row.remove());
+      }
     });
     // The strip's height is the one measurement the frame takes: the page,
     // the toast lane and programmatic scrolls start beneath it (CSS owns

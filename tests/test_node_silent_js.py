@@ -17,6 +17,7 @@ import subprocess
 
 import pytest
 
+from playback.base import SlotPlays
 from tests.conftest import REPO_ROOT
 
 NODE = shutil.which("node")
@@ -409,15 +410,15 @@ process.on('unhandledRejection', reason => heard({ reason }));
 class NodeSilent extends Error {
   constructor(change) { super(input.words); this.nodeSilent = true; this.change = change; }
 }
-// the node: each request takes the next answer; 'gone' is none
+// the node: each request takes the next answer, a status or [status, its detail]; 'gone' is none
 const sent = [];
 let answers = [];
 const fetch = (url, opts = {}) => {
   const change = !!opts.method && opts.method !== 'GET';
   sent.push([opts.method || 'GET', url, opts.body ? JSON.parse(opts.body) : null]);
-  const a = answers.length ? answers.shift() : 'gone';
+  const [a, detail = 'Refused here.'] = [answers.length ? answers.shift() : 'gone'].flat();
   return new Promise((resolve, reject) => setImmediate(() => (a === 'gone' ? reject(new NodeSilent(change))
-    : resolve({ ok: a === 200, status: a, json: async () => ({ detail: 'Refused here.' }), text: async () => '{}' }))));
+    : resolve({ ok: a === 200, status: a, json: async () => ({ detail }), text: async () => '{}' }))));
 };
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d); return d; };
@@ -427,8 +428,8 @@ eval(input.code + '\n;(' + input.run + ')()').then(out => process.stdout.write(J
 """
 
 
-def _page(run: str, *code: str):
-    return _run(DRIVER, str(PAGE), data={"code": "\n".join([CORE, *code]), "run": run, "words": WORDS})
+def _page(run: str, *code: str, **data):
+    return _run(DRIVER, str(PAGE), data={"code": "\n".join([CORE, *code]), "run": run, "words": WORDS, **data})
 
 
 SAID = ["node.silent", None, WORDS]
@@ -687,17 +688,42 @@ def test_a_queue_edit_the_node_refuses_is_said_unless_the_queue_itself_says_it()
       window.fetchPlaylist = () => { reads += 1; };
       let reads = 0;
       const edit = async (node, how) => {
-        const q = { tracks: [1, 2, 3].map(n => ({ track_id: n })), render() {}, _drawAhead, commitReorder, removeAt };
+        const q = { tracks: [1, 2, 3].map(n => ({ track_id: n })), list: {}, render() {}, _drawAhead, commitReorder, removeAt };
         answers = [node]; reads = 0; how(q);
         return [await said(), q.tracks.map(t => t.track_id).join(''), reads];
       };
       const order = q => q.commitReorder(0, 2), gone = q => q.removeAt(2);
       return [await edit(503, order), await edit(409, order), await edit(500, order), await edit(200, order),
-              await edit(503, gone), await edit(409, gone), await edit(500, gone), await edit(200, gone)];
-    }""", _method("async commitReorder(fromIdx, insertIdx)"), _method("async removeAt(index)"), _method("_drawAhead(tracks)"))
+              await edit(503, gone), await edit(409, gone), await edit(500, gone), await edit(200, gone),
+              await edit([409, input.plays], gone)];
+    }""", _method("async commitReorder(fromIdx, insertIdx)"), _method("async removeAt(index)"), _method("_drawAhead(tracks)"),
+                plays={"reason": "playing", "message": str(SlotPlays())})
     order, gone = ["queue.edit", "Order not changed", "Refused here."], ["queue.edit", "Not removed", "Refused here."]
+    plays = ["queue.edit", "Not removed", "This track is playing. Next skips it."]
     assert out == [[[order], "123", 1], [[], "123", 1], [[order], "123", 1], [[], "231", 1],
-                   [[gone], "123", 1], [[], "123", 1], [[gone], "123", 1], [[], "13", 1]]
+                   [[gone], "123", 1], [[], "123", 1], [[gone], "123", 1], [[], "13", 1],
+                   [[plays], "123", 1]]
+
+
+def test_the_row_of_the_track_that_plays_comes_back_where_it_stood():
+    """The list a row shorter, one scrolled to its end moves by a row; a
+    refusal put the row back and left the list where the shorter one ended."""
+    out = _page(r"""async () => {
+      const ROW = 60, SEEN = 120, rows = [1, 2, 3, 4].map(n => ({ track_id: n }));
+      const refused = async (scroll, meanwhile = () => {}) => {
+        const q = { tracks: rows, list: { scrollTop: scroll }, _drawAhead, removeAt,
+                    render() { this.list.scrollTop = Math.min(this.list.scrollTop, this.tracks.length * ROW - SEEN); } };
+        answers = [[409, input.plays]]; q.removeAt(4);
+        const ahead = q.list.scrollTop;
+        meanwhile(q.list);
+        await said();
+        return [ahead, q.list.scrollTop, q.tracks === rows];
+      };
+      window.fetchPlaylist = () => {};
+      return [await refused(120), await refused(20), await refused(120, list => { list.scrollTop = 10; })];
+    }""", _method("async removeAt(index)"), _method("_drawAhead(tracks)"),
+                plays={"reason": "playing", "message": str(SlotPlays())})
+    assert out == [[60, 120, True], [20, 20, True], [60, 10, True]]
 
 
 def test_a_wish_from_the_registry_the_node_refuses_says_why():
@@ -832,7 +858,7 @@ def test_no_press_throws_the_nodes_answer_away():
 
 def test_the_queue_goes_back_unless_the_nodes_own_word_came():
     out = _page(r"""async () => {
-      const queue = () => ({ tracks: [1, 2, 3].map(n => ({ track_id: n })), drawn: [],
+      const queue = () => ({ tracks: [1, 2, 3].map(n => ({ track_id: n })), list: {}, drawn: [],
                              render() { this.drawn.push(this.tracks.map(t => t.track_id).join('')); }, _drawAhead, commitReorder, removeAt });
       const out = {};
       let q = queue(); q.commitReorder(0, 2); out.order = [await said(), q.drawn];

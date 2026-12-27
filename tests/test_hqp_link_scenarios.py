@@ -91,7 +91,7 @@ from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
 from playback import manager as manager_mod  # noqa: E402
-from playback.base import OutputRefused  # noqa: E402
+from playback.base import OutputRefused, SlotPlays  # noqa: E402
 from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback.manager import OutputDown, PlaybackManager, QueueRefused  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
@@ -272,8 +272,9 @@ class World:
         self.batches: list = []
         self.removed: set = set()       # id() of the items people removed
         # By the URI HQPlayer was handed a removed slot as, the slots before
-        # it as it went: a removal that plays out stands behind the last of
-        # them still queued (_out_want)
+        # it as it went: one HQPlayer moved on to by itself, no status saying
+        # so yet, while its playlist was no mirror plays out behind the last
+        # of them still queued (_out_want)
         self.removed_heads: dict = {}
         self.refused: set = set()       # the paths an HQPlayer was made to refuse for good
         self.mgr: Optional[PlaybackManager] = None
@@ -808,7 +809,8 @@ class World:
     def removal_burst(self) -> None:
         """B-502's shape, the owner's on the master: two or three threads at
         once — a person's quick taps on the sheet over several connections —
-        removing the slot HQPlayer plays as the sheet last showed it, slots
+        removing the slot HQPlayer plays as the sheet last showed it, which
+        stays (SlotPlays) unless HQPlayer went on from it since, slots
         before it (HQPlayer's place for the entry it reads moves) and after
         it, appending tracks, with a pause, a play or a tap on the playing
         row among them; then, now and then, the pause, the tap on the row
@@ -1097,7 +1099,7 @@ class World:
             self._refused(name, n, e)
         except (ConnectionError, OSError) as e:
             self.rec("step-refused", step=n, why=f"{type(e).__name__}: {e}")
-        except OutputRefused as e:
+        except (OutputRefused, SlotPlays) as e:
             self.rec("step-refused", step=n, why=str(e))
         except Exception:
             self.unexpected.append(f"{name}: {traceback.format_exc()}")

@@ -1436,6 +1436,16 @@ took to make a key cost minutes without the node waiting for it:
   password as typed, so a "й" composed or not was two keys.
 - **No version kept**: a key with no account file was made anew (the
   owner's word — only test nodes existed).
+- **A key that never existed is no identity to protect (2026-12-27, B-702,
+  the owner's decision).** A restart in the key's minutes left an account
+  only its password could finish; lost, the way out was `remove --data`, the
+  library with it. The account is begun anew instead, by the setup code. What
+  makes that safe is the order of two writes: `pubkey` before the key, so
+  "never existed" errs closed at a stop between them (median 1.5 ms on ext4,
+  measured), and one lock for "lay the key beside this account" and "replace
+  the account". The derivation under way cannot be stopped — one C call of
+  minutes — so its key finds no account and is dropped, and the next one
+  starts when it ends.
 
 ### Account & chat (P4)
 
@@ -2362,7 +2372,8 @@ user brings.
 - **A fresh node's account needs its setup code (2026-11-05)**: whoever
   reached an account-less node's port first could create one and own the
   node. A one-time code goes to the log and to `setup_code.txt` in the
-  identity folder. Not a loopback rule: in Docker every request comes from
+  identity folder; since 2026-12-27 it lives until the account's key does and
+  begins an account without one anew (B-702). Not a loopback rule: in Docker every request comes from
   the bridge gateway.
 - **Wrong passwords shut the login door for a while (2026-11-05)**: past
   five in a row a delay doubling to 15 min, one count for the node (behind
@@ -5264,6 +5275,16 @@ finished callback, and nothing watched the count of frames it took.
   one leaves what took its place, from its top. A Play, and on DLNA a landed
   stream the queue had gone on to, may come before the edit's word: each looks at
   the queue itself (2026-12-27).
+- **The track that plays stays in the queue (2026-12-27, QUEUE-NOW-1).** The
+  queue's page drew no × on it, and the server took it all the same: from a list
+  drawn a moment before, or another browser's. HQPlayer and DLNA then played it
+  to its end at no slot; the browser and the built-in player skipped at once, and
+  after the queue's last track began the one before it from the top. The owner's
+  rule, for every output: it is not removed; who does not want it presses Next.
+  The manager judges it — the slot, never the track — by the item the status
+  names, playing, paused or being opened, or by the start on its way; HQPlayer is
+  read once more in the removal's own sequence. A stopped slot goes, and Play
+  starts what took its place.
 - **`SetThreadExecutionState` is per-thread and dies with its thread.** The
   Windows sleep inhibition (`utils.keep_awake`) therefore parks a dedicated
   thread for the length of the hold; firing it from whichever worker called

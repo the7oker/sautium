@@ -658,17 +658,20 @@ def notify_identity_subscribers() -> None:
 
 
 def identity_event() -> Dict[str, Any]:
-    """This node's identity as the worker last published it, for the page:
-    its status and detail, the lottery's progress, and whether the account's
+    """This node's identity as the worker, or the making of its key before
+    it (device_auth._publish_birth, _say_key_made), last published it:
+    its status and detail, the lottery's progress, the time its key takes
+    while one is being made (`expected_s`), and whether the account's
     email is verified — the other way to an identity, offered beside a proof
-    that is still being mined or waits for memory. No status while no
-    worker ever published (no account yet, P2P off). `support_known`: what a
+    that is still being mined or waits for memory. No status while
+    nothing was ever published (no account yet). `support_known`: what a
     node with no identity can still reach (routers.p2p.support_known)."""
     from routers.p2p import support_known
     state = _read("p2p.identity") or {}
     row = db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
     return {"status": state.get("status"), "detail": state.get("detail"),
             "attempts": state.get("attempts"), "p_done": state.get("p_done"),
+            "expected_s": state.get("expected_s"),
             "email_verified": bool(row and row.get("email_verified")),
             "support_known": support_known()}
 

@@ -1299,7 +1299,9 @@ class BrowserBackend(PlayerBackend):
             # stands in it).
             self._push(self._list())
             return
-        # The playing item itself is gone from the queue.
+        # The playing item itself is gone from the queue: a removal takes none
+        # that plays (SlotPlays), but the tab may move on to the one it takes
+        # between its look and its commit.
         if self._state != "stopped":
             if snapshot:
                 self._start_at(min(self._index, len(snapshot)),
@@ -1307,8 +1309,8 @@ class BrowserBackend(PlayerBackend):
             else:
                 self.stop()
             return
-        if self._holds_spot:
-            # The spot went with its track: Play starts what took its place
+        if self._current is not None:
+            # Play starts what took its place, a spot gone with its track
             self._holds_spot = self._away = False
             self._index = min(self._index, len(snapshot))
             self._current = self._queue.item_at(self._index)

@@ -18,7 +18,7 @@ from typing import Callable, Optional
 
 import customtkinter as ctk
 
-from desktop import console_command, node_identity
+from desktop import console_command, node_identity, setup_words
 from desktop.api_client import BackendAPIClient
 from desktop.config_manager import SettingsError, save_config
 from desktop.utils import NOT_A_PORT, read_port
@@ -211,9 +211,14 @@ class SettingsDialog(ctk.CTkToplevel):
                       fg_color="transparent", border_width=1).pack(side="left", padx=(0, 6))
         ctk.CTkButton(row, text="Import identity…", width=170, command=self._import_identity,
                       fg_color="transparent", border_width=1).pack(side="left")
-        self._hint(tab, (
-            "This node's key, its certificate and the keys it retired, in one file: on another "
-            "machine it is this node — its friends, its chat, its name."))
+        if node_identity.key_never_existed(node_identity._identity_dir()):
+            ctk.CTkButton(row, text="Start over…", width=110, command=self._begin_anew,
+                          fg_color="transparent", border_width=1).pack(side="left", padx=(6, 0))
+            self._hint(tab, setup_words.ANEW_LOST)
+        else:
+            self._hint(tab, (
+                "This node's key, its certificate and the keys it retired, in one file: on another "
+                "machine it is this node — its friends, its chat, its name."))
 
         self._states = dict((self.backup_state() or {}) if self.backup_state else {})
         self._render_rows()
@@ -388,6 +393,11 @@ class SettingsDialog(ctk.CTkToplevel):
     def _import_identity(self):
         if self.identity_ops:
             IdentityImportDialog(self, ops=self.identity_ops, on_placed=self.destroy)
+
+    def _begin_anew(self):
+        if self.identity_ops:
+            self.destroy()
+            self.identity_ops["begin_anew"]()
 
     def _save(self):
         """Persist port changes and notify the parent launcher (which restarts
@@ -771,6 +781,155 @@ class IdentityExportDialog(ctk.CTkToplevel):
                 self._go.configure(state="disabled")
                 self._close.configure(state="normal", text="Close")
         self._ui_call(show)
+
+
+class AccountAnewDialog(ctk.CTkToplevel):
+    """The account begun anew (LauncherApp.begin_anew): the password of one
+    whose key has never existed is lost, and another takes its place
+    (node_identity.begin_account_anew). What stays and what goes is said
+    before the press. The form replaces `account` alone: a key of it that
+    lands meanwhile, or another account in its place, changes nothing, and
+    the form says which. `named`: the database names an
+    identity as this node's, so the pair typed brings that one back whatever
+    its password, and another is the owner's question once its key is made
+    (LauncherApp._ask_another)."""
+
+    def __init__(self, parent, *, account: dict, named: bool, ui_call: Callable, on_begun: Callable):
+        from desktop import password_strength
+        super().__init__(parent)
+        self.title(setup_words.ANEW_TITLE)
+        self.geometry("560x640")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self._account, self._named, self._ui_call, self._on_begun = account, named, ui_call, on_begun
+        username = account["username"]
+        self._offer = password_strength.phrase_offer()
+        self._busy = False
+
+        ctk.CTkLabel(self, text=setup_words.ANEW_TITLE, font=ctk.CTkFont(size=18, weight="bold")).pack(
+            pady=(16, 6))
+        for text in (setup_words.ANEW_WHY.format(username=username), setup_words.ANEW_STAYS, setup_words.ANEW_GOES):
+            self._line(text)
+        if named:
+            self._line(setup_words.ANEW_NAMED, _AMBER)
+
+        self._line("Nickname", pady=(10, 0))
+        self._user = ctk.CTkEntry(self, width=510)
+        self._user.insert(0, username)
+        self._user.pack(padx=24, pady=(2, 0))
+        self._line("Password", pady=(8, 0))
+        if not named:
+            offer = ctk.CTkFrame(self, fg_color="transparent")
+            offer.pack(fill="x", padx=24)
+            self._phrase = ctk.CTkLabel(offer, text=self._offer["phrase"], anchor="w",
+                                        font=ctk.CTkFont(family="Courier", size=14, weight="bold"))
+            self._phrase.pack(side="left", fill="x", expand=True)
+            ctk.CTkButton(offer, text="Use it", width=60, command=self._use_phrase,
+                          fg_color="transparent", border_width=1).pack(side="right")
+            ctk.CTkButton(offer, text="Another", width=70, command=self._another,
+                          fg_color="transparent", border_width=1).pack(side="right", padx=(0, 4))
+        self._pass, self._pass2 = (ctk.CTkEntry(self, width=510, show="*", placeholder_text=hint)
+                                   for hint in ("password", "the same password again"))
+        for field in (self._pass, self._pass2):
+            field.pack(padx=24, pady=(4, 0))
+        self._pass.bind("<KeyRelease>", lambda _e: self._measure())
+        self._meter = self._line("", pady=(4, 0))
+        self._keep = ctk.BooleanVar(value=False)
+        self._keep_box = ctk.CTkCheckBox(self, text="I understand, keep it", variable=self._keep)
+        self._status = self._line("", pady=(4, 0))
+
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(fill="x", padx=24, pady=(4, 14), side="bottom")
+        self._go = ctk.CTkButton(btns, text="Start over", width=130, command=self._submit)
+        self._go.pack(side="right")
+        self._close = ctk.CTkButton(btns, text="Cancel", width=100, command=self.destroy,
+                                    fg_color="transparent", border_width=1)
+        self._close.pack(side="right", padx=(0, 8))
+        self._measure()
+
+    def _line(self, text: str, color=("gray10", "gray90"), pady=(0, 6)):
+        label = ctk.CTkLabel(self, text=text, text_color=color, anchor="w", justify="left", wraplength=510)
+        label.pack(padx=24, anchor="w", pady=pady)
+        return label
+
+    def _another(self):
+        from desktop import password_strength
+        self._offer = password_strength.phrase_offer()
+        self._phrase.configure(text=self._offer["phrase"])
+
+    def _use_phrase(self):
+        for field in (self._pass, self._pass2):
+            field.delete(0, "end")
+            field.insert(0, self._offer["phrase"])
+            field.configure(show="")
+        self._measure()
+
+    def _measure(self) -> Optional[dict]:
+        """The password's time and the door's word on it; the verdict, None
+        where there is none to give (no password, an identity brought back)."""
+        from desktop import password_strength
+        text = self._pass.get()
+        v = (password_strength.verdict(text, (self._user.get().strip(),))
+             if text and not self._named else None)
+        if v is None:
+            self._meter.configure(text="" if text else setup_words.RANDOM_KEY, text_color=_AMBER)
+        elif text == self._offer["phrase"]:
+            self._meter.configure(text=self._offer["meter"], text_color="gray")
+        else:
+            self._meter.configure(text=v["measured"], text_color={"refused": _RED, "word": _AMBER}.get(
+                v["zone"], "gray"))
+        if v is not None and v["zone"] == "word":
+            self._keep_box.pack(padx=24, anchor="w", after=self._meter)
+        else:
+            self._keep.set(False)
+            self._keep_box.pack_forget()
+        return v
+
+    def _submit(self):
+        if self._busy:
+            return
+        username, password = self._user.get().strip(), self._pass.get()
+        v = self._measure()
+        try:
+            if self._named:
+                node_identity.validate_username(username)
+            else:
+                node_identity.validate_new_username(username)
+            if password != self._pass2.get():
+                raise ValueError("The two passwords are not the same.")
+            if v is not None and (v["zone"] == "refused" or (v["zone"] == "word" and not self._keep.get())):
+                raise ValueError(v["door"] + (" Tick “I understand, keep it” to keep it, or choose another."
+                                              if v["zone"] == "word" else " Use the phrase above, or another."))
+        except ValueError as e:
+            self._status.configure(text=str(e), text_color=_RED)
+            return
+        self._busy = True
+        self._go.configure(state="disabled")
+        threading.Thread(target=self._begin, args=(username, password, self._keep.get()), daemon=True,
+                         name="account-anew").start()
+
+    def _begin(self, username: str, password: str, keep: bool):
+        account = {**node_identity.new_account(username, password, source="wizard", anonymous=not password),
+                   "kept": keep}
+        try:
+            node_identity.begin_account_anew(node_identity._identity_dir(), account, self._account["account_id"])
+        except (node_identity.KeyExists, node_identity.AccountReplaced, OSError) as e:
+            words = str(e) if isinstance(e, OSError) else setup_words.anew_refused(e, self._account["username"])
+            logger.warning("The account was not started over: %s", words)
+            self._ui_call(lambda: self.winfo_exists() and self._refused(words))
+            return
+        logger.warning("The account was started over at the launcher's window, its key never made")
+
+        def begun():
+            if self.winfo_exists():
+                self.destroy()
+            self._on_begun(account, password)
+        self._ui_call(begun)
+
+    def _refused(self, words: str):
+        self._status.configure(text=words, text_color=_RED)
+        self._close.configure(text="Close")
 
 
 class IdentityImportDialog(ctk.CTkToplevel):

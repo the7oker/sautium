@@ -2593,11 +2593,11 @@ def test_p7_the_refusal_of_roons_track_is_said_beside_the_spot_in_the_nodes_word
 
 
 def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, monkeypatch):
-    """The node removed the slot it played (a tail mirror, as any removal of
-    the playing slot leaves) and plays on; Roon takes over with a stream
-    HQPlayer refuses (F7): an entry of another controller's makes the
-    playlist drift, never a tail that holds — so Next there takes HQPlayer
-    back (L11), never only moves the spot."""
+    """HQPlayer holds an entry of its own before the one it plays (a tail
+    mirror); Roon takes over with a stream HQPlayer refuses (F7): an entry
+    of another controller's makes the playlist drift, never a tail that
+    holds — so Next there takes HQPlayer back (L11), never only moves the
+    spot."""
     fake.raw_streams = "uri"
     roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _idle_node(fake, monkeypatch, n=4)
@@ -2605,7 +2605,10 @@ def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, m
         assert b.select(2)
         assert _wait(lambda: mgr._latest_status.get("track_index") == 2
                      and (mgr._latest_status.get("position") or 0) >= 3, timeout=10)
-        assert mgr.remove(2, "track-2") is True
+        with fake._lock:
+            fake.playlist.insert(1, "file:///E:/Music/X/09.flac")
+            fake.track += 1
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
         assert _wait(lambda: b._mirror == "tail", timeout=5), b._mirror
         fake.end_now()
         assert _wait(lambda: mgr._latest_status.get("track_id") == "track-3"
@@ -2789,6 +2792,12 @@ def _an_owed_add(fake, mgr, b, monkeypatch) -> threading.Event:
     return go
 
 
+def _stopped_by_him(mgr, b):
+    """The track that plays stays in the queue: stopped, every slot may go."""
+    assert b.stop()
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped", 10)
+
+
 @pytest.mark.parametrize("emptied", [False, True])
 def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, listens, monkeypatch, emptied):
     """P1's binding with no reconnect at all (review round 2 of the answers):
@@ -2804,6 +2813,7 @@ def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, list
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
         if emptied:
+            _stopped_by_him(mgr, b)
             while mgr.queue.snapshot():
                 assert mgr.remove(1)
         n = _mark(fake, roon)
@@ -2839,6 +2849,7 @@ def test_p1_an_owed_add_that_is_all_the_queue_holds_sends_roons_playlist_nothing
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
+        _stopped_by_him(mgr, b)
         for _ in range(3):
             assert mgr.remove(1)
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-9"]
