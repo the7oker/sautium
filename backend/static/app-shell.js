@@ -275,6 +275,8 @@
   }
   function unreachableCopy(err, notFound) {
     if (err && err.status === 404) return notFound;
+    // The page under the sign-in's own dialog (auth.js, showLoginGate)
+    if (err && err.status === 401) return unansweredWords('This browser is not signed in.');
     if (err && err.status) return `The node answered with an error (HTTP ${err.status}).`;
     return unansweredWords('The node is not answering right now — reconnecting…');
   }
