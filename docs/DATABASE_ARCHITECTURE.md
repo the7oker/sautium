@@ -797,8 +797,8 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   card gets the one it should have had, as an artist's rename always gave it.
   The settle does it for the copies it settled, in its transaction, and the
   residue tier for the albums it binds: a card with MusicBrainz's group, under
-  one artist who is somebody (no special-purpose one), its id made with a
-  copy's tag; into the row of that id where it is of the same group
+  one artist who is somebody (no special-purpose one), whose id is not the one
+  its title and he make; into the row of that id where it is of the same group
   (`_update_album_uuid`: copies, evenings, genres, descriptions, a rating
   where the row has none, else the row's own stays and the log says both),
   else as that id. An owned album's artists are its files'
@@ -810,11 +810,13 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   is found by the tag's id, unless the copies of that tag have gone to the
   other row already: it follows. Untouched: loose tracks, an album of several
   first artists, a row another node gave, a pick. The artists of the files are
-  due once more, so that the deal of names sees the joined card. What names an
+  due once more, so that the deal of names sees the joined card; and so are
+  those of a card the settle's reading of the credit puts under another artist
+  (since 2026-12-27), whose cards were dealt without it. What names an
   album by an id it no longer has reads it from the file: the queue's archive
   (`playback.sessions`) and an old backup's evenings
   (`life_merge._ALBUM_FOR`). `db_migrate`'s `album_ids_v1` wakes the artists
-  of the cards that stood so. A card under another member of the collaboration
+  of the cards that stood so, under a second artist no file credits too. A card under another member of the collaboration
   than the pick's artist, and one of another title, stay beside it.
 - **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
   the earlier `demo_plays` row of the two on the survivor; and an A/B
@@ -1064,8 +1066,19 @@ marked what is gone, have the canon deal those albums at once
 (`scanner._deal_again`), and ask before that whether a copy that lost files
 stands whole at an edition by those it has. From the scan that missed it a
 gone file has no say in what its folder is, a compilation or one album
-(`LibraryScanner._missed`): its mark comes only at that scan's end. An album
-all of whose files are gone is as it was. An album's songs are in its order,
+(`LibraryScanner._missed`): its mark comes only at that scan's end. **It goes
+where its copy goes** (`scanner._with_the_gone`, since 2026-12-27): an artist
+or a title put right and the files renamed gave the folder a new copy, and the
+old one, all of it gone, kept the evening, the rating and the "Not this one"
+until the removal took them. A copy no file of the folder is of any more goes
+to the album its songs are on, by the files it has here and by those in the
+place of its gone ones (`card_names.in_its_place`, the discs' own test): half
+of it at least, and three songs or an album of no more than twice as many; a
+single's two by their titles too. A gone disc whose songs are nowhere in the
+folder goes nowhere. Two copies that come to be one keep of each file whether
+it is here (`canon.identity.keep_marks`): the mark of a copy that is away goes
+to its files before they lie beside another's, and off the copy that has files
+here. An album all of whose files are gone is as it was. An album's songs are in its order,
 then the file's own disc number, then the track's, on the page, in the queue
 and in a session kept (`sql_queries.song_order`): two folders of a set whose
 tags both say disc 1 were listed and played 1, 1, 2, 2. A list has a row for a song **on
@@ -1817,13 +1830,16 @@ album's own group within two seconds, and that edition has no place more, takes
 that edition's recordings. Shorter copies prove little (their lengths meet by
 chance), and at three seconds and more the recording the matcher had is the
 nearer one oftener than the edition's. Of several editions that fit: those of
-the files' versions, of the disc's number, then the nearest in lengths, then in
-titles, then the one whose recordings the most releases of the group carry (a
-"clean" edition is as long as the "explicit" one and prints the same; asked song
-by song, 18 of the 28 copies that stand between such editions were a mixture of
-two); the places that editions carried alike answer differently stay the
-matcher's, and so do a song short, a song over, one length off, and a title that
-names another song of the edition. A file that is gone and has another in its
+the files' versions, of the disc's number, then those nearest in length (within
+0.02 s a file of the nearest) where the nearest is the copy's to 0.1 s a file,
+then in titles, then the one whose recordings the most releases of the group
+carry (a "clean" edition is as long as the "explicit" one and prints the same;
+asked song by song, 18 of the 28 copies that stand between such editions were a
+mixture of two). Where none is exact, the nearest says nothing: "Purple Rain",
+half a second a file off the album 466 releases carry, was a third off its
+Dolby Atmos mix. The places that editions carried alike answer differently stay
+the matcher's, and so do a song short, a song over, one length off, and a title
+that names another song of the edition. A file that is gone and has another in its
 place is none of the copy's. It reads files, groups and MusicBrainz's rows,
 never a binding, so no pass undoes another's. The writers of bindings leave
 those files to it (`content.apply_artist`, the track layer), the settle asks it

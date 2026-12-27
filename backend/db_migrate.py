@@ -431,11 +431,12 @@ nobody, so the step run again finds none.
 
 The album ids' step (`album_ids_v1`, 2026-12-26, CANON-WHOLE-1) only wakes,
 once, the artists of the owned albums whose id is still made with the credit
-their tags give, though the canon has them under another artist
-(canon.occurrence.ids_of_a_tag): their pass's settle gives each the id its
-artist makes, into the row that has it already — the release group's phantom, a
-seed pick — where one does (ids_follow_artists). Until then an artist's page
-showed such an album twice, owned and missing. Run again it finds none.
+their tags give, though the canon has them under another artist, alone or
+beside one no file of theirs credits (canon.occurrence.ids_of_a_tag): their
+pass's settle gives each the id its artist makes, into the row that has it
+already — the release group's phantom, a seed pick — where one does
+(ids_follow_artists). Until then an artist's page showed such an album twice,
+owned and missing. Run again it finds none.
 
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
