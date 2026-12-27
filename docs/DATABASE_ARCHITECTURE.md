@@ -1883,6 +1883,15 @@ length, the least id. The other's files keep the recording on their rows.
 
 **A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
 cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
+**Files that part keep their recordings** (`occurrence._move`, since
+2026-12-27, CANON-LOWS-3). One song on two discs that were an album each is one
+track with two recordings; when the discs become one album its files part into
+the song's two places, and each takes the recording it carries along. Only what
+nothing says goes, and the canon binds it anew: a recording that files at two
+positions of the copy carry both, and a binding of the old track that no file
+on it carries. Until then every binding of such a track went with the stamps of
+all its files, and 28 files of 42,589 of one library lost a right one.
+
 file sits on another's album, a compilation's or a guest's song, stays until
 the track layer, which weighs every file of his, says otherwise.
 
