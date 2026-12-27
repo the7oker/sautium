@@ -23,12 +23,16 @@ The rule:
     a release of several;
   - of several: those with the fewest tracks of a version their files are not
     (canon.versions: an instrumental lasts as long as its song), the discs of
-    the copy's own number, those whose lengths are the nearest (WITHIN_S a
-    file), of those the ones that print the most of the copy's titles, and
-    then the one whose recordings the most releases of the group carry: a
-    "clean" and an "explicit" edition are as long and print the same, and the
-    matcher, asked song by song, made such a copy of both. A place editions
-    carried alike answer differently is the matcher's: no coin is tossed;
+    the copy's own number, those as near in length as the nearest (WITHIN_S a
+    file) where that one is the copy's to EXACT_S a file, of those the ones
+    that print the most of the copy's titles, and then the one whose
+    recordings the most releases of the group carry: a "clean" and an
+    "explicit" edition are as long and print the same, and the matcher, asked
+    song by song, made such a copy of both. Of editions none of which is
+    exact the nearest says nothing: "Purple Rain", half a second a file off
+    the album 466 releases carry, a third off its Dolby Atmos mix. A place
+    editions carried alike answer differently is the matcher's: no coin is
+    tossed;
   - and so is a place whose track is of another version than the file, or whose
     file's title names another song of the edition (two files' tags traded).
 
@@ -49,7 +53,11 @@ from canon.occurrence import TRACK_LENGTH_FIT_S
 from db_pool import db_query, transaction
 
 MIN_FILES = 3
-WITHIN_S = 0.1
+# Measured on a real library's 2,070 whole copies (2026-12-27): 1,084 lie
+# within 0.02 s a file of their nearest edition, 121 between that and 0.1; the
+# lengths people typed in, to the second, begin after it
+EXACT_S = 0.1
+WITHIN_S = 0.02
 COPIES_AT_ONCE = 100        # their groups' editions, read for one statement
 _TABLES = ("media_files", "hqp_library_files")
 
@@ -134,7 +142,7 @@ its AS (    -- of the editions with the fewest tracks of another version, those 
 best AS (
     SELECT * FROM (SELECT x.*, rank() OVER (PARTITION BY v ORDER BY titled DESC, carried DESC) AS t
                      FROM (SELECT its.*, min(off) OVER (PARTITION BY v) AS least FROM its) x
-                    WHERE off <= least + {WITHIN_S} * n) y WHERE t = 1)
+                    WHERE least > {EXACT_S} * n OR off <= least + {WITHIN_S} * n) y WHERE t = 1)
 SELECT p.v AS copy, (SELECT album_id::text FROM album_variants WHERE id = p.v) AS album, p.tbl, p.id, p.track_id::text AS track, min(p.recording::text) AS recording
   FROM best b JOIN p ON p.v = b.v AND p.rel = b.rel AND p.med IS NOT DISTINCT FROM b.med
  GROUP BY p.v, p.tbl, p.id, p.track_id

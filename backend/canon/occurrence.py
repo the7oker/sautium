@@ -1566,21 +1566,35 @@ def _given(a: str) -> str:
     return f"({AUTHORED_ELSEWHERE.format(a=a)} OR EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = {a}.id))"
 
 
-# The albums (all, or those of `:copies`) that are under one artist, their
-# group (the evidence's, not the AI canon's) and what their copies' tags call
-# him. No given one, and none of a special-purpose artist (Various Artists),
-# who is nobody.
-_CREDITED_ALBUMS_SQL = """
+# The primary artists the files of the albums' copies credit
+_CREDITED = """
+    SELECT DISTINCT v.album_id, ta.artist_id FROM album_variants v
+      JOIN owned_files f ON f.album_variant_id = v.id
+      JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'"""
+
+# A primary artist (aa) of an album (a) whose files credit another of its, and not him
+_OF_NO_FILE = """(NOT EXISTS (SELECT 1 FROM credited c WHERE c.album_id = a.id AND c.artist_id = aa.artist_id)
+                  AND EXISTS (SELECT 1 FROM album_artists o JOIN credited c USING (album_id, artist_id)
+                               WHERE o.album_id = a.id AND o.role = 'primary'))"""
+
+# The albums (all, or those of `:copies`) that are under one artist, those of
+# no file left out (_artists_of_files takes them off), their group (the
+# evidence's, not the AI canon's) and what their copies' tags call him. No
+# given one, and none of a special-purpose artist (Various Artists), who is
+# nobody.
+_CREDITED_ALBUMS_SQL = f"""
+    WITH its AS MATERIALIZED (
+        SELECT DISTINCT album_id FROM album_variants
+         WHERE CAST(:copies AS int[]) IS NULL OR id = ANY(CAST(:copies AS int[]))),
+    credited AS MATERIALIZED ({_CREDITED} WHERE v.album_id IN (SELECT album_id FROM its))
     SELECT a.id::text AS album, a.title, min(ar.name) AS name,
            CASE WHEN a.mb_match_confidence IS DISTINCT FROM 'ai' THEN a.musicbrainz_id::text END AS grp,
            ARRAY(SELECT DISTINCT v.raw_artist FROM album_variants v
                   WHERE v.album_id = a.id AND v.raw_artist IS NOT NULL) AS tags
       FROM albums a
-      JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
+      JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary' AND NOT {_OF_NO_FILE}
       JOIN artists ar ON ar.id = aa.artist_id
-     WHERE a.id IN (SELECT album_id FROM album_variants
-                     WHERE CAST(:copies AS int[]) IS NULL OR id = ANY(CAST(:copies AS int[])))
-       AND NOT a.loose AND NOT {given}
+     WHERE a.id IN (SELECT album_id FROM its) AND NOT a.loose AND NOT {{given}}
      GROUP BY a.id
     HAVING count(*) = 1 AND NOT bool_or(EXISTS (SELECT 1 FROM artist_mbids am
                                 WHERE am.artist_id = ar.id AND am.mbid = ANY(CAST(:nobody AS uuid[]))))
@@ -1638,17 +1652,10 @@ def _artists_of_files(db: Session, albums: Sequence[str]) -> List[str]:
     id to every pick (card_names._BY_ARTIST dealt it a name's id of his).
     Never a given album's."""
     return sorted(set(db.execute(text(f"""
-        WITH credited AS (
-            SELECT DISTINCT v.album_id, ta.artist_id FROM album_variants v
-              JOIN owned_files f ON f.album_variant_id = v.id
-              JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
-             WHERE v.album_id = ANY(CAST(:albums AS uuid[])))
+        WITH credited AS ({_CREDITED} WHERE v.album_id = ANY(CAST(:albums AS uuid[])))
         DELETE FROM album_artists aa USING albums a
          WHERE a.id = aa.album_id AND a.id = ANY(CAST(:albums AS uuid[])) AND aa.role = 'primary'
-           AND NOT a.loose AND NOT {_given("a")}
-           AND NOT EXISTS (SELECT 1 FROM credited c WHERE c.album_id = a.id AND c.artist_id = aa.artist_id)
-           AND EXISTS (SELECT 1 FROM album_artists o JOIN credited c USING (album_id, artist_id)
-                        WHERE o.album_id = a.id AND o.role = 'primary')
+           AND NOT a.loose AND NOT {_given("a")} AND {_OF_NO_FILE}
         RETURNING aa.album_id::text"""), {"albums": list(albums)}).scalars()))
 
 

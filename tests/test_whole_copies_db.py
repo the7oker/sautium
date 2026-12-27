@@ -135,7 +135,25 @@ def test_of_two_editions_alike_the_one_most_releases_carry(node):  # noqa: F811
 
 
 def test_the_edition_that_prints_the_copys_titles_of_two_as_long(node):  # noqa: F811
-    _group(node, [_edition("cd", Harbour="Harbor", TinRoof="Roof of Tin")], [_edition("lp", by=.05)])
+    _group(node, [_edition("cd", Harbour="Harbor", TinRoof="Roof of Tin")], [_edition("lp", by=.01)])
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == ["lp"] * 5
+
+
+@pytest.mark.parametrize("off, of", ((.5, "cd"), (.09, "lp")), ids=("none is exact", "the nearest is"))
+def test_the_nearest_edition_is_the_copys_only_where_it_is_exactly_near(node, off, of):  # noqa: F811
+    """"Purple Rain" (READ-CANON-WHOLE-1, finding 3): half a second a file off
+    the album every shop sold, a third off its Dolby Atmos mix."""
+    _group(node, [_edition("cd", by=.5)], [_edition("cd", by=.5)], [_edition("lp", by=.35 if off == .5 else off)])
+    node.bring(BAND, ALBUM, SONGS)
+    node.canon()
+    assert _bound(node) == [of] * 5
+
+
+def test_a_clean_rip_beside_an_explicit_edition_almost_as_long_is_clean(node):  # noqa: F811
+    """Two releases to one carry the others, a tenth of a second a file longer."""
+    _group(node, [_edition("lp")], [_edition("cd", by=.08)], [_edition("cd", by=.08)])
     node.bring(BAND, ALBUM, SONGS)
     node.canon()
     assert _bound(node) == ["lp"] * 5

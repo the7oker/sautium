@@ -302,6 +302,9 @@ def test_a_card_whose_artist_or_record_is_not_settled_stays_as_it_is(node, case)
     cur, card = node.cur, _id(TAG)
     from uuid_utils import artist_uuid
     cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s", (str(artist_uuid(LEAD)), card))
+    cur.execute("DELETE FROM track_artists WHERE track_id IN (SELECT track_id FROM media_files) AND role = 'primary'")
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) SELECT DISTINCT track_id, %s::uuid, 'primary'::credit_role FROM media_files",
+                (str(artist_uuid(LEAD)),))
     if case != "no group beside a phantom":
         cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' WHERE id = %s", (GROUP, card))
     with database.SessionLocal() as db:
@@ -315,6 +318,10 @@ def test_a_card_whose_artist_or_record_is_not_settled_stays_as_it_is(node, case)
     elif case == "two first artists":
         cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
                     (card, str(artist_uuid(OTHERS[0]))))
+        with database.SessionLocal() as db:     # whom no file credits: the settle takes him off
+            assert ids_of_a_tag(db) == [(card, _id(LEAD))]
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) SELECT min(track_id::text)::uuid, %s, 'primary' FROM media_files",
+                    (str(artist_uuid(OTHERS[0])),))
     elif case == "the AI canon's group":
         cur.execute("UPDATE albums SET mb_match_confidence = 'ai' WHERE id = %s", (card,))
     else:
@@ -429,10 +436,13 @@ def _left_out_of_a_share(node) -> set:  # noqa: F811
     return names.misnamed()["albums"]
 
 
-def test_the_start_step_wakes_the_artists_of_such_cards_once(node):  # noqa: F811
+@pytest.mark.parametrize("second", (False, True), ids=("under one artist", "and under a second no file credits"))
+def test_the_start_step_wakes_the_artists_of_such_cards_once(node, second):  # noqa: F811
     """A node whose canon ran before: the card under its artist, the id the
     tag's, which a share's reader takes for a wrong one. The step only wakes;
-    the pass gives the id, and the step run again finds none."""
+    the pass gives the id, and the step run again finds none. A second artist
+    of the card whom no file credits is no reason to leave it: the pass takes
+    him off (READ-CANON-WHOLE-1, finding 5)."""
     import db_migrate
     from uuid_utils import artist_uuid
     _catalogue(node)
@@ -445,6 +455,9 @@ def test_the_start_step_wakes_the_artists_of_such_cards_once(node):  # noqa: F81
         mp.setattr(occurrence, "ids_follow_artists", lambda db, copies: (0, set()))
         _rest(node)
     assert (album, 1) not in [c[:2] for c in _cards(node)]
+    if second:
+        node.cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                         (_id(TAG), str(artist_uuid(OTHERS[0]))))
     assert _left_out_of_a_share(node) == {_id(TAG)}
     assert db_migrate._wake_under_a_tags_id(node.cur.connection) == {"albums": 1, "artists": 1}
     node.cur.execute("SELECT id::text AS id FROM artists WHERE last_mb_sync IS NULL AND id = %s", (str(artist_uuid(LEAD)),))
