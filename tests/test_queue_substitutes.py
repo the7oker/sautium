@@ -15,6 +15,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 pytest.importorskip("sqlalchemy")
+from playback.base import SlotPlays   # noqa: E402
 from playback.queue import CanonicalQueue, QueueItem   # noqa: E402
 from streaming.base import (FetchedAudio, ProviderManifest, Refused,  # noqa: E402
                             StreamProvider, TrackQuery)
@@ -407,17 +408,20 @@ def test_a_browser_start_waiting_on_its_stream_follows_its_slot_through_queue_ed
     monkeypatch.setattr(b, "_push", pushed.append)
     first = _track(1)
     first.play = {"kind": "pending"}
-    mgr.queue.replace([_file(9), first])
-    assert b._start_at(1, play=True) and b._start_at(2, play=True)
-    assert (b._state, b._pending_play_index) == ("loading", 2)
+    mgr.queue.replace([_file(8), _file(9), first])
+    assert b._start_at(2, play=True) and b._start_at(3, play=True)
+    assert (b._state, b._pending_play_index) == ("loading", 3)
     mgr.append([_file(10)])                   # "Add to end" while it waits
-    assert (b._state, b._pending_play_index) == ("loading", 2)
+    assert (b._state, b._pending_play_index) == ("loading", 3)
     assert mgr.remove(1)                      # a removal before it
-    assert (b._index, b._pending_play_index) == (1, 1)
+    assert (b._index, b._pending_play_index) == (2, 2)
+    for slot in (1, 2):                       # the track that sounds, the one that waits
+        with pytest.raises(SlotPlays):
+            mgr.remove(slot)
     mgr.queue.swap_play(first, first.play, {"kind": "proxy", "token": "t", "lane": True})
-    b.slot_ready(1)
+    b.slot_ready(2)
     loads = [d for d in pushed if d.get("cmd") == "load"]
-    assert loads and loads[-1]["play"] is True and loads[-1]["queue_index"] == 1
+    assert loads and loads[-1]["play"] is True and loads[-1]["queue_index"] == 2
 
 
 def test_with_streaming_off_a_streamed_slot_says_so_and_comes_back_when_it_is_up(lane, monkeypatch):
@@ -507,8 +511,8 @@ def test_a_browser_wait_whose_slot_landed_as_an_edit_went_starts_and_holds_no_wa
     monkeypatch.setattr(b, "_push", lambda d: None)
     first = _track(1)
     first.play = {"kind": "pending"}
-    mgr.queue.replace([_file(9), first])
-    assert b._start_at(1, play=True) and b._start_at(2, play=True)
+    mgr.queue.replace([_file(8), _file(9), first])
+    assert b._start_at(2, play=True) and b._start_at(3, play=True)
     mgr.queue.swap_play(first, first.play, {"kind": "proxy", "token": "t", "lane": True})
     assert mgr.remove(1)                  # the edit goes before the lane's word
-    assert (b._index, b._pending_play_index, b._state) == (1, None, "playing")
+    assert (b._index, b._pending_play_index, b._state) == (2, None, "playing")

@@ -226,6 +226,9 @@ class Engine:
         # The start waits: the slot's stream is on its way
         # (playback.substitute); slot_ready sends it on.
         self._waits = False
+        # The track being opened: the status still names the one before it
+        # until this one sounds, or the start comes to nothing
+        self.opens: Optional[QueueItem] = None
         # The spot is of a playback its card ended, or whose card did not
         # open: what the status says of it besides — the event of a card that
         # went; nothing of a refusal, said as `error`.
@@ -404,7 +407,7 @@ class Engine:
             if not 1 <= index <= len(order):
                 self._set_state("stopped")
                 return
-            item = order[index - 1]
+            self.opens = item = order[index - 1]
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
                 # waits on the slot, slot_ready sends it on — walked past, an
@@ -964,6 +967,7 @@ class Engine:
         if error:
             logger.error("local playback: %s", error)
         self._emit_status()
+        self.opens = None
 
     def _emit_status(self) -> None:
         extra = {}

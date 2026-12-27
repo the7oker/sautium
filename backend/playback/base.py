@@ -163,6 +163,15 @@ class OutputRefused(RuntimeError):
     its answer, never a fault of the node's."""
 
 
+class SlotPlays(RuntimeError):
+    """A removal named the queue's slot that plays, is paused or is being
+    started: refused, on every output alike (PlaybackManager.remove; the
+    owner's rule of 2026-12-27) — nothing sent, the queue as it was."""
+
+    def __init__(self):
+        super().__init__("This track is playing. Next skips it.")
+
+
 @dataclass
 class ReorderPlan:
     """A validated /reorder request, precomputed by the endpoint: the
@@ -292,9 +301,9 @@ class PlayerBackend(ABC):
     def start_slot(self) -> Optional[int]:
         """The queue's slot a start on its way goes to — asked for, and not
         read playing yet: the status may still name the one before it. What
-        is queued next goes behind it, and a radio keeps it. None with no
-        such start. Default: none — every other output starts before it
-        answers."""
+        is queued next goes behind it, a radio keeps it, and no removal takes
+        it. None with no such start. Default: none — an output whose status
+        names a start as it begins."""
         return None
 
     @abstractmethod

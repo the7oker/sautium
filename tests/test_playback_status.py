@@ -10,11 +10,13 @@ import time
 import types
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, WalkedPast  # noqa: E402
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, SlotPlays, WalkedPast  # noqa: E402
 from async_upnp_client.exceptions import (  # noqa: E402
     UpnpConnectionError, UpnpConnectionTimeoutError)
 from playback.dlna_backend import DlnaBackend, renderer_online  # noqa: E402
@@ -342,6 +344,81 @@ def test_a_queue_edit_while_stopped_keeps_the_outputs_words_on_the_status(monkey
     assert {k for k in said if k in mgr.latest_status} == {"diagnosis"}
     import inspect
     assert "self._emit_idle_status(slots_moved=True)" in inspect.getsource(PlaybackManager.remove)
+
+
+class _Asked(_Stub):
+    """An output that keeps what the queue's removals asked of it."""
+
+    def __init__(self, emit):
+        super().__init__(emit)
+        self.asked = []
+
+    def queue_remove(self, index):
+        self.asked.append(index)
+        return True
+
+
+def _plays(monkeypatch, *ids, slot=2, state="playing"):
+    """A queue of the tracks `ids` and an output that says `state` of `slot`."""
+    mgr = PlaybackManager()
+    monkeypatch.setattr(mgr, "_schedule_persist", lambda: None)
+    monkeypatch.setattr(mgr.lane, "maintain", lambda: None)
+    mgr.queue.replace([QueueItem(track_id=t, media_file_id=n, title=t, artist="A",
+                                 source={"kind": "file", "path": f"/m/{n}.flac", "format": "FLAC"})
+                       for n, t in enumerate(ids, 1)])
+    b = mgr._active = _Asked(mgr._on_backend_status)
+    b._emit(PlaybackStatus(state=state, queue_index=slot, item=mgr.queue.item_at(slot)))
+    return mgr, b
+
+
+@pytest.mark.parametrize("state, goes", [("playing", False), ("paused", False), ("loading", False),
+                                         ("stopped", True)])
+def test_the_slot_that_plays_is_removed_on_no_output(monkeypatch, state, goes):
+    """The owner's rule of 2026-12-27, judged once for every output: nothing
+    is asked of it. It is the slot, never the track: queued twice, the other
+    one goes."""
+    mgr, b = _plays(monkeypatch, "t1", "t2", "t3", "t2", state=state)
+    if not goes:
+        for track_id in ("t2", None):
+            with pytest.raises(SlotPlays):
+                mgr.remove(2, track_id)
+        assert b.asked == [] and len(mgr.queue) == 4
+    assert mgr.remove(4, "t2") and mgr.remove(1, "t1")
+    assert b.asked == [4, 1] and [it.track_id for it in mgr.queue.snapshot()] == ["t2", "t3"]
+    if goes:
+        assert mgr.remove(1, "t2")                  # by the item the status named, not its number
+        return
+    with pytest.raises(SlotPlays):
+        mgr.remove(1, "t2")
+    monkeypatch.setattr(PlaybackManager, "output_info", property(lambda self: {"type": None, "label": None}))
+    mgr._active = None                              # its output let go: nothing plays
+    mgr._latest_status = {"state": "disconnected"}
+    assert mgr.remove(1, "t2")
+
+
+def test_the_x_of_a_list_a_moment_old_takes_no_track_that_plays(monkeypatch):
+    """Two browsers with one queue. A drew its list as slot 1 played, and its
+    × of slot 2 comes as that one plays: 409, and why. B took slot 1 out
+    meanwhile: A's × of slot 3 names a track the slot holds no more — 409 as
+    ever, another answer — and B's new list has the playing track at slot 1."""
+    from fastapi import HTTPException
+    from routers import player
+    mgr, b = _plays(monkeypatch, "t1", "t2", "t3", "t4", slot=1)
+    monkeypatch.setattr(player, "manager", mgr)
+
+    def x(slot, track_id):
+        try:
+            return player.remove(player.RemoveRequest(index=slot, track_id=track_id))
+        except HTTPException as e:
+            return e.status_code, e.detail
+    plays = (409, {"reason": "playing", "message": "This track is playing. Next skips it."})
+    b._emit(PlaybackStatus(state="playing", queue_index=2, item=mgr.queue.item_at(2)))
+    assert x(2, "t2") == plays                                                              # A
+    assert x(1, "t1") == {"ok": True, "index": 1}                                           # B
+    assert x(3, "t3") == (409, "queue changed — refresh and try again")                     # A
+    assert x(1, "t2") == plays                                                              # B
+    assert x(2, "t3") == {"ok": True, "index": 2}
+    assert [it.track_id for it in mgr.queue.snapshot()] == ["t2", "t4"] and b.asked == [1, 2]
 
 
 def test_the_stopped_status_of_a_queue_that_starts_with_a_stream_names_its_track(monkeypatch):

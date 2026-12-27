@@ -111,6 +111,10 @@ class LocalBackend(PlayerBackend):
     def volume_down(self) -> bool:
         return self.set_volume(max(0.0, self._engine.volume - 5.0))
 
+    def start_slot(self) -> Optional[int]:
+        opens = self._engine.opens
+        return self._queue.index_of(opens) if opens is not None else None
+
     def _engine_index(self) -> int:
         # By its track: the engine's number is of the queue as its loop last
         # saw it, and the loop may be busy opening a file. Racy reads — good
