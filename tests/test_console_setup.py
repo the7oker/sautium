@@ -58,6 +58,7 @@ def _load():
 
 setup = _load()
 automount_stale = setup.automount_stale       # the function itself, where a fixture replaces it
+node_running = setup.node_running             # the same
 power_read = setup.power_read
 
 
@@ -700,6 +701,178 @@ def test_a_first_run_makes_a_node_that_picks_its_folder(machine_ready, tmp_path)
     assert setup.held_roots(machine_ready.root / "host" / "compose.roots.yml") == [str(music), setup.AUTOMOUNT_BASE]
     assert machine_ready.ran == ["build", "start", ("screen", "nano")]
     assert setup.load_state()["done"] is True
+
+
+# Compose as far as the setup meets it before the node's first start: every
+# command reads the file first, and a ${NAME:?words} with no value in the
+# environment or .env refuses it — words for words as Compose 2.24 to 5.8 do
+COMPOSE_AS_IT_READS = r"""#!{python}
+import os, re, sys
+from pathlib import Path
+args = sys.argv[1:]
+env = Path(".env")
+lines = env.read_text().splitlines() if env.is_file() else []
+held = dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+named = args[2:3] if args[1:2] == ["-f"] else held["COMPOSE_FILE"].split(":")
+for name, words in re.findall(r"^\s*- \$\{{(\w+):\?([^}}]*)\}}", Path(named[0]).read_text(), re.M):
+    if not os.environ.get(name, held.get(name)):
+        sys.exit("error while interpolating services.backend.volumes.[]: required variable "
+                 f"{{name}} is missing a value: {{words}}")
+Path("asked").write_text(" ".join(args))
+"""
+
+
+@pytest.mark.parametrize("written", [None, "", "MUSIC_LIBRARY_PATH=\n"],
+                         ids=["no .env", "an empty one", ".env.example's own line"])
+def test_the_first_run_asks_what_runs_before_env_names_a_music_folder(machine_ready, monkeypatch, tmp_path, written):
+    """Every new Linux install stopped at "docker compose could not say what
+    runs" from 2026-12-01 to 2026-12-27: the setup asked compose before it
+    had written the line without which compose reads no file, and each test
+    of the whole run had its own answer to that question."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(COMPOSE_AS_IT_READS.format(python=sys.executable))
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.delenv("MUSIC_LIBRARY_PATH", raising=False)
+    root = machine_ready.root
+    shutil.copy(Path(setup.__file__).resolve().parents[1] / setup.COMPOSE_FILE, root)
+    if written is not None:
+        (root / ".env").write_text(written)
+    refused = subprocess.run(["docker", "compose", "-f", setup.COMPOSE_FILE, "ps"], cwd=root, capture_output=True)
+    assert refused.returncode == 1 and b"required variable MUSIC_LIBRARY_PATH" in refused.stderr
+    monkeypatch.setattr(setup, "node_running", node_running)
+    assert setup.main(["--yes"]) == 0
+    assert (root / "asked").read_text() == "compose -f docker-compose.pi.yml ps -q --status running backend"
+    assert machine_ready.ran == ["build", "start", ("screen", "nano")]
+    assert setup.agent.read_env(root / ".env")["MUSIC_LIBRARY_PATH"] == setup.NO_LIBRARY
+
+
+def test_a_first_run_at_a_terminal_asks_where_the_music_is(machine_ready, monkeypatch, tmp_path, capsys):
+    """Named by a second run instead, the folder restarts the node, perhaps
+    in the minutes in which the new account's key is made (2026-12-27)."""
+    music = tmp_path / "My Music"
+    music.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    asked, typed = [], [str(tmp_path / "none"), "~/My Music"]
+
+    def answer(prompt=""):
+        if not prompt.startswith("Where is your music on this machine?"):
+            return ""
+        asked.append(prompt)
+        return typed.pop(0)
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    override = machine_ready.root / "host" / "compose.roots.yml"
+    assert setup.main([]) == 0
+    assert len(asked) == 2 and f"{tmp_path / 'none'}: there is no such folder" in capsys.readouterr().out
+    assert setup.held_roots(override) == [str(music), setup.AUTOMOUNT_BASE]
+    # A node that is set up is asked no more
+    assert setup.main([]) == 0 and len(asked) == 2
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    assert setup.main([]) == 0 and len(asked) == 2
+    # Not with --yes, --music, or nobody at the terminal; Enter alone names none
+    setup.save_state({})
+    assert setup.main(["--yes"]) == 0 and len(asked) == 2
+    setup.save_state({})
+    typed.append("")
+    assert setup.main([]) == 0 and len(asked) == 3
+    assert setup.held_roots(override) == [setup.AUTOMOUNT_BASE]
+    setup.save_state({})
+    assert setup.main(["--music", str(music)]) == 0 and len(asked) == 3
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    setup.save_state({})
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: False, raising=False)
+    assert setup.main([]) == 0 and len(asked) == 3
+
+
+def test_a_folder_behind_a_closed_one_is_not_said_to_be_missing(machine_ready, monkeypatch, tmp_path, capsys):
+    vault = tmp_path / "vault"
+    (vault / "music").mkdir(parents=True)
+    is_dir, access = os.path.isdir, os.access
+    monkeypatch.setattr(setup.os.path, "isdir", lambda p: "vault/" not in str(p) and is_dir(p))
+    monkeypatch.setattr(setup.os, "access", lambda p, mode: str(p) != str(vault) and access(p, mode))
+    assert setup.main(["--music", str(vault / "music"), "--yes"]) == 1
+    said = capsys.readouterr().out
+    assert f"--music {vault / 'music'}: {vault}, on the way to it, does not let this user in" in said
+    assert setup.main(["--music", str(tmp_path / "none"), "--yes"]) == 1
+    said = capsys.readouterr().out
+    assert "there is no such folder" in said and "── " not in said       # before any step is printed
+
+
+def test_a_folder_a_person_mounted_for_themselves_alone_is_refused(checkout, monkeypatch, tmp_path):
+    """rclone's and sshfs's own mounts: the setup took one, and from then on
+    Docker refused to start the node, `./sautium` run again included."""
+    said = {}
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 0, said["mount"], b""))
+    alone = b"rw,nosuid,nodev,relatime,user_id=1000,group_id=1000,default_permissions"
+    for mount, refused in ((b"fuse " + alone, True), (b"fuse.rclone " + alone, True),
+                           (b"fuse.rclone " + alone + b",allow_other", False),
+                           (b"fuseblk ro,user_id=0,group_id=0,allow_other,blksize=4096", False),      # ntfs-3g's
+                           (b"fuse.mergerfs rw,user_id=0,group_id=0", False), (b"ext4 rw,relatime", False), (b"", False)):
+        said["mount"] = mount + b"\n"
+        why = setup.root_refusal(str(tmp_path), checkout)
+        assert (why or "").startswith("it is mounted for this user alone, and Docker may not open it") is refused, mount
+
+
+def test_a_start_a_music_folder_stops_names_the_way_to_start_without_it(checkout, monkeypatch):
+    """The folder may close after it was named: a mount made again another way."""
+    docker = (b"Error response from daemon: invalid mount config for type \"bind\": stat /home/a/cloud music: "
+              b"permission denied\n")
+    monkeypatch.setattr(setup, "backend_container", lambda: "")
+    monkeypatch.setattr(setup.agent, "_through_steps", lambda root, said: False)
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", docker))
+    setup.write_roots(["/home/a/cloud music", setup.AUTOMOUNT_BASE])
+    with pytest.raises(setup.Stop, match="(?s)permission denied\nTo start without that folder: ./sautium roots "
+                                         "--forget '/home/a/cloud music', then ./sautium$"):
+        setup.start()
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    with pytest.raises(setup.Stop, match="Its log: docker compose logs backend$"):
+        setup.start()
+
+
+def test_a_music_folder_closed_to_the_node_is_said_with_the_step_that_opens_it(
+        machine_ready, monkeypatch, tmp_path, capsys):
+    """A NAS's shared folder, open to a group: the person reads it, the node
+    does not (it has none of their groups), and neither the setup nor the
+    folder sheet had a word for it."""
+    music, lists = tmp_path / "shared music", {}
+    music.mkdir()
+    stat_of = os.stat
+
+    def another_groups(path, *args, **kw):
+        found = stat_of(path, *args, **kw)
+        if os.fspath(path) != str(music):
+            return found
+        return types.SimpleNamespace(st_mode=0o40000 | another_groups.mode, st_uid=found.st_uid + 1,
+                                     st_gid=found.st_gid + 1)
+    monkeypatch.setattr(setup.os, "listxattr", lambda path: lists.get(path, []))
+    for mode, closed in ((0o755, False), (0o775, False), (0o750, True), (0o770, True), (0o751, True)):
+        another_groups.mode = mode
+        with monkeypatch.context() as patched:
+            patched.setattr(setup.os, "stat", another_groups)
+            assert setup.closed_to_the_node(str(music)) is closed, oct(mode)
+    assert not setup.closed_to_the_node(str(tmp_path / "gone"))
+    monkeypatch.setattr(setup, "closed_to_the_node",
+                        lambda folder: folder == str(music) and not lists.get(folder))
+    monkeypatch.setattr(setup, "power_allowed", lambda read: True)
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/" + name)
+    uid = os.getuid()
+    assert setup.main(["--music", str(music), "--yes"]) == 0
+    said = capsys.readouterr().out
+    assert "── Let Sautium read your music " in said
+    assert f"    sudo setfacl -R -m u:{uid}:rX,d:u:{uid}:rX '{music}'\n" in said
+    assert f"Music folder {music}: not open to Sautium yet.\n" in said
+    # Offered again by each run until it is open: the folder is held by then
+    assert setup.main(["--yes"]) == 0 and "── Let Sautium read your music " in capsys.readouterr().out
+
+    def paste(prompt=""):
+        lists[str(music)] = ["system.posix_acl_access"]
+        return ""
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", paste)
+    assert setup.main([]) == 0 and f"Music folder {music}: open to Sautium.\n" in capsys.readouterr().out
+    assert setup.main([]) == 0 and "Music folder" not in capsys.readouterr().out
 
 
 def _findmnt(answers):
@@ -3482,6 +3655,34 @@ def test_the_last_screen_says_what_a_nano_node_does(monkeypatch, capsys):
     setup.last_screen(dict(m, swaps=[{"path": "/var/swap", "kind": "file", "medium": "sd_card"}]), "nano")
     assert "This machine's swap is a file on its card (/var/swap)." in capsys.readouterr().out
     assert "passes_on" not in SOURCE
+
+
+def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout, monkeypatch, capsys):
+    """The Web UI offers the folders the setup was told of and cannot ask for
+    one: a first run without --music ended with no word of it."""
+    for name, value in (("own_addresses", lambda: ["192.0.2.10"]), ("setup_code", lambda: None),
+                        ("tailnet_address", lambda: None), ("automount_installed", lambda: False)):
+        monkeypatch.setattr(setup, name, value)
+    m = {"ram_gib": 15.5, "cores": 4, "docker_root_medium": "nvme", "docker_root_free_gb": 50.0, "swaps": []}
+
+    def said():
+        setup.last_screen(m, None)
+        return next((line.strip() for line in capsys.readouterr().out.splitlines() if "Your music" in line), None)
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    assert said() == "Your music     name its folder: ./sautium --music /path/to/your/music"
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    assert said() == "Your music     plug in its disk, or name its folder: ./sautium --music /path/to/your/music"
+    setup.write_roots(["/srv/music", setup.AUTOMOUNT_BASE])
+    assert said() is None
+    # ... and the step that is left, beside the setup code of a node with no account yet
+    monkeypatch.setattr(setup, "setup_code", lambda: "ABCD-EFGH")
+    monkeypatch.setattr(setup, "qr", lambda text: None)
+    assert said() == "Your music     /srv/music   then add it in Sautium: More › Library › Add a folder"
+    monkeypatch.setattr(setup, "setup_code", lambda: None)
+    # An install that reads its music by its .env line has no roots to name
+    setup.write_roots([setup.AUTOMOUNT_BASE])
+    (checkout / ".env").write_text("MUSIC_LIBRARY_PATH=/srv/music\n")
+    assert said() is None
 
 
 def test_the_machine_line_says_an_asked_preset_as_asked():

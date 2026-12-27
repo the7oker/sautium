@@ -212,6 +212,22 @@ def test_a_folders_listing_is_its_real_folders_and_a_count_of_its_music(tree):
             library_root.places(refused)
 
 
+def test_a_folder_that_does_not_open_says_why(tree, monkeypatch):
+    """The page goes back to the places with this sentence: one closed to the
+    node's user was a row that did nothing (2026-12-27)."""
+    with pytest.raises(library_root.Refused, match="^That folder is no longer there"):
+        library_root.places(str(tree.music / "none"))
+
+    def closed(folder):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(library_root, "_subfolders", closed)
+    with pytest.raises(library_root.Refused) as refused:
+        library_root.places(str(tree.music))
+    assert str(refused.value) == (
+        "Sautium may not open that folder: its permissions keep Sautium out. On the machine, run ./sautium in the "
+        "folder Sautium was installed in: it shows the step that lets Sautium in.")
+
+
 def test_the_count_stops_at_its_bound(tree, monkeypatch):
     monkeypatch.setattr(library_root, "COUNT_ENTRIES_MAX", 3)
     counted = library_root.places(str(tree.music))

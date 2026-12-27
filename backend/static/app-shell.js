@@ -25634,6 +25634,15 @@
     return [disk.label || 'USB disk', ...at.slice(disk.path.length).split('/').filter(Boolean)].join(' › ');
   }
 
+  // A folder of the machine's own (a NAS's, a second disk's) is a place only
+  // once the setup was told of it, and no page can tell it: the step, said
+  // under the list of places. null on a node with no such step.
+  function unlistedFolderHtml() {
+    const run = consoleCommandHtml('--music /path/to/your/music');
+    return run && 'Is your music in a folder that is not listed here, or on a disk that does not appear? '
+      + `On the machine that runs Sautium, run ${run}, with the path of that folder: it then appears here.`;
+  }
+
   /* The folder sheet of a node that reads its music under roots (backend
      library_root.py): the places an added folder can start at — each disk
      plugged in, each folder named at setup — then down through folders, and
@@ -25663,6 +25672,7 @@
           <div data-standing style="font-size:calc(12*var(--px));line-height:1.45;color:var(--color-text-muted);" hidden></div>
           <button class="profile-btn primary" data-use hidden>Add this folder</button>
           <div data-msg style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
+          <p data-unlisted style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;" hidden>${unlistedFolderHtml() || ''}</p>
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(12*var(--px));line-height:1.5;">
             Sautium reads the disks listed here and writes to none of them.
           </p>
@@ -25673,9 +25683,11 @@
     const list = overlay.querySelector('[data-list]');
     const use = overlay.querySelector('[data-use]');
     const standingLine = overlay.querySelector('[data-standing]');
+    const unlisted = overlay.querySelector('[data-unlisted]');
     const msg = overlay.querySelector('[data-msg]');
     let at = null;                       // the folder shown, null = the places
     let drawnPlaces = null;              // the places' rows as drawn, null = a folder is shown
+    let why = '';                        // why the folder tapped did not open: said until the next tap
     let seq = 0;
     const row = (label, path, sub) => `
       <button class="manage-tokens-row" type="button" data-path="${escapeProfileHtml(path)}">
@@ -25690,9 +25702,10 @@
         data = await r.json().catch(() => ({}));
         if (mine !== seq) return;
         if (!r.ok) {
-          // A folder that left with its disk: back to the places
-          if (under) return show(null);
-          msg.textContent = typeof data.detail === 'string' ? data.detail : 'Could not read the folders.';
+          const said = typeof data.detail === 'string' ? data.detail : 'Could not read the folders.';
+          // A folder that left with its disk, or keeps the node out: back to the places
+          if (under) { why = said; return show(null); }
+          msg.textContent = said;
           return;
         }
       } catch (err) {
@@ -25700,7 +25713,9 @@
         return;
       }
       at = data.under;
-      msg.textContent = '';
+      msg.textContent = at ? '' : why;
+      msg.style.color = `var(--color-${why ? 'negative' : 'text-dim'})`;
+      unlisted.hidden = !!at || !unlisted.innerHTML;
       if (!at) {
         crumb.textContent = data.places.some(p => p.kind !== 'unread')
           ? 'Where is your music?'
@@ -25733,7 +25748,7 @@
     }
     list.addEventListener('click', e => {
       const btn = e.target.closest('[data-path]');
-      if (btn) show(btn.dataset.path || null);
+      if (btn) { why = ''; show(btn.dataset.path || null); }
     });
     // The Library wakes on the mount table's changes among much else
     // (a scan's progress): only the list of places follows it — a folder's
