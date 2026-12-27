@@ -1053,11 +1053,28 @@ SELECT nt.album_id, nt.total,
   FROM nt"""
 
 
+def _tracks_in_all(discs: dict, total: int) -> bool:
+    """Whether `total` counts a copy's tracks through its discs ("1 of 22" on
+    a disc of 13 beside one of 9) and they are all here: the discs that say
+    it, and any that say no total, hold that many together, each one's
+    numbers in a run from 1 or on from the disc before."""
+    before = 0
+    for _disc, files in sorted(discs.items()):
+        if max((f["track_total"] or 0) for f in files) not in (0, total):
+            continue
+        here = {f["track"] for f in files if f["track"]}
+        if here not in (set(range(1, len(here) + 1)), set(range(before + 1, before + len(here) + 1))):
+            return False
+        before += len(here)
+    return before == total
+
+
 def arriving_albums(album_ids) -> set:
     """The albums whose own files say they are still arriving: a copy —
     with the sibling disc folders it spans (`Album/CD1`, `Album/CD2`) —
     whose files declare positions that are not all here (a track total,
-    `n/N`, a disc total). The canon makes no decision about such an album
+    `n/N`, of the disc's own or counted through the discs, a disc total).
+    The canon makes no decision about such an album
     until the declared positions are here or an explicit scan takes it as
     it is (canonicalize_pending's `take_arriving`): a partial album bound to
     the same-titled single it fills half of, then folded into the owned
@@ -1097,7 +1114,7 @@ def arriving_albums(album_ids) -> set:
         for disc_files in discs.values():
             total = max((f["track_total"] or 0) for f in disc_files)
             present = {f["track"] for f in disc_files}
-            if sum(1 <= t <= total for t in present if t) < total:
+            if sum(1 <= t <= total for t in present if t) < total and not _tracks_in_all(discs, total):
                 out.add(album)
                 break
     return out

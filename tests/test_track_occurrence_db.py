@@ -151,6 +151,63 @@ def test_the_release_splits_the_tracks_minted_before_the_rule(cur, library, scra
         conn.close()
 
 
+@pytest.mark.parametrize("carry, elsewhere, stamps, bound", [
+    # each disc's song is bound to its own recording, and both stay
+    ("ABC", None, "ABC", {"A": 1, "B": 2, "C": 3}),
+    ("AB-", None, "AB-", {"A": 1, "B": 2}),
+    # one recording at two places is of neither; the third keeps its own
+    ("ABB", None, "A--", {"A": 1}),
+    ("BAB", None, "-A-", {"A": 2}),
+    # the song on another album of his speaks for it on the track it is on
+    ("ABC", "B", "ABC", {"A": 1, "B": 1, "C": 3}),
+    ("BAB", "B", "-A-", {"A": 2, "B": 1}),
+])
+def test_the_discs_of_one_album_keep_the_recordings_their_files_are_bound_to(
+        cur, library, carry, elsewhere, stamps, bound):
+    """B-689: the song of each disc was on one track while each disc was an
+    album of its own; joined, the discs' files part onto a track a place, and
+    each takes its recording along. A binding no file speaks for goes."""
+    from canon import occurrence
+    from database import get_db_context
+    _import([_md(library, f"Set/CD {d}", "Set", n, t, 200.0 + 10 * d + n, disc=d)
+             for d in (1, 2, 3) for n, t in enumerate(("Pulses", f"Section {d}"), 1)])
+    track = {k: str(track_uuid("Pulses", REICH, k)) for k in (1, 2, 3)}
+    recs = {c: str(uuid.uuid4()) for c in "ABCZ"}
+    cur.execute("UPDATE media_files SET track_id = %s, is_analysis_source = (disc_number = 1) WHERE track_number = 1",
+                (track[1],))
+    cur.execute("DELETE FROM tracks WHERE id = ANY(%s::uuid[])", ([track[2], track[3]],))
+    if elsewhere:
+        _import([_md(library, "Best", "Best", 1, "Pulses", 200.0)])
+        cur.execute("UPDATE media_files SET recording_mbid = %s WHERE file_path LIKE '%%/Best/%%'", (recs[elsewhere],))
+    for d, c in enumerate(carry, 1):
+        cur.execute("UPDATE media_files SET recording_mbid = %s WHERE track_number = 1 AND disc_number = %s "
+                    "AND file_path LIKE '%%/Set/%%'", (recs.get(c), d))
+    for c in {*carry, *(elsewhere or ""), "Z"} - {"-"}:
+        cur.execute("""INSERT INTO track_mbids (recording_mbid, track_id, confidence, matcher_version)
+                       VALUES (%s, %s, 'positional', 2)""", (recs[c], track[1]))
+    cur.execute("UPDATE album_variants SET positional_bound = TRUE, release_mbid = gen_random_uuid()")
+
+    def settle() -> int:
+        with get_db_context() as db:
+            return occurrence.settle_copies(db)["moved"]
+
+    def stands() -> tuple:
+        cur.execute("""SELECT disc_number AS d, track_id::text AS t, recording_mbid::text AS r, av.positional_bound AS b
+                         FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                        WHERE track_number = 1 AND file_path LIKE '%/Set/%' ORDER BY 1""")
+        rows = cur.fetchall()
+        assert [r["t"] for r in rows] == [track[1], track[2], track[3]]
+        cur.execute("SELECT recording_mbid::text AS r, track_id::text AS t FROM track_mbids")
+        name, place = {m: c for c, m in recs.items()}, {t: k for k, t in track.items()}
+        return ("".join(name.get(r["r"], "-") for r in rows), {name[r["r"]]: place[r["t"]] for r in cur.fetchall()},
+                [r["b"] for r in rows])
+
+    assert settle() == 2
+    # a copy one of whose bindings went is the positional pass's to ask again
+    assert stands() == (stamps, bound, [c == "-" or c == s for c, s in zip(carry, stamps)])
+    assert settle() == 0
+
+
 def test_the_slices_of_a_cue_image_take_their_own_places(cur, library):
     """A CUE image's slices share their image's path: each is minted at its
     own place among the sheet's positions (review round 1, H1)."""

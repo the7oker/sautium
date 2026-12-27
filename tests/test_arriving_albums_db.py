@@ -64,6 +64,32 @@ def test_a_disc_total_counts_the_sibling_disc_folders(cur, library, template):
     assert content.arriving_albums([_album("X")]) == set()
 
 
+@pytest.mark.parametrize("discs, whole", [
+    # (first number, last number, the total its files say) of each disc
+    ([(1, 3, 5), (1, 2, 5)], True),                 # five in all, each disc numbered from one
+    ([(1, 3, 5), (4, 5, 5)], True),                 # or on from the disc before
+    ([(1, 2, 7), (1, 3, 7), (1, 2, 7)], True),
+    ([(1, 3, None), (1, 2, 5)], True),              # one disc's tags say no total
+    ([(1, 3, 3), (1, 2, 4), (3, 4, 4)], True),      # a disc of its own count beside the two that share one
+    ([(1, 3, 5)], False),                           # the second disc is on its way
+    ([(1, 3, 5), (1, 1, 5)], False),
+    ([(1, 3, 5), (5, 6, 5)], False),                # as many as it says, and one of them missing
+    ([(1, 5, 5), (1, 2, 5)], False),                # each disc has five: the second is not whole
+    ([(1, 3, 5), (1, 2, 4)], False),
+])
+def test_a_total_may_count_the_tracks_of_all_the_discs(cur, library, template, discs, whole):
+    """B-691: "1 of 22" on a disc of 13 beside one of 9 lacks nothing, and
+    was arriving for ever: named by the passes that take such an album, and
+    left out of the naming by those that do not."""
+    _clean(cur)
+    for d, (first, last, total) in enumerate(discs, 1):
+        for n in range(first, last + 1):
+            _flac(template, library / "A" / "X" / f"CD{d}" / f"{n:02d}.flac", f"T{d} {n}", "Aurora", "X",
+                  track=f"{n}/{total}" if total else n, disc=d)
+    _scan()
+    assert content.arriving_albums([_album("X")]) == (set() if whole else {_album("X")})
+
+
 def test_a_watcher_s_canon_leaves_an_arriving_album_and_an_explicit_one_takes_it(
         cur, library, template):
     _clean(cur)

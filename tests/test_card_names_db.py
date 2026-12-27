@@ -1046,3 +1046,25 @@ def test_a_copy_beside_one_of_a_record_is_asked_by_its_own_songs(shelf, n):
     assert s.names()["Hochwasser (Deluxe Edition)"][1] == ("Tidewater" if n == 8 else None)
     assert s.names()["Hochwasser"][1] == "Tidewater" and s.settled()
     s.stays()
+
+
+def test_a_pass_that_leaves_the_arriving_albums_names_a_record_beside_its_deluxe_as_a_scan_does(shelf):
+    """B-691: the deluxe's tags count its songs through both discs, "of 15" on
+    a disc of ten; it lacks nothing, and both kinds of pass deal it. Left out
+    of the one as an album on its way, it gave the plain title to the box
+    beside it, until a Scan took it back."""
+    from canon import content
+    s, box, deluxe = shelf, "Tidewater (Limited Box Set Edition)", "Tidewater (Anniversary Edition)"
+    s.group("Tidewater", ("Tidewater", STUDIO), (deluxe, STUDIO, DEMOS[:5]))
+    s.copy(box, STUDIO)
+    s.copy(deluxe, STUDIO + DEMOS[:5])
+    s.cur.execute("""UPDATE media_files SET track_total = 15, disc_total = 2, disc_number = 1 + (track_number > 10)::int,
+                                            track_number = track_number - 10 * (track_number > 10)::int
+                      WHERE raw_album = %s""", (deluxe,))
+    s.node.canon()
+    ids = {tag: (title, s.album(tag)) for tag, title in s.titles().items()}
+    assert {t for t, _id in ids.values()} == {box, deluxe}
+    for take_arriving in (False, True, False):
+        s.cur.execute("UPDATE artists SET last_mb_sync = NULL")
+        content.canonicalize_pending(take_arriving=take_arriving)
+        assert {tag: (title, s.album(tag)) for tag, title in s.titles().items()} == ids
