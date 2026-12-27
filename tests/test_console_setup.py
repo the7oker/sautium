@@ -107,7 +107,9 @@ def test_the_machines_memory_and_versions_are_read_as_the_system_prints_them():
 def test_the_preset_is_read_off_the_machine_by_the_one_rule():
     preset = setup.machine_tier.birth_preset
     assert preset(3.7, "nvme", 100)[0] == "nano"             # a 4 GB board
-    assert preset(7.4, "nvme", 100)[0] == "nano" and preset(7.6, "nvme", 100)[0] is None   # "8 GB" reads 7.6
+    assert preset(6.0, "nvme", 100)[0] == "nano"
+    for total in (7.1, 7.42, 7.8):      # "8 GB", less what the firmware and the graphics took
+        assert preset(total, "nvme", 100)[0] is None, total
     assert preset(15.5, "sd_card", 100) == ("nano", "Docker's data is on a microSD card")
     assert preset(15.5, "usb_stick", 100) == ("nano", "Docker's data is on a USB stick")
     # A database lives well on these, whatever plugs them in (an NVMe in a USB case is no card)
