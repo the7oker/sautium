@@ -1695,7 +1695,9 @@ pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
 are not seen yet: what an import brings while the pass runs is due. An album
-still arriving (`content.arriving_albums`) is left by a watcher's pass and
+still arriving (`content.arriving_albums`: a total its files' tags say that is
+not all here, "of N" being the disc's own count or, since 2026-12-27, one
+through all the discs: 13 songs and 9 of "of 22") is left by a watcher's pass and
 the trigger's, and taken as it stands by a whole pass a person's scan, the
 start, a Rescan or a loaded dump runs: once, and again when that changed
 (`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
