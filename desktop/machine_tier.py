@@ -29,8 +29,12 @@ TIERS = ("full", "standard", "lite")
 # Under this much memory a machine is born Nano: lite's models resident, the
 # database and the identity's 2 GiB proof do not fit beside one another. Nor
 # is it offered an offline database of tens of GB (dump_common.obstacle, with
-# CARD_MEDIA), whatever it was born and whatever models it runs
-NANO_BELOW_RAM_GIB = 7.5
+# CARD_MEDIA), whatever it was born and whatever models it runs. The line of
+# an 8 GB machine: Linux reads what its firmware and graphics left of the
+# memory fitted (installed_memory_gib), and no machine has 7 GB. 7.5 until
+# 2026-12-27; at 7.42 the full node analysed 114 tracks beside a playing
+# Jellyfin with 2.8 GB never used (LINUX-FIRST-RUN), under that none was tried
+NANO_BELOW_RAM_GIB = 7.0
 # Docker's data root must hold the full image (5.5 GB), the models (4 GB) and
 # a database that grows: less free than this, and the node is born small
 NANO_BELOW_FREE_GB = 25
