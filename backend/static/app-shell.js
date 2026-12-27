@@ -4513,12 +4513,14 @@
     `;
     root.replaceChildren(screen);
 
+    const favSec = createHomeSection(screen, 'Favourite artists');
+    const recSec = createHomeSection(screen, 'Recommendations');
+    // Where his own albums will come: under the curated ones it moves nothing
+    // that is drawn already
     const why = document.createElement('div');
     why.className = 'home-why';
     why.addEventListener('click', homeWhyTap);
     screen.appendChild(why);
-    const favSec = createHomeSection(screen, 'Favourite artists');
-    const recSec = createHomeSection(screen, 'Recommendations');
     // Two shelves stay hidden until their first page proves there is something
     // to show: the owned collection (album_variants exist for scanned files,
     // never for phantoms) and past listening — a node living entirely on
@@ -4537,8 +4539,10 @@
     // With nothing on any of them one place says why (homeWhy); all four
     // unread, the error once. Until all are known, or one has something, what
     // stands on the screen stands: nothing is drawn to be replaced as the
-    // answers come in.
-    const shelves = [favSec, recSec, newSec, histSec];
+    // answers come in. The last two are the person's own, his music and his
+    // listening: with nothing on either, what the first two show is the
+    // curated albums alone, and the same place says that (B-703).
+    const shelves = [favSec, recSec, newSec, histSec], own = [newSec, histSec];
     const empty = homeWhy(why, async () => {
       await Promise.all([favSec, recSec, newSec].map(s => askAgain(s.row, '_owned')));
     });
@@ -4551,8 +4555,8 @@
       const silent = unread.length === shelves.length;
       known.forEach(s => { s.section.hidden = silent || s.stands === 'nothing'; });
       if (silent) empty.unread(how);
-      else if (some || unread.length) empty.over();
-      else empty.say();
+      else if (unread.length || own.some(s => s.stands === 'something')) empty.over();
+      else if (own.every(s => s.stands === 'nothing')) empty.say(some);
     };
 
     // The screen counts as painted once all four sections have settled —
@@ -4712,21 +4716,26 @@
                  attr: 'data-load-curated', label: 'Load again' },
     },
   };
-  function homeWhyHtml(said) {
-    const cards = [HOME_WHY.own[said.own], HOME_WHY.curated[said.curated]].filter(Boolean);
+  const HOME_SAMPLES = 'The artists and albums above are samples that come with Sautium.';
+  function homeWhyHtml(said, samples) {
+    const own = HOME_WHY.own[said.own];
+    if (samples) return homeWhyCard({ ...own, text: `${own.text} ${HOME_SAMPLES}` });
+    const cards = [own, HOME_WHY.curated[said.curated]].filter(Boolean);
     const underWay = cards.filter(card => !card.label && !card.later);
     // One filled button: his own music is the first step, the curated albums'
     // the second
     return (underWay.length ? underWay : cards).map((card, i) => homeWhyCard({ ...card, second: i > 0 })).join('');
   }
-  /* `say`: Home is empty. Why is asked, and asked again at each word that can
+  /* `say`: Home is empty, or (`samples`) shows the curated albums alone: his
+     own music's card stands under them, and calls them what they are — theirs
+     has nothing to add. Why is asked, and asked again at each word that can
      change it — the library's (a folder, a scan) and the notices' (the curated
      albums' import) —, in this screen's life alone. Music that is here and on
      no shelf yet came after they were read: they are read again first
      (`askShelves`), and nothing is drawn unless they still have none of it.
      `unread`: no shelf could be read. `over`: one has something. */
   function homeWhy(el, askShelves) {
-    let word = null, drawn = '', curated = null, asking = false, again = false;
+    let word = null, drawn = '', curated = null, samples = false, asking = false, again = false;
     const draw = html => {
       if (html === drawn) return;
       drawn = html;
@@ -4765,11 +4774,14 @@
       if (landed) await askShelves();
       if (done()) return;                 // one of them has something now
       curated = said.curated;
-      if (said.own !== 'here') draw(homeWhyHtml(said));
+      if (said.own !== 'here') draw(homeWhyHtml(said, samples));
     }
     return {
-      say() {
-        if (word) return;
+      say(shown) {
+        const same = samples === shown;
+        samples = shown;
+        if (samples && curated === null) curated = 'here';      // on the shelves as they were read
+        if (word) { if (!same) ask(); return; }
         word = libraryWake.on(ask);
         ['sautium:notices-changed', 'sautium:reached'].forEach(name => window.addEventListener(name, ask));
         ask();
