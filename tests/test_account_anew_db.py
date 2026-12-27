@@ -9,6 +9,7 @@ derivation; throwaway identities only."""
 
 import asyncio
 import json
+import select
 import sys
 import threading
 import time
@@ -230,12 +231,21 @@ def test_a_password_lost_while_the_key_is_made_costs_the_account_alone(node, web
 
 def _identity_said(node):
     """The identity line's state as the pages and the console setup are sent
-    it, and whether they were told since the last ask."""
+    it, and whether they were told since the last ask: notifications come in
+    the order of their commits, so what was sent before the mark is here when
+    the mark is."""
     from routers.settings import identity_event
-    node.conn.poll()
-    told = [n.channel for n in node.conn.notifies]
-    node.conn.notifies.clear()
-    return identity_event()["status"], "sautium_identity" in told
+    with node.conn.cursor() as cur:
+        cur.execute("LISTEN said_mark")
+        cur.execute("NOTIFY said_mark")
+    told = []
+    while True:
+        told += [n.channel for n in node.conn.notifies]
+        node.conn.notifies.clear()
+        if "said_mark" in told:
+            return identity_event()["status"], "sautium_identity" in told
+        assert select.select([node.conn], [], [], 20)[0], "the mark never came"
+        node.conn.poll()
 
 
 def test_the_keys_end_is_said_where_no_worker_says_anything(node, web, monkeypatch):
