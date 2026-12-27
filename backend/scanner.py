@@ -53,7 +53,7 @@ import not_analysed
 import provenance
 from album_identity import (LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, disc_names, folder_title, group_key,
                             shared_title, tag_left)
-from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
+from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source, keep_marks
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
@@ -652,9 +652,10 @@ def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lamb
     The canon's verdict on the folders' copies (bound_files) is the rule's
     input: an artist's loose tracks leave a copy it bound alone. A file that
     is away, or that this very scan's walk ``missed`` (marked only once the
-    scan is over), says nothing of its folder's shape and stays where it is:
-    the tags put right and the files renamed at once, an album of one artist
-    was a compilation of the old credit and the new, called by its folder."""
+    scan is over), says nothing of its folder's shape: the tags put right and
+    the files renamed at once, an album of one artist was a compilation of the
+    old credit and the new, called by its folder. It goes where its copy goes
+    (_with_the_gone)."""
     by_dir = defaultdict(list)
     batch: Dict[str, Tuple] = {}
     for dir_path, md in entries:
@@ -669,13 +670,18 @@ def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lamb
     if by_dir:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
-        cue_filter = "AND f.cue_start_seconds IS NULL AND f.absent_since IS NULL" if local else ""
+        cue_filter = "AND f.cue_start_seconds IS NULL" if local else ""
+        gone_col = "COALESCE(f.absent_since, av.absent_since)" if local else "NULL::timestamptz"
+        came_col = "f.created_at" if local else "NULL::timestamptz"
         # a folder's rows are its own: the folders a part at a time
         # (db_pool.ID_BATCH, MEM-BOUND-1)
         for part in id_batches(list(by_dir)):
             for r in db_query(f"""
                 SELECT f.id, av.directory_path AS d, f.raw_album, f.disc_number, f.track_number,
-                       f.raw_album_artist, f.raw_artist, f.raw_track_name, f.{path_col} AS file_path
+                       f.raw_album_artist, f.raw_artist, f.raw_track_name, f.{path_col} AS file_path,
+                       av.id AS copy, av.raw_title AS of_title, av.raw_artist AS of_artist,
+                       f.duration_seconds::float8 AS seconds,
+                       extract(epoch FROM {gone_col})::float8 AS gone, extract(epoch FROM {came_col})::float8 AS came
                 FROM album_variants av JOIN {sink.files_table} f ON f.album_variant_id = av.id
                 WHERE av.directory_path = ANY(%(d)s)
                   AND av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s {cue_filter}
@@ -684,7 +690,9 @@ def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lamb
     existing: Dict[int, Tuple[str, str]] = {}
     for hd, mds in by_dir.items():
         batch_paths = {md.get("file_path") for md in mds}
-        others = [e for e in existing_rows[hd] if e["file_path"] not in batch_paths and not missed(e["file_path"])]
+        beside = [e for e in existing_rows[hd] if e["file_path"] not in batch_paths]
+        gone = [e for e in beside if e["gone"] or missed(e["file_path"])]
+        others = [e for e in beside if e not in gone] if gone else beside
         files = [{"album": md.get("album"), "disc": md.get("disc_number"),
                   "track": md.get("track_number"),
                   "artist_key": md.get("album_artist") or md.get("artist"),
@@ -703,7 +711,76 @@ def _classify_dirs(entries, sink: FileSink, missed: Callable[[str], bool] = lamb
         if assignment is not None:
             for p in batch_paths:
                 batch[p] = assignment[p]
+        if gone:
+            held = {e["file_path"]: e for e in existing_rows[hd]}
+            existing.update(_with_the_gone(gone, [(e, existing[e["id"]]) for e in others] + [
+                ({"copy": None, "came": None, **held.get(md.get("file_path"), {}),
+                  "raw_track_name": md.get("title"), "seconds": md.get("duration_seconds"),
+                  "disc_number": disc or md.get("disc_number"), "track_number": track or md.get("track_number")},
+                 (title, credit))
+                for md in mds for title, credit, track, disc in (batch[md.get("file_path")],)]))
     return batch, existing
+
+
+# One or two songs at their places, as long: a compilation has them as well, and
+# the album of the single they were
+_MORE_THAN_A_SINGLE = 3
+
+
+def _with_the_gone(gone: Sequence[dict], here: Sequence[Tuple[dict, Tuple[str, str]]]) -> Dict[int, Tuple[str, str]]:
+    """Of a folder's files that are ``gone``, those whose copy leaves its album
+    for another of the folder's, {file id: that album (title, credit)}: they go
+    with it, so the copy goes whole, and with it the evening, the rating and
+    the "Not this one" of its album. Left behind they held the old card, and
+    at their removal all of that went with it, the songs there still.
+    ``here``: the folder's files that are here, each with the album the folder
+    makes of it.
+
+    A copy leaves where no file of the folder is its album's any more, and it
+    goes where its songs are: its files that are here, and those that came in
+    the place of its gone ones (canon.card_names.in_its_place, by their titles
+    too where the copy is a single). That is half of the copy at least, and
+    more than a song or two of an album that has others. One whose songs are
+    nowhere here stays as it is."""
+    from canon.card_names import Song, in_its_place
+    now = time.time()
+
+    def song(e: dict) -> Song:
+        return Song(e["disc_number"] or 1, e["track_number"], normalize(e["raw_track_name"] or ""),
+                    float(e["seconds"] or 0), None, gone=e.get("gone") or now, came=e["came"] or now)
+    albums: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    holds: Counter = Counter()
+    kept: Dict[int, Counter] = defaultdict(Counter)     # {copy: {album: its files here}}
+    discs: Dict[Tuple[str, str], Dict[int, Dict[int, Song]]] = defaultdict(lambda: defaultdict(dict))
+    for e, album in here:
+        key = group_key(*album)
+        albums.setdefault(key, album)
+        holds[key] += 1
+        kept[e["copy"]][key] += 1
+        s = song(e)
+        discs[key][s.disc][s.number] = s
+    of: Dict[int, List[dict]] = defaultdict(list)
+    for e in gone:
+        of[e["copy"]].append(e)
+    out: Dict[int, Tuple[str, str]] = {}
+    for copy, rows in of.items():
+        title, credit = rows[0]["of_title"], rows[0]["of_artist"]
+        if title is None or credit is None or group_key(title, credit) in albums:
+            continue
+        whole = len(rows) + sum(kept[copy].values())
+        lost: Dict[int, List[Song]] = defaultdict(list)
+        for s in map(song, rows):
+            lost[s.disc].append(s)
+
+        def replaced(songs: List[Song], there: Dict[int, Song]) -> int:
+            return sum(in_its_place(s, there) and (whole >= _MORE_THAN_A_SINGLE or s.title == there[s.number].title)
+                       for s in songs)
+        has = {key: kept[copy][key] + sum(max(replaced(songs, there) for there in its.values())
+                                          for songs in lost.values()) for key, its in discs.items()}
+        to = max(has, key=lambda key: (has[key], key))
+        if 2 * has[to] >= whole and (has[to] >= _MORE_THAN_A_SINGLE or 2 * has[to] >= holds[to]):
+            out.update((r["id"], albums[to]) for r in rows)
+    return out
 
 
 class _Albums:
@@ -1949,6 +2026,7 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                               FROM album_variants WHERE id = :v RETURNING id"""),
                             {"a": target, "d": v.directory_path, "t": t, "c": c, "v": vid}).scalar()
                         albums.forget(v.directory_path)
+                    keep_marks(db, dest, vid)
                     db.execute(text(f"UPDATE {table} SET album_variant_id = :dest WHERE id = :f"),
                                {"dest": dest, "f": fid})
                     touched_albums.update({v.album_id, target})

@@ -707,17 +707,23 @@ def _told(tag: Optional[str], own: int) -> Optional[int]:
     return _number(_unmarked(tag or "").disc) or (own if own > 1 else None)
 
 
+def in_its_place(gone: Song, here: Dict[Optional[int], Song], went: Optional[float] = None) -> bool:
+    """Of `gone`, a file that is not here (`went`: since when, where its whole
+    copy is away): the same one is among `here`, a disc's files by their
+    numbers, its tags put right and it or its folder renamed: one at its
+    number with its length, that came no earlier than it went."""
+    its = here.get(gone.number)
+    since = went or gone.gone
+    return bool(its and since and gone.seconds and abs((its.seconds or 0) - gone.seconds) <= _LENGTH_FIT_S
+                and (its.came or 0) >= since)
+
+
 def _in_their_place(gone: Sequence[Song], its: Sequence[Song], went: Optional[float] = None) -> bool:
-    """Of `gone`, a disc with no file here (`went`: since when, where its whole
-    copy is away): `its` files are the same ones, their tags put right and
-    they or their folder renamed: every song of it has one here at its number
-    with its length, that came no earlier than it went. A disc that is away
-    while another is here lay beside it once, and keeps its number."""
+    """Of `gone`, a disc with no file here: `its` files are the same ones
+    (in_its_place), every one of it. A disc that is away while another is here
+    lay beside it once, and keeps its number."""
     here = {s.number: s for s in its if s.gone is None}
-    return bool(here) and all(
-        (went or s.gone) and s.number in here and s.seconds
-        and abs((here[s.number].seconds or 0) - s.seconds) <= _LENGTH_FIT_S
-        and (here[s.number].came or 0) >= (went or s.gone) for s in gone)
+    return bool(here) and all(in_its_place(s, here, went) for s in gone)
 
 
 def _one_disc(a: _Disc, b: _Disc) -> bool:

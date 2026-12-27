@@ -12,6 +12,7 @@ Skipped without a cluster or ffmpeg."""
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -401,7 +402,7 @@ def test_an_artist_put_right_makes_no_compilation_of_the_folder(house, road, kno
     h.node.cur.execute("SELECT DISTINCT ar.name FROM artists ar JOIN album_artists aa ON aa.artist_id = ar.id")
     assert "Various Artists" not in {r["name"] for r in h.node.cur.fetchall()}
     h.scan(road)
-    h.remove()          # the old copy is away whole: the Library's to remove
+    h.remove(road)
     assert h.page() == ("Tidewater", {1: _titles(ONE)}) and len({r["album"] for r in h.rows()}) == 1
     h.settled()
 
@@ -453,3 +454,203 @@ def test_a_removal_that_takes_a_disc_waits_for_no_artists_mark(house, scratch_ds
     h.node.cur.execute("SELECT count(*) AS n FROM media_files f JOIN track_artists ta ON ta.track_id = f.track_id "
                        "JOIN artists ar ON ar.id = ta.artist_id WHERE f.content_at <= ar.last_mb_sync")
     assert h.node.cur.fetchone()["n"] == 0          # and his next pass is told
+
+
+# ── what hangs on the album when its files get other names (READ-CANON-WHOLE-1, findings 1 and 2) ──
+
+GUEST = f"{BAND} feat. Ingrid Moss"
+
+
+def _evening(h, folder: str) -> str:
+    """The one album of the folder is played one evening, rated, and a pick of it refused."""
+    cur = h.node.cur
+    cur.execute("SELECT f.id, f.track_id, v.album_id FROM media_files f JOIN album_variants v ON v.id = f.album_variant_id "
+                "WHERE v.directory_path LIKE %s AND f.absent_since IS NULL ORDER BY f.id", (f"%/{folder}",))
+    files = cur.fetchall()
+    (album,) = {r["album_id"] for r in files}
+    cur.execute("UPDATE albums SET user_rating = 4 WHERE id = %s", (album,))
+    cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, gid("not this one")))
+    cur.execute("INSERT INTO listening_sessions (origin, title, origin_album_id, track_count, ended_at) "
+                "VALUES ('album', 'x', %s, %s, now()) RETURNING id", (album, len(files)))
+    evening = cur.fetchone()["id"]
+    for n, f in enumerate(files):
+        cur.execute("INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id) VALUES (%s, %s, %s, %s, %s)",
+                    (evening, n, f["track_id"], f["id"], album))
+    return str(album)
+
+
+def _hangs_on(h) -> set:
+    """The albums the evening began from, its slots name, the rating and the refusal are of."""
+    h.node.cur.execute("""
+        SELECT origin_album_id::text AS album FROM listening_sessions UNION SELECT album_id::text FROM session_tracks
+        UNION SELECT id::text FROM albums WHERE user_rating IS NOT NULL UNION SELECT album_id::text FROM ai_album_refusals""")
+    return {r["album"] for r in h.node.cur.fetchall()}
+
+
+def _put_the_artist_right(h, folder: str, names=lambda n, title: f"Track {n:02d}.flac", artist=BAND, **tags) -> None:
+    for n, path in enumerate(sorted((h.root / folder).glob("*.flac")), 1):
+        _tag(path, artist=artist, albumartist=artist, **tags)
+        path.rename(path.with_name(names(n, path.stem)))
+
+
+def _present(h) -> list:
+    return [r for r in h.rows() if r["absent_since"] is None and r["away"] is None]
+
+
+@pytest.mark.parametrize("known", (True, False), ids=("MusicBrainz has it", "MusicBrainz has it not"))
+@pytest.mark.parametrize("files", ("one deleted", "one renamed", "each renamed", "each renamed, one deleted"))
+@pytest.mark.parametrize("road", ROADS)
+def test_the_evening_goes_where_the_files_went(house, road, files, known):
+    """The artist put right and the files renamed or deleted in one go: the gone
+    names stayed on the old card, and it took the evening with it."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater" if known else "Salt", ONE if known else [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, titles="{title}", artist=GUEST)
+    h.scan()
+    _evening(h, "rip")
+    if "deleted" in files:
+        (h.root / "rip" / "Track 03.flac").unlink()
+    _put_the_artist_right(h, "rip", {"one renamed": lambda n, stem: f"{stem}{' new' if n == 3 else ''}.flac",
+                                     "one deleted": lambda n, stem: f"{stem}.flac"}.get(files, lambda n, stem: f"new {stem}.flac"))
+    left = 3 if "deleted" in files else 4
+    h.scan(road)
+    for removed in (False, True):
+        if removed:
+            h.scan(road)
+            h.remove(road)
+        here = _present(h)
+        (album,) = {r["album"] for r in here}
+        assert len(here) == left and _hangs_on(h) == {album} and {r["title"] for r in here} == {"Tidewater"}
+        assert {r["album"] for r in h.rows()} == {album}
+    h.settled()
+
+
+@pytest.mark.parametrize("picked", (True, False), ids=("a pick", "no pick"))
+@pytest.mark.parametrize("road", ROADS)
+def test_an_album_put_again_in_its_folder_is_here(house, road, picked):
+    """Its folder was empty for a scan, and the copy away whole: the files that
+    came joined it under its mark, and none of the album was here."""
+    from uuid_utils import album_uuid, artist_uuid
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    if picked:
+        pick, artist = str(album_uuid("Tidewater", BAND)), str(artist_uuid(BAND))
+        h.node.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, BAND))
+        h.node.cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, 'Tidewater', %s, true)", (pick, gid("group g")))
+        h.node.cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')", (pick, artist))
+        h.node.cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (pick,))
+    h.rip("rip", "Tidewater", ONE, titles="{title}", artist=GUEST)
+    h.rip("other", "Salt", [("Brine", 7)])
+    h.scan()
+    _evening(h, "rip")
+    old = {r["id"] for r in h.rows() if r["title"] == "Tidewater"}
+    for path in (h.root / "rip").glob("*.flac"):
+        path.unlink()
+    h.scan()
+    h.rip("rip", "Tidewater", ONE, titles="{title}", name="new {n:02d}")
+    h.scan(road)
+    now = [r for r in h.rows() if r["title"] == "Tidewater"]
+    assert {r["id"] for r in now if r["absent_since"] is not None or r["away"] is not None} == old and len(now) == 8
+    assert {r["album"] for r in now} == _hangs_on(h)
+    h.settled()
+
+
+def test_a_better_rip_in_the_old_ones_folder_is_here_at_once(house):
+    """B-687: its album tag says more, so the old rip's card took it in, away."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Tidewater", ONE)
+    h.rip("rip", "Tidewater", ONE, titles="{title}")
+    h.scan()
+    album = _evening(h, "rip")
+    for path in (h.root / "rip").glob("*.flac"):
+        path.unlink()
+    h.rip("rip", "Tidewater (24-96)", [(t, s + 1) for t, s in ONE], titles="{title}", name="{n:02d} hi-res")
+    h.scan()
+    assert len(_present(h)) == 4 and len(h.rows()) == 8
+    assert {r["album"] for r in h.rows()} == _hangs_on(h) == {album}
+    h.settled()
+
+
+def test_files_whose_tags_name_an_album_that_is_away_are_here(house):
+    """They go to the copy their folder has of that album, and that one was gone."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Alder", [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, titles="{title}", name="a {n:02d}")
+    h.rip("rip", "Salt", [*TWO, *((f"{t} again", s) for t, s in ONE)], titles="{title}", name="b {n:02d}")
+    h.scan()
+    for path in (h.root / "rip").glob("a *.flac"):
+        path.unlink()
+    h.scan()
+    for n in (6, 7):
+        _tag(h.root / "rip" / f"b {n:02d}.flac", album="Tidewater", tracknumber=str(n - 5))
+    h.scan()
+    assert Counter((r["title"], r["absent_since"] is None and r["away"] is None) for r in h.rows()) == {
+        ("Salt", True): 5, ("Tidewater", False): 4, ("Tidewater", True): 2}
+    h.settled()
+
+
+@pytest.mark.parametrize("what", ("a song of it on a compilation", "a single and the album that has its song"))
+def test_the_evening_goes_to_no_album_that_shares_a_song(house, what):
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Alder", [("Brine", 200)])
+    single = what.startswith("a single")
+    h.rip("rip", "Tidewater", ONE[:1] if single else ONE, titles="{title}")
+    h.scan()
+    was = _evening(h, "rip")
+    for path in sorted((h.root / "rip").glob("*.flac"))[0 if single else 1:]:
+        path.unlink()
+    if single:
+        h.rip("rip", "Harbour", [(t, s + 1) for t, s in (ONE[0], *TWO)], titles="{title}", name="new {n:02d}")
+    else:
+        _tag(h.root / "rip" / "Track 01.flac", album="Harbour", tracknumber="4")
+        h.rip("rip", "Harbour", TWO, titles="{title}", name="new {n:02d}")
+    h.scan()
+    assert {r["title"] for r in _present(h)} == {"Harbour"} and _hangs_on(h) == {was}
+    assert was not in {r["album"] for r in _present(h)}
+    h.settled()
+
+
+def test_the_old_names_back_are_what_their_tags_say(house):
+    """The tagger's work undone: the gone names went with the album put right, and leave it as they come."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Alder", [("Brine", 200)])
+    h.rip("rip", "Tidewater", ONE, titles="{title}")
+    h.scan()
+    was = _evening(h, "rip")
+    old = {r["id"] for r in h.rows()}
+    _put_the_artist_right(h, "rip", lambda n, stem: f"new {stem}.flac", artist="Harbour Choir")
+    h.scan()
+    assert _hangs_on(h) == {r["album"] for r in _present(h)} != {was}
+    _put_the_artist_right(h, "rip", lambda n, stem: f"{stem[4:]}.flac")
+    h.scan()
+    assert {r["id"] for r in _present(h)} == old and _hangs_on(h) == {was} == {r["album"] for r in h.rows()}
+    h.settled()
+
+
+@pytest.mark.parametrize("stays, comes, copy_says, files_say", [
+    ("2026-01-01", None, None, ("2026-01-01", None)),
+    (None, "2026-01-01", None, (None, "2026-01-01")),
+    ("2026-01-01", "2026-02-02", "2026-02-02", ("2026-01-01", None)),
+    ("2026-02-02", "2026-01-01", "2026-02-02", (None, "2026-01-01")),
+    ("2026-01-01", "2026-01-01", "2026-01-01", (None, None)),
+    (None, None, None, (None, None))],
+    ids=("the one that stays is away", "the one that comes is", "both, it first", "both, the other first", "both at once", "neither"))
+def test_two_copies_of_a_folder_in_one_have_each_file_here_or_gone_as_it_was(house, stays, comes, copy_says, files_say):
+    """canon.identity._merge_album_variants, whoever calls it."""
+    from canon.identity import _merge_album_variants
+    from database import get_db_context
+    h = house
+    h.rip("rip", "Tidewater", ONE, titles="{title}")
+    h.rip("rip", "Harbour", TWO, titles="{title}", name="b {n:02d}")
+    h.scan()
+    (first, album), (second, _other) = ({(r["copy"], r["album"]) for r in h.rows() if r["title"] == t}.pop() for t in ("Tidewater", "Harbour"))
+    was = {r["id"]: r["copy"] for r in h.rows()}
+    for copy, mark in ((first, stays), (second, comes)):
+        h.node.cur.execute("UPDATE album_variants SET absent_since = %s WHERE id = %s", (mark, copy))
+    with get_db_context() as db:
+        _merge_album_variants(db, album, variant_ids=[second])
+        db.commit()
+    day = lambda mark: mark and str(mark.date())
+    now = h.rows()
+    assert len(now) == 7 and {(r["copy"], day(r["away"])) for r in now} == {(first, copy_says)}
+    assert {(was[r["id"]], day(r["absent_since"])) for r in now} == set(zip((first, second), files_say))
