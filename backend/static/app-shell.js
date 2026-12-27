@@ -4824,14 +4824,6 @@
     { id: 'genres',  title: 'Genres',  target: 'genre',  layout: 'genres'  },
   ];
 
-  // What an empty result of the names' search offers: the scopes that hide in
-  // Advanced filters, each by the chip it presses.
-  const DISCOVERY_JUMPS = [
-    ['#dEmptyMbBtn', '#discoveryMbChip'],
-    ['#dEmptySoundBtn', '#discoveryScopeRow [data-value="sound"]'],
-  ];
-  const scopeUsable = chip => !!chip && !chip.hidden && !chip.matches('.is-disabled, .is-pending');
-
   // Filter rows for the advanced panel. Each row has a label and a chip set;
   // selected value lives in the shared `discoveryFilters` state. Chip values
   // map 1:1 to /api/discovery/search query params.
@@ -4986,8 +4978,6 @@
       screen.querySelectorAll('.d-loading-notice[data-warming]').forEach(el => {
         el.textContent = DISCOVERY_MODEL_FAILED;
       });
-      const emptyP = screen.querySelector('#dEmpty p[data-warming]');
-      if (emptyP) emptyP.textContent = DISCOVERY_MODEL_FAILED;
     }
   }
   libraryWake.onEvent('models', () => rerunWarmedDiscovery(true));
@@ -5216,8 +5206,6 @@
                user is looking. Hidden unless the MB chip is usable. -->
           <button class="btn btn-secondary" id="dEmptyMbBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);"></button>
-          <button class="btn btn-secondary" id="dEmptySoundBtn" type="button" hidden
-                  style="margin: 0 var(--space-4) var(--space-4);">Search by sound</button>
           <button class="btn btn-secondary" id="dMbNetBtn" type="button" hidden
                   style="margin: 0 var(--space-4) var(--space-4);">
             Search the network</button>
@@ -5716,17 +5704,16 @@
         triggerDiscoverySearch(screen), DISCOVERY_DEBOUNCE_MS);
     });
 
-    // "No matches" → one tap into another scope with the same query: flips
-    // its chip (whose own handler updates the filter + scope UI) and re-runs
-    // the search.
-    for (const [jump, chipOf] of DISCOVERY_JUMPS) {
-      screen.querySelector(jump).addEventListener('click', () => {
-        const chip = screen.querySelector(chipOf);
-        if (!scopeUsable(chip)) return;
-        chip.click();
-        triggerDiscoverySearch(screen, true);
-      });
-    }
+    // "No matches" → one tap into the MusicBrainz scope with the same
+    // query: flips the scope chip (its own handler updates the filter +
+    // scope UI) and re-runs the search.
+    const mbJump = screen.querySelector('#dEmptyMbBtn');
+    if (mbJump) mbJump.addEventListener('click', () => {
+      const chip = screen.querySelector('#discoveryMbChip');
+      if (!chip || chip.matches('.is-disabled, .is-pending')) return;
+      chip.click();
+      triggerDiscoverySearch(screen, true);
+    });
     const mbNet = screen.querySelector('#dMbNetBtn');
     if (mbNet) mbNet.addEventListener('click', () =>
       triggerDiscoverySearch(screen, true));
@@ -5797,7 +5784,7 @@
     shuffle.hidden = true;
     results.hidden = false;
     empty.hidden = true;
-    for (const [jump] of DISCOVERY_JUMPS) empty.querySelector(jump).hidden = true;
+    empty.querySelector('p').hidden = false;
     searching.hidden = false;
 
     DISCOVERY_BLOCKS.forEach(b => {
@@ -5828,6 +5815,8 @@
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent =
           'Artist search runs on shared volunteer nodes — press Enter or tap Search when the name is ready.';
+        const mbBtn = empty.querySelector('#dEmptyMbBtn');
+        if (mbBtn) mbBtn.hidden = true;
         const netBtn = empty.querySelector('#dMbNetBtn');
         if (netBtn) netBtn.hidden = false;
         empty.hidden = false;
@@ -5839,7 +5828,7 @@
 
     sayDiscoveryModels();
     const completion = { remaining: DISCOVERY_BLOCKS.length, hadAnyResults: false,
-                         unanswered: false, warming: false, limited: false, warmingFor: new Set() };
+                         unanswered: false, stateSaid: false, warmingFor: new Set() };
 
     DISCOVERY_BLOCKS.forEach(b => {
       // Every block carries the full composite query — the engine gates ALL
@@ -5866,10 +5855,11 @@
           // this exact query at a deeper offset.
           renderDiscoveryBlock(screen, b, data, params);
           if ((data.results || []).length > 0) completion.hadAnyResults = true;
-          if (data.warming) completion.warming = true;
+          // The state of the search's models comes with every list's answer,
+          // whatever the scope, and the Tracks block says it for them all
+          // (renderDiscoveryBlock).
+          if (data.warming || data.limited || data.unavailable) completion.stateSaid = true;
           (data.warming_for || []).forEach(k => completion.warmingFor.add(k));
-          if (data.limited) completion.limited = true;
-          if (data.unavailable) completion.unavailable = true;
         })
         .catch(err => {
           if (queryId !== getActiveId()) return;
@@ -5886,31 +5876,24 @@
             // Nothing found, or a list missing: a block whose request failed
             // is said to be missing, under what the others found.
             if (!completion.hadAnyResults || completion.unanswered) {
-              // A bio-scope search has no tracks block to carry the per-block
-              // warming note — say it here instead of a false "No matches."
               const emptyP = empty.querySelector('p');
               if (emptyP) {
                 emptyP.textContent = completion.unanswered
                   ? unansweredWords(completion.hadAnyResults
                       ? 'Part of the search did not answer. Search again to retry.'
                       : 'The search did not answer. Search again to retry.')
-                  : completion.unavailable
-                  ? discoveryNoModels()
-                  : completion.limited
-                  ? 'Limited on this device: non-English Sound queries match genre descriptions only.'
-                  : completion.warming
-                    ? DISCOVERY_MODEL_LOADING
-                    : 'No matches.';
-                emptyP.toggleAttribute('data-warming', !completion.unanswered && !completion.unavailable
-                                       && !completion.limited && completion.warming);
+                  : 'No matches.';
+                emptyP.hidden = completion.stateSaid && !completion.unanswered;
               }
-              // A library miss offers the other scopes that can be searched
-              // right here (first-timers don't know they exist). A search
-              // that failed is no miss.
-              const scope = filters.scope || 'names';
-              for (const [jump, chipOf] of DISCOVERY_JUMPS) {
-                empty.querySelector(jump).hidden = !(query && !completion.unanswered
-                  && (jump === '#dEmptyMbBtn' || scope === 'names') && scopeUsable(screen.querySelector(chipOf)));
+              // Library miss + usable MB scope → offer the catalog jump
+              // right here (first-timers don't know the scope exists). A
+              // search that failed is no miss.
+              const mbBtn = empty.querySelector('#dEmptyMbBtn');
+              if (mbBtn) {
+                const chip = screen.querySelector('#discoveryMbChip');
+                mbBtn.hidden = !(query && !completion.unanswered && chip && !chip.hidden
+                  && !chip.matches('.is-disabled, .is-pending')
+                  && (filters.scope || 'names') !== 'mb');
               }
               empty.hidden = false;
             }
@@ -5942,6 +5925,10 @@
         renderMbBlock(screen, 'albums', 'Albums · MusicBrainz',
                       renderMbAlbumRow(albums), albums.length);
         if (!artists.length && !albums.length) {
+          // Already in the MB scope — the "search MusicBrainz" jump from a
+          // prior library miss must not linger here.
+          const mbBtn = empty.querySelector('#dEmptyMbBtn');
+          if (mbBtn) mbBtn.hidden = true;
           const emptyP = empty.querySelector('p');
           if (emptyP) emptyP.textContent = data.cooldown
             ? mbCooldownWords(data.cooldown, dumpsOffered())
@@ -5956,6 +5943,8 @@
         searching.hidden = true;
         console.warn('mb search failed:', err);
         // The search's result, said in its own empty block
+        const mbBtn = empty.querySelector('#dEmptyMbBtn');
+        if (mbBtn) mbBtn.hidden = true;
         const emptyP = empty.querySelector('p');
         if (emptyP) emptyP.textContent = err === 422
           ? 'The nodes reachable now search by two characters or more.'
