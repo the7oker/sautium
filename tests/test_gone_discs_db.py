@@ -186,6 +186,23 @@ def test_so_it_is_on_a_node_fed_by_slices(house, road, titles):
     h.settled()
 
 
+@pytest.mark.parametrize("road", ROADS)
+def test_a_cd_left_alone_by_its_first_disc_heads_its_gone_files_too(house, road):
+    """New names say no disc yet, which is what a lone CD's say: only its gone files are to be told."""
+    h = house
+    record(h.node.mb, h.node.by(BAND), "Salt", [("Brine", 200)])
+    h.rip("CD1", "Tidewater CD1", TWO)
+    h.rip("CD2", "Tidewater CD2", ONE)
+    h.scan()
+    assert {r["disc"] for r in h.rows()} == {1, 2}
+    for path in (h.root / "CD1").iterdir():
+        _tag(path, album="Night Bus")
+    h.put_right("CD2", "Tidewater", ONE)
+    h.scan(road)
+    left = [r for r in h.rows() if r["title"] == "Tidewater"]
+    assert [bool(r["absent_since"]) for r in left].count(True) == len(ONE) and {r["disc"] for r in left} == {None}
+
+
 @pytest.mark.parametrize("folders, to, numbered", [
     (("CD1", "CD2"), (None, None), True), (("CD1", "CD2"), (None, None), False), (("rip", "rip"), (None, None), True),
     (("CD1", "CD2"), ("Disc 1", "Disc 2"), True), (("CD1", "CD2"), ("Disc 1", "Disc 2"), False)],
