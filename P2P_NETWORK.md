@@ -399,7 +399,9 @@ its first second as `account.json` beside the identity — its nickname, a
 sign-in hash (Argon2id t=8 over 128 MiB, a salt of its own: what a sign-in
 checks, never the key again) and a random id the device token is derived from
 — and its key is derived once in the background (`desktop/identity_birth`),
-its estimate said at the start and its end an event; P2P, the notary's seals
+its estimate said at the start and its end an event (the landing's own since
+2026-12-27: said by the identity worker alone, it was never heard with P2P off
+or no certificate service in reach); P2P, the notary's seals
 and the email's code wait for it, nothing else does. **While that key has
 never existed the account may be begun anew** (since 2026-12-27, B-702: a
 password lost in those minutes used to cost the node its library): nothing
