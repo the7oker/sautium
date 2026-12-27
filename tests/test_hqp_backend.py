@@ -22619,7 +22619,7 @@ def test_a_tap_on_a_renderer_while_a_removal_resyncs_names_its_track(monkeypatch
         def pressing(self):
             return None
 
-        def start_slot(self):
+        def live_start(self):
             return None
 
         def queue_remove(self, index):
