@@ -282,15 +282,24 @@ def test_a_bad_package_is_removed_and_the_next_update_takes_the_newest(statistic
     assert _nothing_left(statistics) and _refused(statistics) is None
 
 
+@pytest.mark.parametrize("wrong", ["the sum it names", "the package"])
 @pytest.mark.parametrize("version", [NEW, NEWER], ids=["the same dump's, mended", "a later dump's"])
-def test_the_next_sautiums_package_is_tried_by_the_night_where_the_last_was_refused(statistics, job, version):
-    """What is refused is the package, by its sum, and not all there will be of its dump: a sum named wrong in one
-    release is mended by the next."""
+def test_the_next_sautiums_package_is_tried_by_the_night_where_the_last_was_refused(
+        statistics, job, monkeypatch, version, wrong):
+    """What is refused is the package, by its sum, and not all there will be of its dump."""
     statistics.publish(NEW)
-    statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
-    for _ in range(2):                                      # the first is forgiven
-        job.start()
-        assert _ended(job) and job.state["error"]
+    path = Path(lb._package_path(NEW))
+    if wrong == "the package":
+        statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
+        job.start()                                         # the first failure is forgiven
+        assert _ended(job) and path.exists()
+    else:
+        good = path.read_bytes()
+        path.unlink()
+        lb.published.LB_PACKAGE.write_text(json.dumps({**lb.package(), "sha256": "0" * 64}))
+        monkeypatch.setattr(lb, "download_resumable", lambda url, to, *a, **k: Path(to).write_bytes(good))
+    job.start()
+    assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
     assert _night(statistics, job, "listenbrainz", after=48) == "refused" and not job.state["running"]
     statistics.publish(version)
     assert _night(statistics, job, "listenbrainz", after=48) is True
