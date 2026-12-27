@@ -190,6 +190,6 @@ def test_a_launchers_node_says_where_and_a_made_key_says_nothing(page):
 
 def test_profile_has_it_while_the_account_has_no_key(page):
     code, window, ready, passwordless, unread = page["rows"]
-    assert code["door"] and code["text"] == f"Password lost? Begin anew {setup_words.ANEW_LOST}"
+    assert code["door"] and code["text"] == f"Password lost? Begin anew {setup_words.ANEW_CAN}"
     assert not window["door"] and window["text"] == f"{setup_words.ANEW_LOST} {setup_words.ANEW_IN_WINDOW}"
     assert ready == passwordless == unread == {"door": False, "text": ""}

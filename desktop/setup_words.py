@@ -69,10 +69,12 @@ EMAIL_SUMMARY = "Verify it after setup in the Web UI (More › Profile) to invit
 # An account begun anew, its password lost before it had a key (B-702):
 # what stays and what goes, said before the press by the launcher's window
 # and the Web UI's form
-ANEW_LOST = "Password lost? This account has no key yet, so it can be begun anew, and your library stays."
+ANEW_ASK = "Password lost?"
+ANEW_CAN = "This account has no key yet, so it can be begun anew, and your library stays."
+ANEW_LOST = f"{ANEW_ASK} {ANEW_CAN}"
 ANEW_IN_WINDOW = ("In Sautium's window, on the computer that runs it: Settings & Tools › Backup & Restore › "
                   "Begin anew….")
-ANEW_WHY = ("The account {username} has no key yet: nothing was signed by it, and nobody in the network knows "
+ANEW_WHY = ("The account “{username}” has no key yet: nothing was signed by it, and nobody in the network knows "
             "it. Another account can take its place.")
 ANEW_STAYS = ("Stays: your library and its analysis, your listening history, playlists and chats, the settings, "
               "the music folders, HQPlayer.")
@@ -80,7 +82,7 @@ ANEW_GOES = ("Goes: the nickname and password of this account, the key being mad
              "signed in to it.")
 ANEW_NAMED = ("This node's records were signed by an identity that is gone: its nickname and password bring it "
               "back. Another pair makes another identity, and you are asked before it is made this node's.")
-ANEW_TOO_LATE = ("The key of {username} was finished meanwhile, so the account stays as it was: sign in with its "
+ANEW_TOO_LATE = ("The key of “{username}” was finished meanwhile, so the account stays as it was: sign in with its "
                  "nickname and password.")
 
 # The summary's name of each AI provider the wizard offers
@@ -109,6 +111,6 @@ def page_words(launcher: bool) -> dict:
         "email": [EMAIL_PAGE, email_more(where)],
         "email_road": list(EMAIL_ROAD),
         "email_sender": EMAIL_SENDER,
-        "anew": {"lost": ANEW_LOST, "in_window": ANEW_IN_WINDOW, "why": ANEW_WHY, "stays": ANEW_STAYS,
+        "anew": {"ask": ANEW_ASK, "can": ANEW_CAN, "lost": ANEW_LOST, "in_window": ANEW_IN_WINDOW, "why": ANEW_WHY, "stays": ANEW_STAYS,
                  "goes": ANEW_GOES, "named": ANEW_NAMED, "too_late": ANEW_TOO_LATE},
     }

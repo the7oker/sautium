@@ -1096,7 +1096,7 @@ class LauncherApp(ctk.CTk):
             self._ask_key_password()
 
     def _ask_key_password(self):
-        from desktop import node_identity
+        from desktop import node_identity, setup_words
         account = node_identity.read_account(node_identity._identity_dir())
         dialog = ctk.CTkToplevel(self)
         dialog.title("Finish your identity")

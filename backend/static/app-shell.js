@@ -15841,16 +15841,18 @@
   const KEY_TO_COME = ['deriving', 'interrupted', 'another_identity'];
   function accountAnewRowHTML(st) {
     if (!st || !st.begin_anew || !st.password_login) return '';
-    const door = st.begin_anew !== 'code' ? '' : `
+    const w = window.Sautium.auth.words().anew;
+    const here = st.begin_anew === 'code';
+    const door = !here ? '' : `
           <div class="form-row is-clickable" data-account-anew data-action="account-anew">
-            <span class="form-label">Password lost?</span>
+            <span class="form-label">${escapeHtml(w.ask)}</span>
             <span class="form-actions">
               <span class="form-value action">Begin anew</span>
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>`;
     return `${door}
-          <div class="form-row stacked" data-account-anew><div class="row-stack-sub">${escapeHtml(anewWords(st.begin_anew))}</div></div>`;
+          <div class="form-row stacked" data-account-anew><div class="row-stack-sub">${escapeHtml(here ? w.can : anewWords(st.begin_anew))}</div></div>`;
   }
 
   async function _refreshEmailRow(root, account) {
