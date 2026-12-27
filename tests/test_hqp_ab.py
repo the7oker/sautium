@@ -27,7 +27,7 @@ import socket
 import struct
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -162,6 +162,9 @@ class TimedHqp(FakeHqp):
         # name, rate and delay of the filter before
         self.began = []
         self.lag = None                # (what, seconds)
+        self.status_s = 0.0            # how long each Status answer takes
+        self.asked = []                # (asked, answered) of each Status of a cut
+        self.waver = 0                 # µs every second answer's delay is longer by
         # The first seconds of the source, which HQPlayer sends its meter only
         # once it has filled its buffers with them, read by read at once
         self.rush = 0.0
@@ -298,6 +301,11 @@ class TimedHqp(FakeHqp):
             return super()._dispatch(cmd, attrs)
         self.clock.lagged()
         now = self.clock.monotonic()
+        if cmd == "Status" and self.entry is not None:
+            if self.status_s:
+                self.clock.sleep(self.status_s, answer=True)
+            self.asked.append((now, self.clock.monotonic()))
+            now = self.clock.monotonic()
         if cmd == "PlaylistAdd":
             token = attrs["uri"].rsplit("/", 1)[-1]
             with self._lock:
@@ -396,7 +404,8 @@ class TimedHqp(FakeHqp):
                 d = 0.0 if self.lag[0] == "zero" else was.d
                 if self.lag[0] == "answer":
                     name, rate = self.began[-2], was.rate
-            delay = f' output_delay="{int(d * 1e6)}"' if self.six_readings else ""
+            us = int(d * 1e6) + (self.waver * (len(self.asked) % 2) if d else 0)
+            delay = f' output_delay="{us}"' if self.six_readings else ""
             if self.adaptive is not None and rate == self.out_rate:
                 rate = self.adaptive
             length = entry[2] if entry is not None else 0
@@ -1702,7 +1711,7 @@ def test_a_sitting_that_died_in_a_speed_play_stops_its_signal_before_the_volume_
     if names_entry != "status":
         status = hqplayer_client.HQPlayerClient.get_status
         monkeypatch.setattr(hqplayer_client.HQPlayerClient, "get_status",
-                            lambda self, *a, **kw: (lambda st: st and dataclasses.replace(st, uri=""))(
+                            lambda self, *a, **kw: (lambda st: st and replace(st, uri=""))(
                                 status(self, *a, **kw)))
     fake = ab.fake
     with ab.conn.cursor() as cur:
@@ -2795,6 +2804,161 @@ def test_a_filter_status_never_gives_a_delay_of_leaves_and_theirs_ends_the_sitti
         v = ab.wait_phase("ended")
         assert v["ended"] == "failed" and v["note"] == "HQPlayer did not report its output delay (HQPlayer 6 does)"
         hqp_ab.close()
+
+
+@pytest.mark.parametrize("form", ["chain", "pair"])
+def test_a_warm_ups_last_try_plays_the_whole_passage_for_a_status_that_lags_past_the_cut(ab, monkeypatch, form):
+    """Three tries of the same short cut fail alike where Status gives a
+    delay of 0 for longer than it plays: the last plays the passage whole,
+    so a sitting HQPlayer can be compared in is not refused."""
+    fake = ab.fake
+    _unlike_delays(fake)
+    monkeypatch.setattr(hqp_ab, "LENGTH_DEFAULT_S", 1.2)
+    fake.lag = ("zero", 1.1)
+    hqp_ab.open_sitting(form, "ext2" if form == "pair" else None)
+    ab.wait_phase("ready")
+    ab.begin()
+    s = hqp_ab._sitting
+    assert hqp_ab.view()["phase"] == "testing", hqp_ab.view()["note"]
+    assert "late" not in s.screened.left_out and len(s.timings) >= 2
+    for name, t in s.timings.items():
+        assert t.d == pytest.approx(fake.params[name].d, abs=1e-3) and fake.began.count(name) >= hqp_ab.WARM_TRIES
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+
+
+def _pushes(pushed, since):
+    """Each heard play's moments as they were said: {play: [(when, at_s)]}."""
+    out = {}
+    for at, p in pushed:
+        if at >= since and p["sounding"] and p["sounding"]["which"]:
+            out.setdefault(p["sounding"]["play"], []).append((at, p["sounding"]["at_s"]))
+    return out
+
+
+def _slow_status(ab, monkeypatch, form, seconds, d=None):
+    """The test's first step played with each Status answer taking `seconds`
+    from the end of the warm-up on: when it began, what was pushed, and the
+    asks since."""
+    fake = ab.fake
+    _unlike_delays(fake)
+    if d is not None:
+        fake.params.update({n: Params(d=d) for n in fake.params})
+    monkeypatch.setattr(hqp_ab, "LENGTH_DEFAULT_S", 1.2)
+    pushed = _said_of_the_sound(ab, monkeypatch)
+    _before_test(monkeypatch, lambda s: (setattr(fake, "status_s", seconds), fake.asked.clear()))
+    hqp_ab.open_sitting(form, "ext2" if form == "pair" else None)
+    ab.wait_phase("ready")
+    ab.begin()
+    t0 = ab.t_test()
+    _answerable(ab)
+    fake.status_s = 0.0
+    said, outs, asked = _pushes(pushed, t0), fake.output(t0), list(fake.asked)
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    return said, outs, asked
+
+
+@pytest.mark.parametrize("form", ["chain", "pair"])
+def test_a_bar_whose_figure_is_known_waits_for_no_answer_of_status(ab, monkeypatch, form):
+    """The onset is the meter's and the figure the sitting's: said before
+    Status is asked, so an HQPlayer slow to answer makes no bar late — the
+    later the shorter a filter's delay, which would tell the two apart."""
+    said, outs, _ = _slow_status(ab, monkeypatch, form, 1.0)
+    assert len(said) == len(outs) == 2
+    for ((at, at_s), *more), (on, _, _) in zip(said.values(), outs):
+        assert not more and at < on and abs(at_s - on) <= 0.1, (at, at_s, on)
+
+
+@pytest.mark.parametrize("form", ["chain", "pair"])
+def test_status_is_asked_again_a_while_after_its_answer_however_long_that_took(ab, monkeypatch, form):
+    """Counted from the ask, an HQPlayer slower than the pace was asked again
+    the moment it answered, all through the sound's way to the output."""
+    said, _, asked = _slow_status(ab, monkeypatch, form, 0.2, d=1.5)
+    after = [nxt - answered for (_, answered), (nxt, _) in zip(asked, asked[1:])
+             if any(says[0][0] <= answered and nxt < says[0][1] for says in said.values())]
+    assert len(after) >= 4 and min(after) >= 0.1 - 1e-6, after
+
+
+@pytest.mark.parametrize("form", ["chain", "pair"])
+def test_a_figure_a_whole_play_stood_behind_never_moves_a_bar_again(ab, monkeypatch, form):
+    """Status giving the delay of the filter before at EVERY play's start,
+    past the sound: a filter's first play heard is corrected inside it, and
+    no later one is touched — a bar that jumped at each play would tell a
+    long filter from a short one."""
+    fake = ab.fake
+    _unlike_delays(fake)
+    monkeypatch.setattr(hqp_ab, "LENGTH_DEFAULT_S", 3.0)
+    fake.lag = ("delay", 1.6 if form == "chain" else 2.6)      # the pair's runs while it holds its silence
+    pushed = _said_of_the_sound(ab, monkeypatch)
+    hqp_ab.open_sitting(form, "ext2" if form == "pair" else None)
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    ab.begin()
+    t0 = ab.t_test()
+    _answerable(ab)
+    for side in ("second", "both", "first"):
+        hqp_ab.command("replay", side=side)
+        _answerable(ab)
+    outs = [o for o in fake.output(t0) if o[1] - o[0] > 1.0]
+    said = list(_pushes(pushed, t0).values())
+    assert len(said) == len(outs) == 6
+    seen, moved = set(), 0
+    for says, (on, _, f) in zip(said, outs):
+        assert abs(says[-1][1] - on) <= 0.1, (says, on)
+        if id(f) in seen:
+            assert len(says) == 1 and says[0][0] < on, (says, on)
+        else:
+            moved += len(says) > 1
+        seen.add(id(f))
+    assert len(seen) == 2 and moved
+    assert all(s.timings[n].d == pytest.approx(p.d, abs=1e-3) for n, p in fake.params.items() if id(p) in seen)
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+
+
+@pytest.mark.parametrize("form", ["chain", "pair"])
+def test_a_delay_that_wavers_by_less_than_a_bar_shows_is_said_once(ab, monkeypatch, form):
+    fake = ab.fake
+    _unlike_delays(fake)
+    monkeypatch.setattr(hqp_ab, "LENGTH_DEFAULT_S", 1.2)
+    fake.waver = 23
+    pushed = _said_of_the_sound(ab, monkeypatch)
+    hqp_ab.open_sitting(form, "ext2" if form == "pair" else None)
+    ab.wait_phase("ready")
+    ab.begin()
+    t0 = ab.t_test()
+    _answerable(ab)
+    said = _pushes(pushed, t0)
+    assert len(said) == 2 and all(len(says) == 1 for says in said.values()), said
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+
+
+def test_long_pauses_is_not_said_of_a_silence_a_plays_own_delay_took_back(ab, monkeypatch):
+    """A silence reckoned over 5 s by a warm-up's wrong delay and corrected
+    inside its play: the line, once said, stays for the sitting — so only for
+    a silence that is so at its play's end."""
+    fake = ab.fake
+    monkeypatch.setattr(hqp_ab, "LENGTH_DEFAULT_S", 1.2)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+
+    def wrong(s):
+        s.timings.update({n: replace(t, d=6.0) for n, t in s.timings.items()})
+        fake.params["before"] = Params(d=6.0)
+        fake.began, fake.lag = ["before"], ("delay", 0.9)
+    _before_test(monkeypatch, wrong)
+    hqp_ab.command("begin")
+    seen = []
+    assert ab.wait(lambda: (seen.append((max(s.gaps, default=0.0), hqp_ab.view()["long_silence"])),
+                            hqp_ab.view()["phase"] == "testing"
+                            and (hqp_ab.view()["step"] or {}).get("answerable"))[1], 60)
+    assert any(gap > 5.0 and said for gap, said in seen)
+    assert max(s.gaps) < 5.0 and not hqp_ab.view()["long_silence"], s.gaps
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
 
 
 @pytest.mark.parametrize("form", ["chain", "pair"])

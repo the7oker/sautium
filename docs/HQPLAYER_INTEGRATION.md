@@ -1771,18 +1771,25 @@ the owner's design.
 - **A play's delay is what Status says last of it** (since 2026-12-28,
   AB-DELAY-1; until then the first answer after the first frame stood for
   the whole sitting, a 0 too). Status is asked at the meter's reads, 0.1 s
-  apart at least, from the play's first frame until its sound has left the
+  after its last answer at least, until the play's sound has left the
   output, then each second; an answer counts that names the filter set,
   gives a delay over 0 and is not of a stopped HQPlayer, and the last one
-  stands, its output rate with it. A play heard goes by the sitting's
-  figure until its own answers differ: the bar's moment is then said again
-  for the same `play` and the page follows it (never back), and the filter's
-  `d`, `r`, `tail` and rate are corrected for every play after. The pair's
+  stands, its output rate with it. A play heard is said by the sitting's
+  figure at the meter's word, before Status is asked, so a slow answer makes
+  no bar late. Where its last word differs, the filter's `d`, `r`, `tail`
+  and rate are corrected for every play after. A figure of a warm-up alone
+  is corrected inside the filter's first play heard too: the bar's moment is
+  said again for the same `play` (from 0.02 s of difference, what a bar can
+  show) and the page follows it, never back. Once a whole play heard has
+  confirmed or corrected the figure (`Timing.heard`), its bar moves in no
+  later play: a delay of the filter before given at every start would tell
+  a long filter from a short one by the jump. The pair's
   check of a silence is made at the play's end, with the play's own delay:
   a round that ran by a wrong one is a slip and does not count. The passage
   learned, with no figure yet, says nothing sounding until its first
   answer. A warm-up with no such answer is played again, three times in
-  all; then a candidate leaves with the timing's reason ("late"), and
+  all, the last time the whole passage and not its 1 s cut; then a
+  candidate leaves with the timing's reason ("late"), and
   without their own filter's the sitting ends in the words an HQPlayer 5
   gets. `gap_first_s`, `gap_second_s` and `silence_s` of rows written
   before may be off by the error of a delay; nothing reads them back into

@@ -96,9 +96,12 @@ and keeps the person's answers.
 - **A play's output delay is what Status says last of it** (AB-DELAY-1,
   2026-12-28): at a play's start Status may give the delay of the filter
   before, or 0, so Status is asked until the sound is out (_play_out) and
-  what the play goes by follows its answers — the bar at once, the silence
-  and its check at the play's end. A warm-up a lag outlasts is corrected by
-  the filter's first play heard (_mend).
+  what the play goes by is its last answer: its silence, its check, the
+  filter's timing after it. The bar goes by the sitting's figure, said with
+  no answer waited for; one of a warm-up alone is corrected inside the
+  filter's first play heard, and what that play confirmed or corrected
+  (_mend) stands for every bar after it. The last try of a warm-up plays
+  the whole passage: a lag may outlast the short cut.
 - **Replays on demand** (AB-3): while a step waits for its answer, either
   side or both is played again — the pair's at the round's P at least, the
   chain's unaligned — as often as the
@@ -221,6 +224,9 @@ STATUS_TICK_S = 0.25
 # Between two asks of what Status says of a play while its sound is on the way
 # to the output, at the meter's reads (_play_out): the pace of the lab's records
 TOLD_S = 0.1
+# A sound's moment is said again only where its bar could show it (of a 10 s
+# passage, 0.2 % of the bar's width)
+SAID_S = 0.02
 # Of a play begun with no lead, the stretch its first sound's time is read
 # over (_paced): HQPlayer fills its buffers at a start, so the first ~0.3 s of
 # the source reach the meter at once, the first frame late by that much
@@ -1499,9 +1505,10 @@ class Sitting:
                 name = names[i]
                 i += 1
                 refused = False
-                for _ in range(WARM_TRIES):
+                for tried in range(1, WARM_TRIES + 1):
                     try:
-                        played = self._fragment(name, None, warm=True, since=ended)
+                        played = self._fragment(name, None, warm=True, since=ended,
+                                                whole=tried == WARM_TRIES)
                         break
                     except _WarmLate as e:
                         untold = e.cause == "untold"
@@ -2042,14 +2049,16 @@ class Sitting:
 
     def _fragment(self, name: str, anchor: Optional[float], silence_s: Optional[float] = None, *,
                   warm: bool = False, since: Optional[float] = None, label: Optional[str] = None,
-                  before: Optional[Tuple[str, "Played"]] = None, learn: bool = False) -> Played:
+                  before: Optional[Tuple[str, "Played"]] = None, learn: bool = False,
+                  whole: bool = False) -> Played:
         """Play `name`'s fragment: Play, and Pause at Play's answer — HQPlayer
         carries the Pause out before the source reaches its meter (6.3.3, the
         lab run of 2026-11-23: 32 of 32 in PCM and SDM), so the pause holds at
         the lead's start whatever the meter's reader does (AB-2 F12, §13 Q7);
         resumed, never before the meter's first frame says the build is over,
         so its sound leaves the output `silence_s` after `anchor` (the
-        warm-up: at once), and waited out to its end. The lead's mark checks
+        warm-up: at once, a short cut or the `whole` passage), and waited out
+        to its end. The lead's mark checks
         that premise after the fact (Q8). A silence that missed is played on
         (AB-3) and its slip taken in (_slip); `before`, the fragment played
         before it in its step, is the end a late landing may have waited
@@ -2065,7 +2074,7 @@ class Sitting:
         with self._cv:
             self._reads = []
         lead = self.lead_s
-        link("playlist_add", self.warm_cut if warm else self.cut, clear=True)
+        link("playlist_add", self.warm_cut if warm and not whole else self.cut, clear=True)
         played_at = time.monotonic()
         if self.form == "chain" or learn:
             return self._unaligned(name, timing, anchor, label, began, played_at, warm=warm,
@@ -2114,21 +2123,20 @@ class Sitting:
         self._held = True
         fragment = {"anchor": anchor, "resume": resume, "out_onset": None, "silence_s": silence_s, "slipped": late}
 
-        def heard(onset: float, d: float) -> None:
+        def heard(out_onset: float) -> None:
             if fragment["out_onset"] is None:
                 self.fragments.append(fragment)
-            fragment["out_onset"] = onset + d
-            self._sounds(label, onset + d)
-        onset, d, rate, last, ended = self._play_out(
+            fragment["out_onset"] = out_onset
+            self._sounds(label, out_onset)
+        onset, last, ended, t = self._play_out(
             name, timing, lambda over: self._onset(resumed), None if warm else heard)
-        out_onset, end_out = onset + d, last + d
-        t = search.Timing(d=d, start=start, r=out_onset - resumed - lead,
-                          tail=max(ended - end_out, 0.0), rate=rate)
+        out_onset, end_out = onset + t.d, last + t.d
+        t = replace(t, start=start, r=out_onset - resumed - lead)
         if warm:
             return Played(out_onset, end_out, ended, t)
         self._mend(name, t)
         gap = out_onset - anchor
-        fragment["slipped"] = late or abs(gap - silence_s) > self.tolerance
+        fragment.update(out_onset=out_onset, slipped=late or abs(gap - silence_s) > self.tolerance)
         if fragment["slipped"] and not late:    # a late one's silence is long by its lateness, not a second slip
             self._slip(name, "check", r=t.r)
         return Played(out_onset, end_out, ended, t, gap=gap, slipped=fragment["slipped"])
@@ -2158,45 +2166,55 @@ class Sitting:
         fragment = {"anchor": anchor, "resume": None, "out_onset": None, "silence_s": None, "slipped": False}
         gaps, longest = list(self.gaps), self.longest or 0.0
 
-        def heard(onset: float, d: float) -> None:
-            if fragment["out_onset"] is None:
-                self.fragments.append(fragment)
-            fragment["out_onset"] = onset + d
+        def noted(out_onset: float) -> None:
+            fragment["out_onset"] = out_onset
             if kept:
                 # the pair's learn play (`kept` False) is no silence of its
                 # record: the row's silence_s is the pair's longest P
-                gap = onset + d - anchor
+                gap, was = out_onset - anchor, self.longest
                 self.gaps, self.longest = gaps + [round(gap, 2)], max(longest, gap)
-                self._note_row(silence_s=self.longest)
-            self._sounds(label, onset + d)
-        onset, d, rate, last, ended = self._play_out(
+                if self.longest != was:
+                    self._note_row(silence_s=self.longest)
+
+        def heard(out_onset: float) -> None:
+            if fragment["out_onset"] is None:
+                self.fragments.append(fragment)
+            noted(out_onset)
+            self._sounds(label, out_onset)
+        onset, last, ended, t = self._play_out(
             name, timing, lambda over: self._paced(played_at, over), None if warm else heard)
-        out_onset, end_out = onset + d, last + d
-        # `r`, a resume's way to the output, is the pair's: no chain play resumes
-        t = search.Timing(d=d, start=max(first - began, 0.0), r=0.0, tail=max(ended - end_out, 0.0), rate=rate)
-        if timing is not None:
-            # `r` of a pair's passage learned again, after its warm-ups
-            self._mend(name, replace(t, r=timing.r + d - timing.d if timing.r else 0.0))
-        return Played(out_onset, end_out, ended, t, gap=None if warm else out_onset - anchor)
+        out_onset, end_out = onset + t.d, last + t.d
+        t = replace(t, start=max(first - began, 0.0))
+        if warm:
+            return Played(out_onset, end_out, ended, t)
+        noted(out_onset)
+        # `r`, a resume's way to the output, is the pair's: no chain play
+        # resumes, and a pair's passage learned again keeps its warm-up's
+        self._mend(name, replace(t, r=timing.r + t.d - timing.d) if timing is not None and timing.r else t)
+        return Played(out_onset, end_out, ended, t, gap=out_onset - anchor)
 
     def _play_out(self, name: str, timing: Optional[search.Timing], begun: Callable[[bool], Optional[float]],
-                  heard: Optional[Callable[[float, float], None]]) -> Tuple[float, float, int, float, float]:
+                  heard: Optional[Callable[[float], None]]) -> Tuple[float, float, float, search.Timing]:
         """`name`'s play from its first frame (its resume) to its end: when
         its sound began on the meter (`begun`, None until the frames say;
-        asked with True once the play is over), its output delay and output
-        rate, its last sounding frame's own time and when its end showed
-        (_end). The delay is what Status says last of the play: at a start
-        it may say another or none (_told), and no field of an answer tells
-        such a figure from the filter's own — so Status is asked as the
-        meter reads on (TOLD_S) until the sound has left the output, then at
-        every second, and the last word stands. Until the play says one the
-        sitting's own figure does (`timing`); with neither, it has none yet.
-        `heard` is told the beginning and the delay the play goes by as soon
-        as both are known, and again where the delay changes."""
+        asked with True once the play is over), its last sounding frame's own
+        time, when its end showed (_end), and what it says of the filter: its
+        output delay and output rate, the tail after its sound. The delay is
+        what Status says last of the play: at a start it may say another or
+        none (_told), and no field of an answer tells such a figure from the
+        filter's own — so Status is asked as the meter reads on (TOLD_S)
+        until the sound has left the output, then at every second, and the
+        last word stands. `heard` is told when the sound leaves the output:
+        by the sitting's figure (`timing`), at the meter's word alone, before
+        Status is asked anything; again where the play's own answers differ
+        by what a bar can show (SAID_S), unless a whole play heard before
+        confirmed the figure (Timing.heard): that bar never moves, for an old
+        delay said at every start would tell the filter by its jump. With no
+        figure yet, by the first the play gives."""
         from hqplayer_client import PlaybackState
-        said = None if timing is None else (timing.d, timing.rate)
-        onset = by = None
-        unheard = "HQPlayer's meter showed no sound of the passage"
+        held = None if timing is None else (timing.d, timing.rate)
+        stands = timing is not None and timing.heard
+        own = onset = by = None
         deadline = time.monotonic() + SOUND_S + self.lead_s
 
         def tell(over: bool = False) -> None:
@@ -2205,26 +2223,32 @@ class Sitting:
                 with self._cv:
                     onset = begun(over)
                 if onset is None and (over or time.monotonic() > deadline):
-                    raise Refused(unheard)
-            if onset is not None and said is not None and said[0] != by:
-                by = said[0]
+                    raise Refused("HQPlayer's meter showed no sound of the passage")
+            goes = held if stands or own is None else own
+            if onset is not None and goes is not None and (by is None or abs(goes[0] - by) > SAID_S):
+                by = goes[0]
                 if heard is not None:
-                    heard(onset, by)
+                    heard(onset + by)
 
         def told(status) -> bool:
-            nonlocal said
-            said = self._told(status, name) or said
+            nonlocal own
+            own = self._told(status, name) or own
             tell()
             return ((status is None or status.state != PlaybackState.STOPPED)
                     and (by is None or time.monotonic() < onset + by))
+        if held is not None:
+            onset = self._wait(lambda: begun(False), SOUND_S + self.lead_s, "sound of the passage")
+            tell()
         last, ended = self._end(told=told)
         tell(over=True)
         self.sounding = None
-        if said is None:
+        if own is None and held is None:
             if heard is None:
                 raise _WarmLate("untold")
             raise Refused(NO_DELAY)
-        return onset, said[0], said[1], last, ended
+        d, rate = own or held
+        return onset, last, ended, search.Timing(d=d, start=0.0, r=0.0, tail=max(ended - last - d, 0.0), rate=rate,
+                                                 heard=heard is not None and own is not None)
 
     def _told(self, status, name: str) -> Optional[Tuple[float, int]]:
         """What a Status answer says of `name`'s play: its output delay and
@@ -2240,13 +2264,17 @@ class Sitting:
         return status.output_delay, status.active_rate
 
     def _mend(self, name: str, seen: search.Timing) -> None:
-        """A heard play whose output delay or rate is not the one the sitting
-        held for its filter (a warm-up is a second long, and Status may lag
-        through all of it): what was reckoned from that one is `seen` now,
-        for every play after it."""
+        """What a play heard to its end says of its filter, `seen`: where its
+        output delay or rate is not the sitting's (a warm-up is a second
+        long, and Status may lag through all of it), what was reckoned from
+        that one is `seen` now, for every play after it; the figure it leaves
+        is one a whole play stands behind either way."""
         old = self.timings.get(name)
-        if old is not None and (old.d, old.rate) != (seen.d, seen.rate):
-            self.timings[name] = replace(old, d=seen.d, r=seen.r, tail=seen.tail, rate=seen.rate)
+        if old is None or not seen.heard:
+            return
+        if abs(old.d - seen.d) > SAID_S or old.rate != seen.rate:
+            old = replace(old, d=seen.d, r=seen.r, tail=seen.tail, rate=seen.rate)
+        self.timings[name] = replace(old, heard=True)
 
     def _not_held(self, name: str, cause: str, warm: bool, anchor: Optional[float],
                   resume: float, silence_s: Optional[float]) -> None:
@@ -2359,9 +2387,9 @@ class Sitting:
         Status is read at every second of the wait as well: an entry that is
         not the sitting's playing is another controller's. `told` hears each
         answer, and while it says so the next is asked for at the meter's
-        first read TOLD_S on. A Stop once the last sound has left the output
-        ends it no sooner (AB-3's lab evening: the end shows ~1.9 s after
-        the sound left either way)."""
+        first read TOLD_S after it. A Stop once the last sound has left the
+        output ends it no sooner (AB-3's lab evening: the end shows ~1.9 s
+        after the sound left either way)."""
         from hqplayer_client import PlaybackState
         deadline = time.monotonic() + END_S
         # What the person heard sends frames through its tail: before the
@@ -2370,7 +2398,6 @@ class Sitting:
         due = 0.0 if told is not None else None
         while True:
             quiet = self._quiet(1.0, heard=heard, due=due)
-            asked = time.monotonic()
             status = self.link("get_status")
             if quiet and status is not None and status.state == PlaybackState.STOPPED:
                 with self._cv:
@@ -2380,7 +2407,7 @@ class Sitting:
                     and status.uri and not any(t in status.uri for t in self._tokens)):
                 raise _Left(TAKEN, taken=True)
             if told is not None:
-                due = asked + TOLD_S if told(status) else None
+                due = time.monotonic() + TOLD_S if told(status) else None
             if time.monotonic() > deadline:
                 raise Refused("HQPlayer did not finish the passage")
             if quiet:
@@ -2983,8 +3010,9 @@ class Sitting:
         now = bool((self.silence_s and self.silence_s > search.LONG_SILENCE_S)
                    or any(g > search.LONG_SILENCE_S for g in self.gaps))
         if self.form == "chain" and self.phase == "testing":
-            self._long_said = self._long_said or now
-            return self._long_said
+            if self.sounding is None:       # a play's silence is settled at its end (_play_out)
+                self._long_said = self._long_said or now
+            return self._long_said or now
         return now
 
     def _own_long(self) -> Optional[float]:
