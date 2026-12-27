@@ -468,7 +468,10 @@ def pip_install(args: list, report: Callable[[str], None]) -> None:
         said.append(line)
         report(line)
     try:
-        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check", *args], heard)
+        # Nothing it installs is to be run from the PATH: its advice to add the
+        # scripts' folder there, a warning a package, is nobody's to follow
+        run_streamed([RUNTIME_PYTHON, "-m", "pip", "install", "--isolated", "--disable-pip-version-check",
+                      "--no-warn-script-location", *args], heard)
     except RuntimeError as exc:
         unanswered = any("Retrying (Retry(" in line for line in said)
         if unanswered and any("No matching distribution found" in line or "Max retries exceeded" in line
