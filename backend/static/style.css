@@ -4724,9 +4724,8 @@ a.am-kind { text-decoration: none; }
    from the room the others keep empty below — never centred, which would
    drop the one-line tiles' icons below its icon.
    The hairlines are the tiles' own, each ringed over the grid's gap, and the
-   grid's ground is the tiles': a cell no tile fills (eight of them, on a
-   machine too small for the offline databases) is empty, where the lines'
-   colour as the ground made it a highlighted button (B-556). The grid cuts
+   grid's ground is the tiles': a cell no tile fills is empty, where the
+   lines' colour as the ground made it a highlighted button (B-556). The grid cuts
    the rings at its edges. */
 .more-tiles {
   display: grid;
@@ -4756,7 +4755,8 @@ a.am-kind { text-decoration: none; }
   font-family: inherit;
   cursor: pointer;
 }
-.more-tile[hidden] { display: none; }
+/* what this machine cannot carry: its page says why */
+.more-tile.is-not-here > * { opacity: 0.45; }
 .more-tile .more-icon { margin-bottom: calc(2 * var(--px)); }
 /* two lines at most (the words sitting holds labels to ~18 characters) */
 .more-tile-label {

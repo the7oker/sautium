@@ -964,18 +964,18 @@ const fetch = url => {
 };
 const log = console.log;
 console.warn = () => {};
-const row = { hidden: false };
+const row = { dimmed: false, classList: { toggle: (name, on) => { if (name !== 'is-not-here') throw new Error(name); row.dimmed = on; } } };
 const drawer = { el: { querySelector: sel => {
     if (sel !== '[data-go="more/databases"]') throw new Error(sel); return row; } },
   %(method)s };
 (async () => {
   const seen = [];
-  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the drawer's build
-  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the answer shared
+  await drawer._syncDatabasesTile(false); seen.push([row.dimmed, asked]);   // the drawer's build
+  await drawer._syncDatabasesTile(false); seen.push([row.dimmed, asked]);   // the answer shared
   for (let i = 1; i < answers.length; i++) {                                // each open asks again
     const painted = drawer._syncDatabasesTile(true);
-    const before = row.hidden;                                            // drawn from the answer held
-    await painted; seen.push([before, row.hidden, asked]);
+    const before = row.dimmed;                                            // drawn from the answer held
+    await painted; seen.push([before, row.dimmed, asked]);
   }
   log(JSON.stringify(seen));
 })();
@@ -983,9 +983,9 @@ const drawer = { el: { querySelector: sel => {
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them():
-    """A machine too small for them and holding none has no "Offline
-    databases" tile; one that holds one, and every other machine, has it. Read
+def test_the_more_list_dims_offline_databases_where_the_node_does_not_offer_them():
+    """On a machine too small for them and holding none the "Offline databases"
+    tile is dimmed; on one that holds one, and every other machine, it is not. Read
     from the databases' own answer: once at the drawer's build, shared, and
     again at each open — drawn at once from the answer the page holds, so the
     tile does not blink."""

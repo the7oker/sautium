@@ -555,6 +555,20 @@ def _run_tool(args: list, timeout: float) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
+def _open_to_the_account(laid: Path) -> None:
+    """What pip laid out has the access of the folder it lies in. pip unpacks
+    in a folder of tempfile's and moves it here, and on Windows a moved file
+    keeps that folder's access: its owner's alone, which after a start as
+    administrator are the Administrators — no ordinary start could import it."""
+    if sys.platform != "win32":
+        return
+    result = subprocess.run(["icacls", str(laid), "/reset", "/T", "/C", "/Q"], capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode != 0:
+        logger.warning("The access of %s stays as pip made it (icacls ended with %d): a start without this one's "
+                       "rights may not read the packages", laid, result.returncode)
+
+
 def _merge(src: Path, dst: Path) -> None:
     """`src`'s files moved into `dst`, file by file (a folder two wheels
     share — a namespace, the scripts — takes both; a file laid before a
@@ -699,6 +713,7 @@ def _build(variant: str) -> Path:
         if result.returncode != 0:
             last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
             raise Failed({"kind": "check", "detail": f"{entry.filename}: {last[:300]}"})
+        _open_to_the_account(tmp)
         _merge(tmp, folder)
         st["laid"].append(entry.filename)
         _write_state(st)
