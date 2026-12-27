@@ -586,7 +586,7 @@ class NewerFormat(RuntimeError):
 
 @contextmanager
 def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False,
-             sums: Optional[Dict[str, str]] = None):
+             sums: Optional[Dict[str, str]] = None, package: Optional[str] = None):
     """A bad archive of `version` is removed, for the next load to take the
     mirror's newest: kept, it would fail each load to come, and nothing but
     Delete would end that. `checked`: its bytes were the mirror's a moment
@@ -597,20 +597,22 @@ def refusing(refused_key: str, version: str, path: str, *gone: str, checked: boo
     archive is `kept`, for the night's check (DumpJob.nightly_check); the
     settings `gone` go with the archive. One of a NewerFormat is no bad one:
     it waits for a Sautium that is not the one `newer_than` names, which
-    checks it against `sums`, the checksums of the version's archives."""
+    checks it against `sums`, the checksums of the version's archives.
+    `package` is the sum that tells it from another file of the same version."""
     from db_pool import transaction
     try:
         yield
     except (BadArchive, NewerFormat) as e:
         newer = isinstance(e, NewerFormat)
         with transaction() as cur:
-            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s", (refused_key, version))
+            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s "
+                        "AND value ->> 'package' IS NOT DISTINCT FROM %s", (refused_key, version, package))
             kept = newer or checked and cur.fetchone() is None
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept,
                                                   "newer_than": SAUTIUM if newer else None,
-                                                  "sha256": sums if newer else None})))
+                                                  "sha256": sums if newer else None, "package": package})))
             if not kept:
                 cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
         if not kept:

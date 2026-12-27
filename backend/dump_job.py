@@ -799,13 +799,13 @@ class DumpJob:
                 self._record_check("current")
                 return False
             bad = self._read(f"{self.prefix}.dump_refused")
-            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] >= version):
+            refused = bool(bad) and loader.refused(bad, version)
+            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else refused):
                 # Its archive was no good (dump_common.refusing): not gigabytes
                 # of it each night, nor the one kept for a second try twice in a
                 # night. A person's Update tries it again. One kept of an
-                # older version stops the night too, and the newest was not tried.
-                # Newer than the mirror's: had from MetaBrainz's own server
-                self._record_check("refused" if bad["version"] >= version else "failed")
+                # older version stops the night too, and the newest was not tried
+                self._record_check("refused" if refused else "failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after

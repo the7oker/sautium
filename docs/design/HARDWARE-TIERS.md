@@ -1333,7 +1333,9 @@ goes, its tables in use were never touched. The version, when it failed and
 whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
 is the ListenBrainz account's) until a load ends well, Delete or a restore, and
 the night's check does not fetch a removed one again, nor the mirror's older one
-in its place; a person's Update does. A
+in its place; a person's Update does. The statistics' package is held by its sum
+beside its version (2026-12-27): the next release may name the same dump's
+package mended, and what a Sautium of before refused was the dump's archive. A
 full disk, the database's
 too, or a database that went away is no fault of the archive, and it stays. An
 unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many

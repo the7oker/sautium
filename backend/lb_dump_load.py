@@ -139,7 +139,7 @@ def download(pinned: Dict, progress_cb: ProgressCb = _noop, hold: Hold = NO_HOLD
         if dump_common.silent(e):
             raise ConnectionError("could not reach the server that has the statistics") from e
         raise
-    with nullcontext() if resumed else refusing(REFUSED_KEY, pinned["version"], path):
+    with nullcontext() if resumed else refusing(REFUSED_KEY, pinned["version"], path, package=pinned["sha256"]):
         return verified(path, pinned["sha256"], progress_cb, hold)
 
 
@@ -275,6 +275,13 @@ def cut_on_disk() -> Optional[Dict]:
             else None)
 
 
+def refused(bad: Dict, version: str) -> bool:
+    """Whether the package of the tree's `version` is what `bad`, the record
+    of a refusal, was made of: by its sum, for the next release may name the
+    same dump's package mended, and one of before 2026-12-27 was the dump."""
+    return bad.get("package") == package()["sha256"]
+
+
 def cut_short() -> bool:
     """Whether a load was cut by the end of its process. Its working tables
     say it too — of one cut before the record was kept."""
@@ -345,7 +352,7 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             record_load(LOADING_KEY, version, expected, held["begun_bytes"], [path])
             # The tables in use were never touched: a load of a bad package is
             # over, not one to finish
-            with refusing(REFUSED_KEY, version, path, LOADING_KEY, checked=True):
+            with refusing(REFUSED_KEY, version, path, LOADING_KEY, checked=True, package=expected):
                 rows = stream_load(version, progress_cb, hold, locked=True)
             _mark_loaded(version, progress_cb)
     # Reclaim the package — the data now lives in the DB, and a future update

@@ -282,6 +282,38 @@ def test_a_bad_package_is_removed_and_the_next_update_takes_the_newest(statistic
     assert _nothing_left(statistics) and _refused(statistics) is None
 
 
+@pytest.mark.parametrize("version", [NEW, NEWER], ids=["the same dump's, mended", "a later dump's"])
+def test_the_next_sautiums_package_is_tried_by_the_night_where_the_last_was_refused(statistics, job, version):
+    """What is refused is the package, by its sum, and not all there will be of its dump: a sum named wrong in one
+    release is mended by the next."""
+    statistics.publish(NEW)
+    statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
+    for _ in range(2):                                      # the first is forgiven
+        job.start()
+        assert _ended(job) and job.state["error"]
+    assert _night(statistics, job, "listenbrainz", after=48) == "refused" and not job.state["running"]
+    statistics.publish(version)
+    assert _night(statistics, job, "listenbrainz", after=48) is True
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == version
+
+
+@pytest.mark.parametrize("dump", [NEW, NEWER], ids=["the package's own", "a later one"])
+def test_an_archive_a_sautium_of_before_refused_says_nothing_of_the_package(statistics, job, dump):
+    """The 25 GB of that dump were no good on this machine; the package is another file, never tried here. Its first
+    failure is a first one too."""
+    statistics.cur.execute("INSERT INTO user_settings (key, value) VALUES ('listenbrainz.dump_refused', %s::jsonb)",
+                           (json.dumps({"version": dump, "at": 0, "kept": False, "newer_than": None, "sha256": None}),))
+    statistics.publish(NEW)
+    good = Path(lb._package_path(NEW)).read_bytes()
+    path = statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
+    assert _night(statistics, job, "listenbrainz", after=48) is True
+    assert _ended(job) and job.state["error"] and path.exists() and _failed(statistics, kept=True) == NEW
+    path.write_bytes(good)
+    lb.published.LB_PACKAGE.write_text(json.dumps(_pin(NEW, path)))
+    assert _night(statistics, job, "listenbrainz", after=48) is True
+    assert _ended(job) and lb.loaded_version() == NEW and _refused(statistics) is None
+
+
 def test_a_machine_short_of_memory_costs_no_download(statistics, job, monkeypatch):
     """What zstd says of memory it was not given is an error of the archive's kind: 25 GB went for it in 0.3.21, and
     their version was refused."""

@@ -290,6 +290,9 @@ class _Loader(types.ModuleType):
     def loaded_version(self):
         return self.loaded
 
+    def refused(self, bad, version):
+        return bad["version"] >= version
+
     def stats(self):
         return {"loaded": self.loaded is not None}
 
