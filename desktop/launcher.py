@@ -1657,7 +1657,7 @@ class LauncherApp(ctk.CTk):
             dispatch({"phase": "error", "message": f"could not start: {e}"})
 
     def _create_backup(self):
-        """Settings & Tools › Backup & Restore › Create backup…: the CLI on the backend
+        """Settings & Tools › Backup & Restore › Create backup: the CLI on the backend
         interpreter, its events in the tab's row and on the progress line.
         The backend keeps serving — pg_dump reads a snapshot."""
         from desktop.backup_task import CliRun

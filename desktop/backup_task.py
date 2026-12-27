@@ -162,7 +162,7 @@ class CliRun:
 
     @classmethod
     def backup(cls, service_manager, on_event) -> "CliRun":
-        # the person's "Create backup…": made at once, beside the music (B-214)
+        # the person's "Create backup": made at once, beside the music (B-214)
         return cls(service_manager, ["create", "--now"], on_event, job="Backup")
 
     @classmethod

@@ -719,7 +719,7 @@ from the sketch above, each for a reason found while building:
   its snapshot, and a load's next table waits with it. A backup a
   person starts runs at once, beside the music (the owner's decision of
   2026-12-01, B-214): `backup create --now` — the Web UI's "Back up now"
-  and the launcher's "Create backup…" pass it, a hand-run CLI says it, and
+  and the launcher's "Create backup" pass it, a hand-run CLI says it, and
   the line a paused run prints names it; with no flag, the weekly task's
   contract, it waits. A person's backup that comes while the weekly one
   waits takes its place (the design session's answer, 2026-12-01, B-244):
@@ -768,7 +768,7 @@ from the sketch above, each for a reason found while building:
   the file lands, so the Settings › Library card and `/api/settings/backup*`
   were removed. (Since 2026-11-19 the Web UI makes one again — "Back up now",
   `backend/backup_job.py`, the file kept on the node and no route serving
-  it; since 2026-11-26 with no password and no step-up.) The launcher's Settings & Tools › Backup & Restore › "Create backup…" runs
+  it; since 2026-11-26 with no password and no step-up.) The launcher's Settings & Tools › Backup & Restore › "Create backup" runs
   the very CLI a Docker node's weekly task runs (`desktop/backup_task.py`
   spawns `python -m backup create --now --progress-json --cancel-on-stdin` — no
   password since 2026-11-26 — on the backend interpreter with
@@ -824,7 +824,7 @@ from the sketch above, each for a reason found while building:
   another machine. A node whose key is still being made, or that has no
   identity, refuses with words that say so (`node_backup.live_seed`).
 
-Entry points: launcher Settings & Tools › Backup & Restore › "Create backup…" and
+Entry points: launcher Settings & Tools › Backup & Restore › "Create backup" and
 "Restore from backup…", the wizard's identity step ("Restore from a
 backup…", the restore runs after `full_init`); `python -m backup
 create|inspect|restore|selftest` in the container (`docker compose run
@@ -857,7 +857,7 @@ launcher helpers); the database half is `python -m backup selftest`.
   seed from `p2p_identity.load_signing_key` (no password since 2026-11-26), the playback signal
   (`PlaybackSignal` held by the backend, `PlaybackHold` waited on by the
   job), `--progress-json` / `--cancel-on-stdin` for the launcher.
-- `desktop/backup_task.py` — the launcher's "Create backup…", "Merge from
+- `desktop/backup_task.py` — the launcher's "Create backup", "Merge from
   backup…", "Export enrichment…", "Import enrichment…": runs that CLI on
   the backend interpreter with `service_manager.backend_env()`, streams its
   events into the action's row, cancels via stdin; `latest_backup()` for
@@ -867,7 +867,7 @@ launcher helpers); the database half is `python -m backup selftest`.
   Settings & Tools › Backup & Restore and the wizard; `desktop/launcher.py` stops and
   restarts the services around it.
 - `desktop/settings.py` — the Settings & Tools dialog: General (ports) and
-  Backup & Restore (node backup status line, "Create backup…" / "Cancel
+  Backup & Restore (node backup status line, "Create backup" / "Cancel
   backup", "Restore from backup…"; "Merge from backup…"; the share export /
   import; "Export identity…" / "Import identity…", the identity file of
   `desktop/identity_file.py` since 2026-11-26), `ExportDialog`, `IdentityExportDialog`, `IdentityImportDialog`.

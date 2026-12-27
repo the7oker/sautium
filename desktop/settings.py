@@ -131,7 +131,7 @@ class SettingsDialog(ctk.CTkToplevel):
         tab = self.tabview.tab(TAB_BACKUP)
         from desktop.backup_task import backup_dir, export_dir
 
-        # Node backup: "Create backup…" runs the same CLI a Docker node's weekly
+        # Node backup: "Create backup" runs the same CLI a Docker node's weekly
         # task runs, as the person's (`--now`: beside the music;
         # desktop/backup_task.py); the restore replaces the database with the
         # file's (desktop/restore.py).
@@ -139,7 +139,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self._backup_status = self._status(tab, self._backup_status_text())
         row = self._button_row(tab)
         self._rows["backup"] = _JobRow(
-            tab, ctk.CTkButton(row, text="Create backup…", width=150, command=self._create_backup,
+            tab, ctk.CTkButton(row, text="Create backup", width=150, command=self._create_backup,
                                fg_color="transparent", border_width=1),
             cancel_text="Cancel backup", on_cancel=lambda: self._cancel("backup"))
         self._rows["backup"].button.pack(side="left", padx=(0, 6))

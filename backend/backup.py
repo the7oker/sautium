@@ -13,7 +13,7 @@ tools — and is the ONE implementation of "make a backup" for every caller:
     `/app/data/backup`) and the `.sbk` suffix are a contract that script
     relies on; a non-zero exit is its failure signal; with no flag it waits
     while HQPlayer plays on this machine (below);
-  * the launcher's Settings & Tools › Backup & Restore › "Create backup…", which runs
+  * the launcher's Settings & Tools › Backup & Restore › "Create backup", which runs
     this same CLI on the backend interpreter (desktop/backup_task.py) with
     `--now --progress-json --cancel-on-stdin`, and the Web UI's "Back up
     now" (backend/backup_job.py), the same;
