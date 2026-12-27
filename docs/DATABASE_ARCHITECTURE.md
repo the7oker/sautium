@@ -1890,7 +1890,7 @@ the song's two places, and each takes the recording it carries along. Only what
 nothing says goes, and the canon binds it anew: a recording that files at two
 positions of the copy carry both, and a binding of the old track that no file
 on it carries. Until then every binding of such a track went with the stamps of
-all its files, and 28 files of 42,589 of one library lost a right one.
+all its files: 22 right ones, on 10 copies, when one library's cards were dealt.
 
 **A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
 cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
