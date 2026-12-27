@@ -2008,7 +2008,7 @@ def test_the_gate_brings_an_identity_back_and_asks_nothing_before_its_key():
     assert out["confirms"] == [] and out["reloaded"] is True
     assert [{k: v for k, v in body.items() if k != "_pad"} for body in out["sent"]] == [
         {"username": "owner", "password": "a password", "setup_code": "AAAA-BBBB-CCCC",
-         "keep": False, "email": "", "anew": False}]
+         "keep": False, "email": "", "anew": ""}]
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": False}, confirm=True)
     assert "docker logs" in out["fields"]
 

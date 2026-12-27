@@ -1288,6 +1288,14 @@ def _random_account(d, username: str, email: str, held: bool, place) -> dict:
             "public_key_hex": pubkey}
 
 
+def _another_refused(account: dict) -> Optional[str]:
+    """The owner's "no" to the identity `account`'s key is; the key's state
+    after it."""
+    if not _undo_account(account, "another_identity") and key_state() == "interrupted":
+        _publish_birth({"status": "interrupted", "purpose": "resume"})
+    return key_state()
+
+
 async def decide_new_identity(make: bool, keep: bool = False) -> dict:
     """The owner's word on a key made that is not the identity this node's
     records name (key_state "another_identity"): `make` places it — the
@@ -1308,10 +1316,7 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
             raise NothingHeld()
         if not make:
             _held = None
-            if (not await asyncio.to_thread(_undo_account, held["account"], "another_identity")
-                    and key_state() == "interrupted"):
-                _publish_birth({"status": "interrupted", "purpose": "resume"})
-            return {"key": key_state()}
+            return {"key": await asyncio.to_thread(_another_refused, held["account"])}
         weak = held["weak"]
         if weak is not None and (weak["zone"] == "refused" or not keep):
             raise WeakPassword(weak)
