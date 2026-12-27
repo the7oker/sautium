@@ -109,6 +109,67 @@ def test_the_worker_makes_one_key_at_a_time_and_says_its_estimate_once():
     assert ends == [ni.derive_seed("owner", "a made-up one")] and birth.state() is None
 
 
+def test_a_derivation_let_go_is_waited_for_and_never_heard(monkeypatch):
+    """The account was begun anew: the C call under way cannot be stopped, so
+    the next one waits for its end, two never hold the memory of two, and the
+    estimate said for it counts both."""
+    birth = identity_birth.Birth()
+    begun, gate, running, most = threading.Event(), threading.Event(), [], []
+    real = ni.derive_seed
+
+    def slow(username, password):
+        running.append(username)
+        most.append(len(running))
+        if username == "first":
+            begun.set()
+            assert gate.wait(20)
+        try:
+            return real(username, password)
+        finally:
+            running.remove(username)
+    monkeypatch.setattr(ni, "derive_seed", slow)
+    monkeypatch.setattr(identity_birth, "expected_seconds", lambda: 300.0)
+    heard, ends, done = [], [], threading.Event()
+
+    def start(name):
+        return birth.start(name, "a made-up one", purpose="create", said=lambda s: heard.append((name, s)),
+                           done=lambda seed: (ends.append((name, seed)), done.set()),
+                           failed=lambda e: ends.append((name, e)))
+    assert start("first") and begun.wait(20)
+    birth.let_go()
+    assert birth.state() is None and start("second")
+    assert not start("third")                              # one at a time, as ever
+    while len(heard) < 2:
+        threading.Event().wait(0.01)
+    assert [name for name, _s in heard] == ["first", "second"]
+    assert heard[0][1]["expected_s"] == 300 and 590 <= heard[1][1]["expected_s"] <= 600
+    assert ends == [] and birth.state()["username"] == "second"
+    gate.set()
+    assert done.wait(20)
+    assert ends == [("second", real("second", "a made-up one"))] and most == [1, 1]
+    birth._thread.join(20)
+    assert birth.state() is None
+
+
+def test_a_derivation_let_go_before_its_own_began_begins_none(monkeypatch):
+    birth = identity_birth.Birth()
+    measuring, gate = threading.Event(), threading.Event()
+
+    def estimate():
+        measuring.set()
+        assert gate.wait(20)
+        return 300.0
+    monkeypatch.setattr(identity_birth, "expected_seconds", estimate)
+    monkeypatch.setattr(ni, "derive_seed", lambda *a: pytest.fail("derived for nobody"))
+    said = []
+    birth.start("first", "a made-up one", purpose="create", done=said.append, said=said.append, failed=said.append)
+    assert measuring.wait(20)
+    birth.let_go()
+    gate.set()
+    birth._thread.join(20)
+    assert said == [] and birth.state() is None
+
+
 def test_a_worker_that_fails_says_so_and_holds_nothing(caplog):
     birth = identity_birth.Birth()
     failed = threading.Event()
@@ -224,7 +285,7 @@ def test_a_start_says_a_key_whose_making_stopped_and_a_sign_in_makes_it_again(un
     assert unborn.said == [{"status": "interrupted", "purpose": "resume"}]
 
     async def signed_in():
-        return await device_auth.resume_birth("a made-up one amber")
+        return await device_auth.resume_birth("a made-up one amber", ni.read_account(unborn.folder))
     assert asyncio.run(signed_in()) is True
     assert [b["purpose"] for b in unborn.births] == ["resume"]
     unborn.births.finish()
@@ -237,7 +298,7 @@ def test_a_launchers_backend_resumes_no_key_and_says_nothing_of_it(unborn, monke
     device_auth.say_key_at_start()
 
     async def signed_in():
-        return await device_auth.resume_birth("a made-up one amber")
+        return await device_auth.resume_birth("a made-up one amber", ni.read_account(unborn.folder))
     assert asyncio.run(signed_in()) is False and unborn.said == [] and unborn.births == []
 
 
@@ -303,7 +364,7 @@ def test_no_random_identity_is_minted_beside_an_account_waiting_for_its_key(tmp_
 def test_a_launchers_backend_leaves_even_a_random_key_to_the_launcher(unborn, monkeypatch):
     (unborn.folder / "account.json").unlink()
     monkeypatch.setattr(device_auth, "launcher_mode", lambda: True)
-    made = device_auth._random_account(unborn.folder, "owner", "", False)
+    made = device_auth._random_account(unborn.folder, "owner", "", False, device_auth._place_account)
     assert made == {"username": "owner", "key": "interrupted"}
     assert ni.read_account(unborn.folder)["anonymous"] is True
     assert not (unborn.folder / "node_ed25519.key").exists() and unborn.arrived == []

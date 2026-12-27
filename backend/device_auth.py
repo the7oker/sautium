@@ -147,8 +147,16 @@ _create_lock = asyncio.Lock()
 # port could make one — and own the node — so the account is made only with
 # a code the node writes where its owner alone reads: its log, and
 # SETUP_CODE_FILE in the identity folder (a Docker node's bind-mounted
-# ./data/node_identity). One per start of a node with no account; it dies
-# with the account's creation, and a wrong try never changes it.
+# ./data/node_identity). One per start of a node whose account has no key;
+# it dies when the key is placed, and a wrong try never changes it.
+#
+# Until then it also begins the account anew (since 2026-12-27, B-702): a
+# password lost in the minutes its key takes, or after a stop cut them short,
+# would otherwise cost the library. Nothing was signed yet and nobody in the
+# network knows the account (node_identity.key_never_existed, asked of the
+# folder at each try). It gives its reader nothing new: the same console
+# shows the pairing code. Only where this process makes the key
+# (births_here); a launcher begins it anew in its own window.
 #
 # It is typed by hand, so it is short and forgiving (since 2026-11-19,
 # PI-NODE-2B Q20): 8 characters, 40 bits, read out of whatever was typed or
@@ -306,7 +314,8 @@ def prime() -> None:
 # The account's id as this process last read or wrote it ("" with no
 # account; None before the first read). Read once, as the epoch is, "no
 # account" included: the token derives from it, and only this process's
-# writers change it, each saying so (_place_account, _undo_account). An
+# writers change it, each saying so (_place_account, _replace_account,
+# _undo_account). An
 # account another process places — the launcher's wizard, before this one
 # starts; an identity file imported by hand in a Docker node's console, which
 # its restart follows — is this process's at its next start. Read from the
@@ -327,6 +336,29 @@ def _account_written(account: Optional[dict]) -> None:
     global _account_id_cache
     with _grant_lock:
         _account_id_cache = (account or {}).get("account_id") or ""
+
+
+def _replace_account(d, account: dict) -> None:
+    """The account begun anew over one whose key has never existed, one step
+    under _grant_lock as _place_account's: KeyFinished, and nothing changed,
+    once a key is there. What was the old attempt's ends with it: the
+    browsers paired with it (another id, another token), its key's making,
+    the one held for the owner's word, the wrong guesses at its password."""
+    global _held
+    from desktop.node_identity import KeyExists, begin_account_anew
+    with _grant_lock:
+        try:
+            begin_account_anew(d, account)
+        except KeyExists:
+            raise KeyFinished() from None
+        _account_written(account)
+        _held = None
+        _birth.let_go()
+        for name in ("login", "signed"):
+            _doors[name].update(failures=0, shut_until=0.0)
+    _grant_changed()
+    logger.warning("The account was begun anew with the setup code, its key never made: the browsers "
+                   "paired with the one before are signed out")
 
 
 def _place_account(d, account: dict) -> None:
@@ -655,6 +687,11 @@ class AccountExists(Exception):
     """Raised when setup is attempted on a node that already has an identity."""
 
 
+class KeyFinished(AccountExists):
+    """Raised when an account is begun anew whose key exists: nothing but its
+    password, or its identity file, brings such an account back."""
+
+
 class WrongSetupCode(Exception):
     """The setup code given is not the one this node wrote at its start."""
 
@@ -771,10 +808,30 @@ def _code(groups: int) -> str:
                     for _ in range(groups))
 
 
+def begin_anew_open() -> bool:
+    """Whether the setup code begins this node's account anew: its key has
+    never existed, and this process is the one that makes it."""
+    from desktop.node_identity import key_never_existed
+    d = _identity_dir()
+    return d is not None and births_here() and key_never_existed(d)
+
+
+def setup_open() -> bool:
+    """Whether the setup's door is open: no account and no key, or an account
+    that may be begun anew."""
+    return not (account_configured() or identity_key_on_disk()) or begin_anew_open()
+
+
+def _retire_setup_code() -> None:
+    global _setup_code
+    _setup_code = None
+    (_identity_dir() / SETUP_CODE_FILE).unlink(missing_ok=True)
+
+
 def prepare_setup() -> None:
-    """At start, on a node with no account: its setup code, minted and
-    written to SETUP_CODE_FILE (readable by the node's user alone) and to
-    the log. A node with an account leaves no code behind."""
+    """At start, on a node whose account has no key (setup_open): its setup
+    code, minted and written to SETUP_CODE_FILE (readable by the node's user
+    alone) and to the log. Any other leaves no code behind."""
     import os
     global _setup_code
     d = _identity_dir()
@@ -782,7 +839,7 @@ def prepare_setup() -> None:
         return
     path = d / SETUP_CODE_FILE
     # A key on disk is an identity, named or not: creation could only refuse
-    if account_configured() or identity_key_on_disk():
+    if not setup_open():
         path.unlink(missing_ok=True)
         if not account_configured():
             logger.warning("The identity folder holds a key but no account name (node_info.json): "
@@ -795,6 +852,11 @@ def prepare_setup() -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(_setup_code + "\n")
     # A warning: the owner has something to do, whatever the log level
+    if account_configured():
+        logger.warning("The key of this node's account is not made yet: its password makes it. If the password "
+                       "is lost, the setup code to begin the account anew is %s (also in %s in the identity "
+                       "folder; a new one at each start)", _setup_code, SETUP_CODE_FILE)
+        return
     logger.warning("No account yet. The setup code to create it is %s (also in %s in the identity folder; "
                    "a new one at each start)", _setup_code, SETUP_CODE_FILE)
 
@@ -863,6 +925,32 @@ def _start_birth(username: str, password: str, purpose: str, done) -> bool:
     said = _publish_birth if purpose != "rotate" else (lambda state: None)
     return _birth.start(username, password, purpose=purpose, done=done, said=said,
                         failed=failed, slot=_memory_slots)
+
+
+def _start_key(account: dict, password: str, purpose: str, held: bool, weak: Optional[dict]) -> bool:
+    """The making of `account`'s key started, while `account` is still the
+    folder's — one step against its being begun anew (_replace_account): a
+    password checked against the account before it never makes the new one's
+    key. Off the loop (_grant_lock)."""
+    with _grant_lock:
+        if not _still_here(account):
+            return False
+        return _start_birth(account["username"], password, purpose, _born(account, held, weak))
+
+
+def _still_here(account: dict) -> bool:
+    """Whether `account` is the one the folder holds. Under _grant_lock."""
+    return (_account() or {}).get("account_id") == account["account_id"]
+
+
+def _place_key(d, key, account: dict) -> dict:
+    """`account`'s key placed (node_identity.place_account_key) and on
+    record; the setup code dies with it. Returns the info."""
+    from desktop.node_identity import place_account_key, public_hex
+    info = place_account_key(d, key, account)
+    _record_signing_key(public_hex(key))
+    _retire_setup_code()
+    return info
 
 
 def _on_loop(coro_fn) -> None:
@@ -936,11 +1024,14 @@ def stop_born_listener() -> None:
         _born_listener.stop()
 
 
+BEGUN_ANEW = "The account was begun anew while its key was being made: the key is dropped"
+
+
 def _born(account: dict, held: bool, weak: Optional[dict]):
     """The end of a creation's derivation (`seed` in the worker's thread)."""
     def done(seed: bytes) -> None:
         global _held
-        from desktop.node_identity import (RESERVED_REFUSAL, key_from_seed, place_account_key,
+        from desktop.node_identity import (RESERVED_REFUSAL, AccountReplaced, key_from_seed,
                                            pubkey_on_disk, public_hex)
         d = _identity_dir()
         key = key_from_seed(seed)
@@ -948,10 +1039,14 @@ def _born(account: dict, held: bool, weak: Optional[dict]):
         if not _may_take_name(account["username"], pubkey):
             logger.warning("The reserved nickname's account was not made: the key it derives "
                            "is not Support's")
-            _undo_account(RESERVED_REFUSAL)
+            _undo_account(account, RESERVED_REFUSAL)
             return
         if held and _another_identity(pubkey):
-            _held = {"key": key, "account": account, "weak": weak}
+            with _grant_lock:
+                if not _still_here(account):
+                    logger.info(BEGUN_ANEW)
+                    return
+                _held = {"key": key, "account": account, "weak": weak}
             logger.warning("The account's key is not the identity this node's records name: "
                            "the owner is asked")
             # No verdict in it: the state is read in the clear (the identity
@@ -960,29 +1055,34 @@ def _born(account: dict, held: bool, weak: Optional[dict]):
             _publish_birth({"status": "another_identity"})
             return
         try:
-            place_account_key(d, key, account)
+            _place_key(d, key, account)
+        except AccountReplaced:
+            logger.info(BEGUN_ANEW)
+            return
         except FileExistsError:
             _record_signing_key(pubkey_on_disk(d))
+            _retire_setup_code()
             logger.error("A key landed in the identity folder while the account's was made: "
                          "it stays, and the one made is dropped")
             return
         except OSError:
             # A key that could not be placed (a full disk) leaves no account
             # behind: the setup is offered again, its new code in the log
-            _undo_account("failed")
+            _undo_account(account, "failed")
             raise
-        _record_signing_key(pubkey)
         _key_arrived(pubkey)
     return done
 
 
-def _undo_account(detail: str) -> None:
-    """The account made before its key is taken back (a refusal its key
+def _undo_account(account: dict, detail: str) -> None:
+    """`account`, made before its key, is taken back (a refusal its key
     decided, the owner's "no" to another identity): its file goes, and the
-    node offers its setup again, with a new code."""
-    d = _identity_dir()
+    node offers its setup again, with a new code. One begun anew meanwhile
+    stands."""
+    from desktop.node_identity import take_account_back
     with _grant_lock:
-        (d / "account.json").unlink(missing_ok=True)
+        if not take_account_back(_identity_dir(), account["account_id"]):
+            return
         _account_written(None)
     _grant_changed()
     prepare_setup()
@@ -991,7 +1091,7 @@ def _undo_account(detail: str) -> None:
 
 async def create_account(username: str, password: str, setup_code: str,
                          new_identity: bool = False, keep: bool = False,
-                         email: str = "") -> dict:
+                         email: str = "", anew: bool = False) -> dict:
     """Create the node's account from username+password: its file at once
     (desktop/node_identity.new_account — the sign-in hash, the token's id),
     its key derived in the background (identity_birth), placed as the
@@ -1018,8 +1118,14 @@ async def create_account(username: str, password: str, setup_code: str,
     typed beside it one of the words an attacker tries first) — at once where
     the database names no identity; where it does, the identity of record
     comes back whatever its password, and another is held to the same edge
-    at the owner's word."""
-    global _setup_code, _loop
+    at the owner's word.
+
+    `anew`: the person begins the account anew, its password lost before its
+    key was made (begin_anew_open) — asked for by name, so a form sent twice
+    or an old tab replaces nothing. The new account takes the old one's place
+    in one step (_replace_account), and everything else on the node stays.
+    KeyFinished once the key is there, whatever was read before."""
+    global _loop
     from db_pool import in_grant_lane
     from desktop.node_identity import RESERVED_REFUSAL, new_account
     d = _identity_dir()
@@ -1027,8 +1133,10 @@ async def create_account(username: str, password: str, setup_code: str,
         raise RuntimeError("no identity directory configured")
 
     async with _create_lock:
-        if account_configured() or identity_key_on_disk():
-            raise AccountExists()
+        over = anew and begin_anew_open()
+        if not over and (account_configured() or identity_key_on_disk()):
+            raise KeyFinished() if anew and births_here() else AccountExists()
+        place = _replace_account if over else _place_account
         # The setup's door: shut by wrong codes, it answers before a code is
         # compared; one try at a time is the lock's. The code is never
         # burned — a wrong try leaves it as it is.
@@ -1056,11 +1164,8 @@ async def create_account(username: str, password: str, setup_code: str,
         held = await asyncio.to_thread(of_record)
         if not password:
             _loop = asyncio.get_running_loop()
-            made = await asyncio.to_thread(_random_account, d, username, email,
-                                           held and not new_identity)
-            _setup_code = None
-            (d / SETUP_CODE_FILE).unlink(missing_ok=True)
-            return made
+            return await asyncio.to_thread(_random_account, d, username, email,
+                                           held and not new_identity, place)
         weak = None
         if not held:
             await asyncio.to_thread(check_new_password, password, username, email, keep)
@@ -1076,35 +1181,35 @@ async def create_account(username: str, password: str, setup_code: str,
         # The person's word for a password under a year: a key made again
         # after a stop holds it to the same edge (resume_birth)
         account["kept"] = bool(keep)
-        await in_grant_lane(_place_account, d, account)
-        _setup_code = None
-        (d / SETUP_CODE_FILE).unlink(missing_ok=True)
+        await in_grant_lane(place, d, account)
         _loop = asyncio.get_running_loop()
         if not births_here():
+            _retire_setup_code()
             # A launcher's node: its window makes the key, asking the
             # password once at its next start — one process makes a key
             logger.info("The account is made; the launcher makes its key at its next start")
             return {"username": username, "key": "interrupted"}
-        _start_birth(username, password, "create",
-                     _born(account, held and not new_identity, weak))
+        await asyncio.to_thread(_start_key, account, password, "create", held and not new_identity, weak)
         return {"username": username, "key": "deriving"}
 
 
-def _random_account(d, username: str, email: str, held: bool) -> dict:
-    """The setup's account with no password: a random key, at once — nothing
+def _random_account(d, username: str, email: str, held: bool, place) -> dict:
+    """The setup's account with no password, put in the folder by `place`
+    (_place_account, _replace_account): a random key, at once — nothing
     would derive it again (SEC-S5 §15, §20). Over records of another identity
     it is held for the owner's word like any other key that is not theirs."""
     global _held
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    from desktop.node_identity import RESERVED_REFUSAL, new_account, place_account_key, public_hex
+    from desktop.node_identity import RESERVED_REFUSAL, new_account, public_hex
     account = new_account(username, "", source="form", email=email, anonymous=True)
     key = Ed25519PrivateKey.generate()
     pubkey = public_hex(key)
     if not _may_take_name(username, pubkey):
         raise ValueError(RESERVED_REFUSAL)
-    _place_account(d, account)
+    place(d, account)
     if not births_here():
+        _retire_setup_code()
         # A launcher's node: its window makes the key (a random one, at once)
         logger.info("The account is made; the launcher makes its random key at its next start")
         return {"username": username, "key": "interrupted"}
@@ -1112,8 +1217,7 @@ def _random_account(d, username: str, email: str, held: bool) -> dict:
         _held = {"key": key, "account": account, "weak": None}
         _publish_birth({"status": "another_identity"})
         return {"username": username, "key": "another_identity"}
-    info = place_account_key(d, key, account)
-    _record_signing_key(pubkey)
+    info = _place_key(d, key, account)
     _key_arrived(pubkey)
     return {"username": username, "key": "ready", "invite_code": info["invite_code"],
             "public_key_hex": pubkey}
@@ -1131,14 +1235,14 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
     whatever its password); no takes the account back and the setup is
     offered again. NothingHeld with no such key."""
     global _held, _loop
-    from desktop.node_identity import place_account_key, public_hex
+    from desktop.node_identity import public_hex
     async with _create_lock:
         held = _held
         if held is None:
             raise NothingHeld()
         if not make:
             _held = None
-            await asyncio.to_thread(_undo_account, "another_identity")
+            await asyncio.to_thread(_undo_account, held["account"], "another_identity")
             return {"key": None}
         weak = held["weak"]
         if weak is not None and (weak["zone"] == "refused" or not keep):
@@ -1148,12 +1252,7 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
             held["account"]["kept"] = True
         _held = None
         pubkey = public_hex(held["key"])
-
-        def placed() -> dict:
-            info = place_account_key(_identity_dir(), held["key"], held["account"])
-            _record_signing_key(pubkey)
-            return info
-        info = await asyncio.to_thread(placed)
+        info = await asyncio.to_thread(_place_key, _identity_dir(), held["key"], held["account"])
         logger.warning("A new identity was made on the owner's word (%s), over records the "
                        "identity of record signed", info["invite_code"])
     _loop = asyncio.get_running_loop()
@@ -1177,14 +1276,12 @@ def say_key_at_start() -> None:
         # for the owner's word over records of another identity
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-        from desktop.node_identity import place_account_key, public_hex
         key = Ed25519PrivateKey.generate()
         if _holds_identity():
             _held = {"key": key, "account": account, "weak": None}
             _publish_birth({"status": "another_identity"})
             return
-        place_account_key(_identity_dir(), key, account)
-        _record_signing_key(public_hex(key))
+        _place_key(_identity_dir(), key, account)
         import p2p_identity
         p2p_identity.forget_cached()
         logger.warning("The account's random key was not placed before the node stopped: made again")
@@ -1194,18 +1291,17 @@ def say_key_at_start() -> None:
     _publish_birth({"status": "interrupted", "purpose": "resume"})
 
 
-async def resume_birth(password: str) -> bool:
-    """A sign-in whose password the hash just took, on an account whose key
-    was not made (a stop came first): its making starts again, on this
-    process's loop. False where none starts (made, making, held, or the
+async def resume_birth(password: str, account: Optional[dict]) -> bool:
+    """A sign-in whose password `account`'s hash just took, its key not made
+    (a stop came first): its making starts again, on this process's loop.
+    False where none starts (made, making, held, begun anew meanwhile, or the
     launcher's to make)."""
     global _loop
     _loop = asyncio.get_running_loop()
-    return await asyncio.to_thread(_birth_again, password)
+    return await asyncio.to_thread(_birth_again, password, account)
 
 
-def _birth_again(password: str) -> bool:
-    account = _account()
+def _birth_again(password: str, account: Optional[dict]) -> bool:
     if not births_here() or account is None or key_state() != "interrupted":
         return False
     logger.info("The account's key was not made before a stop: its making starts again")
@@ -1215,8 +1311,7 @@ def _birth_again(password: str) -> bool:
     # back whatever its password: another identity made from it is refused
     weak = verdict if (verdict["zone"] == "refused"
                        or (verdict["zone"] == "word" and not account.get("kept"))) else None
-    return _start_birth(account["username"], password, "resume",
-                        _born(account, _holds_identity(), weak))
+    return _start_key(account, password, "resume", _holds_identity(), weak)
 
 
 class WrongPassword(Exception):
@@ -1486,6 +1581,7 @@ async def password_tried(password: str, *, signed: bool = False) -> bool:
     if (not password or not account_configured()
             or (not password_door() and not older_identity())):
         return False
+    account = _account()
     door["in_flight"] += 1
     try:
         ok = await verify_password(password, signed=signed)
@@ -1494,7 +1590,7 @@ async def password_tried(password: str, *, signed: bool = False) -> bool:
     if ok:
         door["failures"] = 0
         door["shut_until"] = 0.0
-        await resume_birth(password)
+        await resume_birth(password, account)
     else:
         await login_refused("signed" if signed else "login")
     return ok
