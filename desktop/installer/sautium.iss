@@ -144,15 +144,47 @@ begin
   end;
 end;
 
+// A word in PowerShell's single quotes: it reads four more characters as one,
+// and a folder may hold any of the five.
+function Quoted(Word: String): String;
+var
+  I: Integer;
+begin
+  Result := '''';
+  for I := 1 to Length(Word) do
+  begin
+    if Pos(Word[I], '''' + #$2018 + #$2019 + #$201A + #$201B) > 0 then
+      Result := Result + Word[I];
+    Result := Result + Word[I];
+  end;
+  Result := Result + '''';
+end;
+
+// Out go the rules of this installation's two programs, the answers to
+// Windows' own question about them among those (a Block of its left behind
+// would shut out a reinstall), and what a launcher before 2026-12 made by port
+// alone. A Docker node's rule on the same computer (docs/DOCKER.md) bears the
+// same kind of name and stays, as do another account's.
+function FirewallSweep(Python, Launcher: String): String;
+begin
+  Result :=
+    'Get-NetFirewallRule -DisplayName ''Sautium (*'' -ErrorAction SilentlyContinue | Where-Object { ' +
+    '$_.DisplayName -ne ''Sautium (TCP 8800)'' -and ($_ | Get-NetFirewallApplicationFilter).Program -eq ''Any'' } | ' +
+    'Remove-NetFirewallRule; ' +
+    'foreach ($p in ' + Quoted(Python) + ', ' + Quoted(Launcher) + ') { & ' + Quoted(ExpandConstant('{sys}\netsh.exe')) +
+    ' advfirewall firewall delete rule name=all dir=in (''program='' + $p) }';
+end;
+
 procedure RemoveFirewallRules();
 var
   ResultCode: Integer;
 begin
-  // The launcher opened these with an elevation of its own (one UAC prompt
-  // per rule); closing them takes one more. Declining leaves the rules and
-  // finishes the uninstall.
-  ShellExec('runas', 'powershell.exe',
-    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-NetFirewallRule -DisplayName ''Sautium (*'' | Remove-NetFirewallRule"',
+  // The launcher made them with one elevation of its own; taking them out
+  // needs one more. Declining leaves the rules and finishes the uninstall.
+  ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+    FirewallSweep(ExpandConstant('{localappdata}\Sautium\app\python312\python.exe'),
+                  ExpandConstant('{app}\runtime\Sautium.exe')) + '"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 

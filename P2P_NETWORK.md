@@ -1293,8 +1293,9 @@ them):
 **The launcher's ports.** A peer port the machine refuses at the start
 (another program holds it, Windows keeps its range back) has a spare: drawn
 once, kept beside it in the config (`p2p.spare_port`,
-`p2p_manager.settled_port`) and chosen before the firewall rule, the mapping,
-the DHT, the beacon and the chat name a port. The first stays the node's: the
+`p2p_manager.settled_port`) and chosen before the mapping, the DHT, the beacon
+and the chat name a port; Windows' firewall lets the program in, whatever its
+port (`desktop/windows_firewall.py`). The first stays the node's: the
 next start that finds it free is back on it, so a forward made by hand holds.
 What names the other one lapses by itself, and a peer is known by its key, not
 its port. The LAN

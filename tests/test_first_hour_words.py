@@ -63,7 +63,7 @@ def test_the_installers_note_names_the_windows_buttons_and_the_loads_sizes(name)
     for button in buttons:
         assert button in _strings("launcher.py") and f'"{button}"' in note
     quoted = set(re.findall(r'"([^"]+)"', note))
-    assert quoted - buttons <= {"Windows Command Processor"}
+    assert quoted - buttons <= {"Windows Command Processor", "Python", "Sautium"}    # the names Windows asks by
     size = dump_sizes.MUSICBRAINZ.said()
     assert f"about {size['archive_gb']} GB to download, {size['needs_gb']} GB free while it installs" in note
     assert "does not go to sleep by itself" in note

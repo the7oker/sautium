@@ -1122,11 +1122,15 @@ re-downloads every asset over the public URL and verifies it.
    fpcalc and deno beside the tree — ~0.7 GB; the app opens then, and the AI
    models install in the background (HARDWARE-TIERS § 7, "A launcher is Nano
    until its model stack lands"). Windows asks for administrator permission once, for
-   all the firewall rules the launcher opens (web player, media surfaces, P2P,
-   LAN discovery); a No is kept and not asked again.
+   all the firewall rules the launcher makes, and since 2026-12-27 asks
+   nothing of its own about the two programs (PROGRESS.md § "Desktop
+   packaging (Windows, 2026-09-14)"); a No is kept and not asked again, and
+   the window's "Let devices in…" is the way back.
 3. The setup wizard creates the account and the database, as on macOS below.
    Node.js is downloaded from nodejs.org when an AI agent is picked.
-4. Uninstalling (Apps & Features) removes the program and asks whether to
+4. Uninstalling (Apps & Features) removes the program, with one more
+   administrator prompt for the firewall rules of its two programs, the
+   answers to Windows' own question about them included, and asks whether to
    delete the node too: `%LOCALAPPDATA%\Sautium` (database, logs, the app and
    its downloaded components), `%APPDATA%\Sautium` (settings, account key),
    `%USERPROFILE%\.sautium` (the browser certificate of earlier versions).

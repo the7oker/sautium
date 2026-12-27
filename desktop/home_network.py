@@ -1,11 +1,10 @@
 """How another device at home reaches this computer: its own addresses, the
-one of them the home network knows it by, and whether Windows calls that
-network Public — where the web port's firewall rule, Private alone, keeps a
-phone out (service_manager._firewall_rules).
+one of them the home network knows it by, and what kind of network Windows
+calls that one, which its firewall's rules go by (windows_firewall).
 
 The launcher draws its code from `reach` and draws it again when `watch` says
-that a network changed; the page's "Add a device" and `python -m pairing` list
-the same addresses (backend/device_links)."""
+that a network or the firewall changed; the page's "Add a device" and `python
+-m pairing` list the same addresses (backend/device_links)."""
 
 import ipaddress
 import logging
@@ -14,6 +13,7 @@ import sys
 import threading
 from typing import Callable, Dict, List, NamedTuple, Optional
 
+from desktop import windows_firewall
 from desktop.machine_tier import container_bridge, home_address
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ class Own(NamedTuple):
 class Reach(NamedTuple):
     """The home network's side of the launcher's window."""
     address: Optional[str]          # None: this computer is on no network
-    public: bool = False            # Windows calls that network Public
+    network: Optional[str] = None   # what Windows calls that network: windows_firewall's PUBLIC, PRIVATE, DOMAIN
 
 
 def own_addresses() -> List[Own]:
@@ -93,17 +93,21 @@ def reach() -> Reach:
     if own is None:
         # A network that gives out public addresses (a campus): no home's, yet the way in
         return Reach(_outward_address())
-    return Reach(own.address, sys.platform == "win32" and _windows_calls_public(own.interface))
+    return Reach(own.address, _windows_calls(own.interface) if sys.platform == "win32" else None)
 
 
-def _windows_calls_public(interface: str) -> bool:
+def _windows_calls(interface: str) -> Optional[str]:
     """Windows' category of the network `interface` is on."""
     try:
         with _NetworkList() as networks:
-            return networks.public(interface)
+            return networks.category(interface)
     except OSError as e:
         logger.warning("Windows' word on the network %s could not be read: %r", interface, e)
-        return False
+        return None
+
+
+# NLM_NETWORK_CATEGORY
+_CATEGORIES = {0: windows_firewall.PUBLIC, 1: windows_firewall.PRIVATE, 2: windows_firewall.DOMAIN}
 
 
 class _NetworkList:
@@ -161,7 +165,7 @@ class _NetworkList:
     def _of(self, obj, place: int, *args):
         return self._new(lambda *a: self._call(obj, place, *a), *args)
 
-    def public(self, interface: str) -> bool:
+    def category(self, interface: str) -> Optional[str]:
         c = self._c
         connections = self._of(self._manager, 9)                       # GetNetworkConnections
         fetched = c.c_ulong()
@@ -170,8 +174,8 @@ class _NetworkList:
             self._call(connection, 12, adapter)                        # GetAdapterId
             if self._adapter_name(adapter) == interface:
                 self._call(self._of(connection, 7), 18, c.byref(category))      # GetNetwork, GetCategory
-                return category.value == 0                             # NLM_NETWORK_CATEGORY_PUBLIC
-        return False
+                return _CATEGORIES.get(category.value)
+        return None
 
     def _adapter_name(self, adapter) -> Optional[str]:
         """The interface's name, as psutil gives it, by the adapter's id."""
@@ -215,8 +219,9 @@ class _NetworkList:
 
 def watch(on_change: Callable[[], None]) -> None:
     """`on_change` once at the start and after each change of this machine's
-    networks the system tells of, on a thread of its own: Windows' and macOS'
-    event. Elsewhere nothing tells, and nothing is asked."""
+    networks, and of Windows' firewall's rules, the system tells of, on a
+    thread of its own: Windows' and macOS' event. Elsewhere nothing tells, and
+    nothing is asked."""
     wait = {"win32": _watch_windows, "darwin": _watch_macos}.get(sys.platform)
     if wait is None:
         return
@@ -231,11 +236,13 @@ def watch(on_change: Callable[[], None]) -> None:
 
 
 def _watch_windows(on_change: Callable[[], None]) -> None:
-    """Two words of Windows': an address came or went, and the Network List
-    Manager's, which a network's category changes with. The address table's is
-    asked for again before the state is read, so a change during the reading
-    is heard too."""
+    """Three words of Windows': an address came or went, the Network List
+    Manager's, which a network's category changes with, and the firewall's
+    rules, which the answer to Windows' own question changes. The first and
+    the last are asked for again before the state is read, so a change during
+    the reading is heard too."""
     import ctypes
+    import winreg
     from ctypes import wintypes
 
     class OVERLAPPED(ctypes.Structure):
@@ -243,23 +250,32 @@ def _watch_windows(on_change: Callable[[], None]) -> None:
                     ("Pointer", ctypes.c_void_p), ("hEvent", wintypes.HANDLE)]
 
     kernel32, iphlpapi = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("iphlpapi")
+    advapi32 = ctypes.WinDLL("advapi32")
     kernel32.CreateEventW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR)
     kernel32.CreateEventW.restype = wintypes.HANDLE
     kernel32.SetEvent.argtypes = (wintypes.HANDLE,)
-    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForMultipleObjects.argtypes = (wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL,
+                                                wintypes.DWORD)
+    kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
     iphlpapi.NotifyAddrChange.argtypes = (ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(OVERLAPPED))
     iphlpapi.NotifyAddrChange.restype = wintypes.DWORD
+    advapi32.RegNotifyChangeKeyValue.argtypes = (wintypes.HKEY, wintypes.BOOL, wintypes.DWORD, wintypes.HANDLE,
+                                                 wintypes.BOOL)
+    advapi32.RegNotifyChangeKeyValue.restype = wintypes.LONG
 
-    # One event for both words, reset by the wait that hears it
-    changed = kernel32.CreateEventW(None, False, False, None)
-    if not changed:
+    # Reset by the wait that hears it. One event for the networks' two words
+    # and one for the firewall's, which has to be asked for anew once it was
+    # heard and never before
+    events = (wintypes.HANDLE * 2)(*(kernel32.CreateEventW(None, False, False, None) for _ in range(2)))
+    if not all(events):
         raise ctypes.WinError(ctypes.get_last_error())
+    changed, ruled = events
     asked = OVERLAPPED(hEvent=changed)
 
-    with _NetworkList() as networks:
+    with (winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, windows_firewall.RULES_KEY) as rules,
+          _NetworkList() as networks):
         networks.tell(lambda: kernel32.SetEvent(changed))
-        pending = False
+        pending = listening = False
         while True:
             # Internal is the request's own state: 259 (STATUS_PENDING) until an address changed
             if not pending or asked.Internal != 259:
@@ -267,9 +283,15 @@ def _watch_windows(on_change: Callable[[], None]) -> None:
                 if answer != 997:                                      # ERROR_IO_PENDING
                     raise ctypes.WinError(answer)
                 pending = True
+            if not listening:
+                answer = advapi32.RegNotifyChangeKeyValue(rules.handle, True, 4, ruled, True)   # a value set
+                if answer:
+                    raise ctypes.WinError(answer)
             on_change()
-            if kernel32.WaitForSingleObject(changed, 0xFFFFFFFF):      # INFINITE
+            heard = kernel32.WaitForMultipleObjects(2, events, False, 0xFFFFFFFF)               # INFINITE
+            if heard > 1:
                 raise ctypes.WinError(ctypes.get_last_error())
+            listening = heard == 0
 
 
 def _watch_macos(on_change: Callable[[], None]) -> None:

@@ -304,8 +304,8 @@ below bind with or without it.
    node uses its own pair — 8832 (media) / 8833 (GENA), `ports.media`/
    `ports.gena` in config.json → `MEDIA_PROXY_PORT`/`DLNA_GENA_PORT` —
    because the Docker node's forward holds 8830-8831 even while the
-   container is down; the launcher auto-creates its firewall rule
-   "Sautium (TCP 8832,8833)" (profile=any). Same LAN-only rules apply.
+   container is down; its firewall rules are rule 7's. Same LAN-only rules
+   apply.
    None of these ports may ever be UPnP-forwarded or otherwise exposed
    beyond the LAN. Since 2026-11-15 (the owner's answer to PI-NODE-1 Q27)
    the owner's own tailnet counts as his LAN for them: they may be
@@ -374,12 +374,12 @@ below bind with or without it.
    classifies networks as Public surprisingly often (Wi-Fi hand-off
    bugs, user clicks "Public" by mistake) — a profile-locked rule
    would silently break phone access at the worst moment. The
-   bind-address layer is enough. The launcher's own rule for its Web UI
-   port (18000) is the exception, on purpose: profile private, because a
-   laptop goes to cafés and hotels — on a Wi-Fi Windows calls Public
-   neither the phone nor the strangers there reach it, while its media pair
-   (8832/8833) stays `profile=any` for the renderers (SECURITY-PRE-RELEASE
-   Q4, 2026-11-18).
+   bind-address layer is enough. The launcher's own rules are the
+   exception, by program (`desktop/windows_firewall.py`): its Web UI port
+   (18000) and `Sautium.exe` allowed on Private, a Block on Public and
+   Domain, because a laptop goes to cafés and hotels; its media pair
+   (8832/8833) allowed on every network for the renderers. The Block is
+   also what keeps Windows from asking: never drop it.
 8. **The Web UI is plain HTTP — no browser certificate, ever.**
    A certificate a stock phone trusts cannot exist for a LAN address
    (public CAs may not issue one since 2015; a public name resolving

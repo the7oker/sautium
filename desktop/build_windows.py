@@ -92,8 +92,9 @@ good connection, and needs the internet:
   3. PostgreSQL and the Python runtime download, about 0.7 GB, and the
      database is made.
   4. Windows asks once for permission, for its "Windows Command Processor",
-     to open the firewall. Say no, and only this computer can reach the
-     player.
+     to open the firewall on your home network. Say no, and only this
+     computer can reach the player; Windows then asks by itself about
+     "Python" and "Sautium", both parts of this app.
 
 Sautium's window then opens and you can start. If this computer can run them,
 the AI models follow in the background: search by sound works when they have

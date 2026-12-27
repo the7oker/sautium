@@ -56,9 +56,9 @@ def test_where_no_router_answers_for_any_address_one_is_still_drawn(machine):
 
 def test_no_network_is_no_address_and_a_public_one_is_still_the_way_in(machine):
     assert machine() is None
-    assert home_network.reach() == home_network.Reach(None, False)
+    assert home_network.reach() == home_network.Reach(None, None)
     machine(outward="203.0.113.9")
-    assert home_network.reach() == home_network.Reach("203.0.113.9", False)
+    assert home_network.reach() == home_network.Reach("203.0.113.9", None)
 
 
 @pytest.mark.parametrize("platform, printed, routers", [

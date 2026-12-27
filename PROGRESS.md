@@ -1692,11 +1692,41 @@ The short version of the hard-learned lessons:
   user's own: `PrivilegesRequired=lowest`. Unsigned + per-user also spares
   the user the UAC prompt for an unknown publisher — SmartScreen's "More info
   → Run anyway" is the one warning left. Firewall rules stay the launcher's
-  job. Since 2026-12-23 they are asked for together, in one administrator's
-  prompt the window announces (one a rule until then, up to four with no word
-  before them), and a No is kept, in the data folder's
-  `firewall-declined.txt`, and said once with the way to allow it later:
-  every start asked again until then.
+  job.
+- **Windows' firewall is given an answer for every kind of network**
+  (2026-12-27, FIRST-PROMPTS-2, B-622; `desktop/windows_firewall.py`). Windows
+  asks about a program where it listens and no rule answers for the network
+  the PC is on. Until then the launcher's rules went by port and for Private
+  networks alone, and none was for the DHT's (libtorrent opens a TCP listener
+  beside its UDP port whatever it is told), so after our own prompt every
+  newcomer met Windows' question about "Sautium", and on a Public network the
+  one about "Python"; its Cancel leaves a Block that beats our Allow, and the
+  phone was shut out at home with no word of it. Five rules by program now:
+
+  | Name | Program | Private | Public, Domain |
+  |---|---|---|---|
+  | `Sautium (TCP 18000)`, `Sautium (TCP 18000, closed)` | `python312\python.exe` | Allow | Block |
+  | `Sautium (TCP 8832,8833)` | `python312\python.exe` | Allow | Allow |
+  | `Sautium (network)`, `Sautium (network, closed)` | `Sautium.exe`, every port | Allow | Block |
+
+  An explicit Block is an answer to Windows as an Allow is, and does not stop
+  the replies to a program's own UDP, which the DHT lives on (28 cases in a
+  Windows Sandbox, build 26100, 2026-12-27, with stand-ins for the two
+  programs). They go in by one administrator's prompt the window announces,
+  waited for to its end and read back before anything listens; the same step
+  takes out the earlier rules by port and whatever Windows' question left for
+  the two programs. The rules are read from the registry, by what they say
+  and not by name: an ordinary account may read them, and nothing in them is
+  translated. A No is kept in the data folder's `firewall-declined.txt`, a
+  Cancel in Windows' own question counts as one, and nothing asks again by
+  itself; the window's line says what the player's port is on this network,
+  with "Let devices in…" where a press can mend it, and hears each change of
+  the rules. Costs: whoever wants the player on a network Windows calls Public
+  sets it to Private, "Allow an app through firewall" no longer does it; a
+  virtual machine or WSL on the same PC reaches it over what Windows calls a
+  Public adapter, and is shut out with the rest. Tailscale sets its own
+  adapter to Private, so the tailnet is not. A checkout's launcher runs on its
+  developer's own Python and gets no rule: Windows asks about that one.
 - **The clone is made in place.** `git init` + `fetch` + a checkout in the
   app dir, not `git clone` into it (corrected 2026-12-05: `checkout -B main
   origin/main` until 2026-11-12, the newest signed release since —
