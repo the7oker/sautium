@@ -15848,7 +15848,7 @@
           <div class="form-row is-clickable" data-account-anew data-action="account-anew">
             <span class="form-label">${escapeHtml(w.ask)}</span>
             <span class="form-actions">
-              <span class="form-value action">Begin anew</span>
+              <span class="form-value action">Start over</span>
               <span class="link-chev">${PROFILE_ICONS.chev}</span>
             </span>
           </div>`;
@@ -21917,7 +21917,7 @@
   // begun anew in the launcher's window is begun (the node's words, desktop/setup_words)
   function anewWords(at) {
     const w = window.Sautium.auth.words().anew;
-    return at === 'window' ? `${w.lost} ${w.in_window}` : w.lost;
+    return `${w.ask} ${w.can}${at === 'window' ? ` ${w.in_window}` : ''}`;
   }
   async function askAboutTheKey(status) {
     if (keySheetOpen) return;
@@ -21958,7 +21958,7 @@
           <button class="profile-btn primary" data-go>${another ? 'Set up again' : 'Make the key'}</button>
           ${another ? '<button class="profile-btn destructive" data-make>Make a new identity</button>' : ''}
           ${lost ? `<p data-lost style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.5;">${escapeHtml(anewWords(lost))}</p>` : ''}
-          ${lost === 'code' ? '<button class="profile-btn secondary" data-anew>Begin the account anew</button>' : ''}
+          ${lost === 'code' ? '<button class="profile-btn secondary" data-anew>Start over</button>' : ''}
           <div data-line style="font-size:calc(12*var(--px));color:var(--color-text-dim);min-height:calc(16*var(--px));"></div>
         </div>
       </div>`;

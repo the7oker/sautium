@@ -72,7 +72,9 @@ function page({ status, token = 'page token', reply = true }) {
   await p.press('auth-gate-anew');
   out.form = p.view();
   await p.press('auth-gate-back');
-  out.backAtSignIn = p.view();
+  out.backAtSignIn = { reloads: p.g.reloads };
+  p = page({ status: base, token: null });
+  await settle();
   await p.press('auth-gate-anew');
   p.type({ 'auth-user': 'second', 'auth-pass': 'lanterns amber ford seven', 'auth-setup': 'AAAA-AAAA' });
   await p.press('auth-gate-submit');
@@ -100,6 +102,14 @@ function page({ status, token = 'page token', reply = true }) {
   p.type({ 'auth-user': 'second', 'auth-pass': 'lanterns amber ford seven', 'auth-setup': 'AAAA-AAAA' });
   await p.press('auth-gate-submit');
   out.meanwhile = p.view();
+
+  // the account taken back meanwhile: the node has none, and is set up as at a first run
+  p = page({ status: { ...base, begin_anew: null, begin_anew_of: null, onboarding: true, password_login: false } });
+  await p.open({ anew: true });
+  out.gone = p.view();
+  p.type({ 'auth-user': 'second', 'auth-pass': 'lanterns amber ford seven', 'auth-setup': 'AAAA-AAAA' });
+  await p.press('auth-gate-submit');
+  out.goneSent = p.g.made;
 
   // the records name an identity: its pair, or another asked about later
   p = page({ status: { ...base, identity_missing: true } });
@@ -137,7 +147,7 @@ def page():
     row = _between("  function anewWords(at)", "\n  async function askAboutTheKey(") + _between(
         "  const KEY_TO_COME", "\n  async function _refreshEmailRow(")
     status = {"password_login": True, "key": "deriving", "key_here": True, "onboarding": False, "begin_anew": "code",
-              "identity_missing": False, "username": "first", "launcher": False, "words": setup_words.page_words(False)}
+              "begin_anew_of": "the first account", "identity_missing": False, "username": "first", "launcher": False, "words": setup_words.page_words(False)}
     proc = subprocess.run([NODE, "-e", DRIVER, str(REPO / "tests" / "dom_page.js"), str(STATIC / "sha256.js"),
                            str(STATIC / "auth.js")], input=json.dumps({"status": status, "row": row}),
                           capture_output=True, text=True, timeout=60)
@@ -152,16 +162,23 @@ def test_the_sign_in_names_the_way_out_and_the_form_says_what_goes_before_the_pr
     assert page["signIn"]["title"] == "Sign in" and page["signIn"]["lost"] and not page["signIn"]["back"]
     assert setup_words.ANEW_LOST in page["signIn"]["said"]
     form = page["form"]
-    assert form["title"] == "Begin the account anew" and form["submit"] == "Begin anew"
+    assert form["title"] == "Start the account over" and form["submit"] == "Start over"
     assert form["msg"] == f"{WHY}{setup_words.ANEW_STAYS}{setup_words.ANEW_GOES}"
     assert form["fields"] == ["auth-user", "auth-pass", "auth-setup", "auth-email"]
     assert form["back"] and not form["single"]
-    assert page["backAtSignIn"] == page["signIn"]
+    assert page["backAtSignIn"] == {"reloads": 1}          # the sign-in, of the account the node holds by now
 
 
-def test_the_form_sends_the_word_with_the_setup_code(page):
-    assert page["sent"] == {"made": [["second", "lanterns amber ford seven", "AAAA-AAAA", False, "", True]],
-                            "reloads": 1}
+def test_the_form_names_the_account_it_replaces(page):
+    """The one the person was told goes, never one made since."""
+    assert page["sent"] == {"made": [["second", "lanterns amber ford seven", "AAAA-AAAA", False, "",
+                                      "the first account"]], "reloads": 1}
+
+
+def test_an_account_taken_back_meanwhile_is_a_first_run(page):
+    assert page["gone"]["title"] == "Set up Sautium" and page["gone"]["submit"] == "Create account"
+    assert not page["gone"]["back"] and setup_words.ANEW_STAYS not in page["gone"]["msg"]
+    assert page["goneSent"] == [["second", "lanterns amber ford seven", "AAAA-AAAA", False, "", ""]]
 
 
 def test_over_a_signed_in_page_back_leaves_it_as_it_was(page):
@@ -178,7 +195,7 @@ def test_a_key_made_meanwhile_keeps_the_account_in_words(page):
 
 def test_records_of_a_lost_identity_are_named_beside_it(page):
     missing = page["missing"]
-    assert missing["title"] == "Begin the account anew" and missing["msg"].endswith(setup_words.ANEW_NAMED)
+    assert missing["title"] == setup_words.ANEW_TITLE and missing["msg"].endswith(setup_words.ANEW_NAMED)
     assert missing["fields"] == ["auth-user", "auth-pass", "auth-setup"]
 
 
@@ -190,6 +207,6 @@ def test_a_launchers_node_says_where_and_a_made_key_says_nothing(page):
 
 def test_profile_has_it_while_the_account_has_no_key(page):
     code, window, ready, passwordless, unread = page["rows"]
-    assert code["door"] and code["text"] == f"Password lost? Begin anew {setup_words.ANEW_CAN}"
+    assert code["door"] and code["text"] == f"Password lost? Start over {setup_words.ANEW_CAN}"
     assert not window["door"] and window["text"] == f"{setup_words.ANEW_LOST} {setup_words.ANEW_IN_WINDOW}"
     assert ready == passwordless == unread == {"door": False, "text": ""}

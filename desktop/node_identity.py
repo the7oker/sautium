@@ -469,12 +469,26 @@ def mend_info(d: Path, dsn: str) -> Optional[str]:
                                       f"The damaged file is kept: {kept}.")
 
 
+def _mend_pubkey(d: Path) -> None:
+    """The account file's `pubkey`, where a key lies beside an account that
+    says it has none (a version before 2026-12-27 wrote it after the key, and
+    a stop came between): such a key lost later would read as one that never
+    existed (key_never_existed)."""
+    with _account_lock:
+        account = read_account(d)
+        if account is not None and account.get("pubkey") is None and (d / "node_ed25519.key").exists():
+            write_account(d, {**account, "pubkey": pubkey_on_disk(d)})
+
+
 def settle_info(d: Path, dsn: str) -> Optional[str]:
-    """mend_info as a start takes it: one that cannot be made — a full disk,
-    a file held by another program, an account file that does not read — costs
-    the node its name until a start that can, never the start."""
+    """mend_info and _mend_pubkey as a start takes them: one that cannot be
+    made — a full disk, a file held by another program, an account file that
+    does not read — costs the node its name until a start that can, never
+    the start."""
     try:
-        return mend_info(d, dsn)
+        said = mend_info(d, dsn)
+        _mend_pubkey(d)
+        return said
     except (OSError, ValueError) as e:
         logger.error("The identity's node_info.json could not be read or made again, and the node runs "
                      "without its name until a start that can: %s", e)
@@ -902,8 +916,23 @@ class KeyExists(Exception):
 
 
 class AccountReplaced(Exception):
-    """The account a key was made for is not the folder's any more: it was
-    begun anew, or taken back, while the key was being made."""
+    """The account an act was for is not the folder's any more: it was begun
+    anew meanwhile, or taken back (AccountGone)."""
+
+
+class AccountGone(AccountReplaced):
+    """The folder holds no account."""
+
+
+def _held_account(d: Path, account_id: str) -> dict:
+    """The folder's account, which is `account_id`'s; AccountGone,
+    AccountReplaced otherwise. Under _account_lock."""
+    held = read_account(d)
+    if held is None:
+        raise AccountGone()
+    if held["account_id"] != account_id:
+        raise AccountReplaced()
+    return held
 
 
 def key_never_existed(d: Path) -> bool:
@@ -917,12 +946,15 @@ def key_never_existed(d: Path) -> bool:
             and not (d / "node_ed25519.key").exists())
 
 
-def begin_account_anew(d: Path, account: dict) -> None:
-    """`account` in the place of the folder's own, whose key has never
-    existed (KeyExists otherwise, and nothing is changed): its name, its
-    password and its id go with its file, and a key still being made for it
-    finds no account to be laid beside (place_account_key)."""
+def begin_account_anew(d: Path, account: dict, over: str) -> None:
+    """`account` in the place of the one whose id is `over` — the one the
+    person was told goes, so a second form replaces no account the first just
+    made (AccountReplaced) — whose key has never existed (KeyExists):
+    otherwise nothing is changed. Its name, its password and its id go with
+    its file, and a key still being made for it finds no account to be laid
+    beside (place_account_key)."""
     with _account_lock:
+        _held_account(d, over)
         if not key_never_existed(d):
             raise KeyExists()
         write_account(d, account)
@@ -930,10 +962,11 @@ def begin_account_anew(d: Path, account: dict) -> None:
 
 def take_account_back(d: Path, account_id: str) -> bool:
     """The account `account_id`'s file gone; False, and nothing done, where
-    the folder holds another."""
+    the folder holds another, or a key of this one exists or existed: its
+    password is then the only way to that key."""
     with _account_lock:
         held = read_account(d)
-        if held is None or held["account_id"] != account_id:
+        if held is None or held["account_id"] != account_id or not key_never_existed(d):
             return False
         (d / ACCOUNT_FILENAME).unlink()
         return True
@@ -950,9 +983,7 @@ def place_account_key(d: Path, private_key, account: dict) -> dict:
     (the keys it retired, its email). Returns the info."""
     pubkey = public_hex(private_key)
     with _account_lock:
-        held = read_account(d)
-        if held is None or held["account_id"] != account["account_id"]:
-            raise AccountReplaced()
+        held = _held_account(d, account["account_id"])
         if (d / "node_ed25519.key").exists():
             raise FileExistsError(str(d / "node_ed25519.key"))
         try:

@@ -957,7 +957,7 @@ class LauncherApp(ctk.CTk):
         try:
             node_identity.place_account_key(d, key, account)
         except node_identity.AccountReplaced:
-            logger.info("The account was begun anew while its key was being made: the key is dropped")
+            logger.info("The account was started over while its key was being made: the key is dropped")
             return
         self.ui_call(self._key_placed)
 
@@ -965,8 +965,9 @@ class LauncherApp(ctk.CTk):
         """The key made is not the identity this node's database names: made
         on the owner's word (the records the lost one signed become another
         author's), or the account taken back — the identity notice offers
-        the ways in again."""
-        from desktop import node_identity
+        the ways in again. An account begun anew meanwhile (Settings &
+        Tools), or one that had a key before, stays, and the window says so."""
+        from desktop import node_identity, setup_words
         self._key_words = ""
         dialog = ctk.CTkToplevel(self)
         dialog.title("Another identity")
@@ -985,14 +986,34 @@ class LauncherApp(ctk.CTk):
         btns = ctk.CTkFrame(dialog, fg_color="transparent")
         btns.pack(fill="x", padx=18, pady=(4, 14))
 
+        def stays(words: str):
+            body.configure(state="normal")
+            body.delete("1.0", "end")
+            body.insert("1.0", words)
+            body.configure(state="disabled")
+            for button in btns.winfo_children():
+                button.destroy()
+            ctk.CTkButton(btns, text="Close", width=140, command=dialog.destroy).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
         def again():
-            dialog.destroy()
-            node_identity.take_account_back(node_identity._identity_dir(), account["account_id"])
-            self._identity.check()
+            d = node_identity._identity_dir()
+            if node_identity.take_account_back(d, account["account_id"]):
+                dialog.destroy()
+                self._identity.check()
+                return
+            held = node_identity.read_account(d)
+            stays(setup_words.ANEW_HAD_KEY.format(username=account["username"])
+                  if held is not None and held["account_id"] == account["account_id"]
+                  else setup_words.ANEW_KEY_UNUSED)
 
         def make():
+            try:
+                node_identity.place_account_key(node_identity._identity_dir(), key, account)
+            except node_identity.AccountReplaced:
+                stays(setup_words.ANEW_KEY_UNUSED)
+                return
             dialog.destroy()
-            node_identity.place_account_key(node_identity._identity_dir(), key, account)
             logger.warning("A new identity was made on the owner's word, over records the identity "
                            "of record signed")
             self._key_placed()
@@ -1020,19 +1041,22 @@ class LauncherApp(ctk.CTk):
         brings that one back. Tk thread."""
         import psycopg2
 
-        from desktop import node_identity
+        from desktop import node_identity, setup_words
         from desktop.settings import AccountAnewDialog
 
         def ask():
             try:
                 named = node_identity.another_identity_at(self._get_local_db_dsn(), "")
             except psycopg2.Error as e:
-                logger.error("The account was not begun anew, the database could not be read: %s", e)
+                logger.error("The account was not started over, the database could not be read: %s", e)
                 words = f"This node's database could not be read: {str(e)[:160]}"
                 self.ui_call(lambda: self._progress_text.configure(text=words))
                 return
             account = node_identity.read_account(node_identity._identity_dir())
-            self.ui_call(lambda: AccountAnewDialog(self, username=account["username"], named=named,
+            if account is None:                    # "Another identity" took it back meanwhile
+                self.ui_call(lambda: self._progress_text.configure(text=setup_words.ANEW_TAKEN_BACK))
+                return
+            self.ui_call(lambda: AccountAnewDialog(self, account=account, named=named,
                                                    ui_call=self.ui_call, on_begun=self._begun_anew))
 
         threading.Thread(target=ask, daemon=True, name="account-anew").start()
@@ -1147,7 +1171,7 @@ class LauncherApp(ctk.CTk):
 
             ctk.CTkLabel(dialog, wraplength=430, text_color="gray", font=ctk.CTkFont(size=12),
                          text=setup_words.ANEW_LOST).pack(padx=20, pady=(2, 4))
-            ctk.CTkButton(dialog, text="Begin anew…", width=140, command=lost,
+            ctk.CTkButton(dialog, text="Start over…", width=140, command=lost,
                           fg_color="transparent", border_width=1).pack()
         field.bind("<Return>", lambda _e: finish())
         field.focus()

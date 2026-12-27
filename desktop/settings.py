@@ -212,7 +212,7 @@ class SettingsDialog(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Import identity…", width=170, command=self._import_identity,
                       fg_color="transparent", border_width=1).pack(side="left")
         if node_identity.key_never_existed(node_identity._identity_dir()):
-            ctk.CTkButton(row, text="Begin anew…", width=110, command=self._begin_anew,
+            ctk.CTkButton(row, text="Start over…", width=110, command=self._begin_anew,
                           fg_color="transparent", border_width=1).pack(side="left", padx=(6, 0))
             self._hint(tab, setup_words.ANEW_LOST)
         else:
@@ -787,25 +787,27 @@ class AccountAnewDialog(ctk.CTkToplevel):
     """The account begun anew (LauncherApp.begin_anew): the password of one
     whose key has never existed is lost, and another takes its place
     (node_identity.begin_account_anew). What stays and what goes is said
-    before the press. A key that lands while the form is open leaves the
-    account as it was, and the form says so. `named`: the database names an
+    before the press. The form replaces `account` alone: a key of it that
+    lands meanwhile, or another account in its place, changes nothing, and
+    the form says which. `named`: the database names an
     identity as this node's, so the pair typed brings that one back whatever
     its password, and another is the owner's question once its key is made
     (LauncherApp._ask_another)."""
 
-    def __init__(self, parent, *, username: str, named: bool, ui_call: Callable, on_begun: Callable):
+    def __init__(self, parent, *, account: dict, named: bool, ui_call: Callable, on_begun: Callable):
         from desktop import password_strength
         super().__init__(parent)
-        self.title("Begin the account anew")
+        self.title(setup_words.ANEW_TITLE)
         self.geometry("560x640")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
-        self._username, self._named, self._ui_call, self._on_begun = username, named, ui_call, on_begun
+        self._account, self._named, self._ui_call, self._on_begun = account, named, ui_call, on_begun
+        username = account["username"]
         self._offer = password_strength.phrase_offer()
         self._busy = False
 
-        ctk.CTkLabel(self, text="Begin the account anew", font=ctk.CTkFont(size=18, weight="bold")).pack(
+        ctk.CTkLabel(self, text=setup_words.ANEW_TITLE, font=ctk.CTkFont(size=18, weight="bold")).pack(
             pady=(16, 6))
         for text in (setup_words.ANEW_WHY.format(username=username), setup_words.ANEW_STAYS, setup_words.ANEW_GOES):
             self._line(text)
@@ -839,7 +841,7 @@ class AccountAnewDialog(ctk.CTkToplevel):
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.pack(fill="x", padx=24, pady=(4, 14), side="bottom")
-        self._go = ctk.CTkButton(btns, text="Begin anew", width=130, command=self._submit)
+        self._go = ctk.CTkButton(btns, text="Start over", width=130, command=self._submit)
         self._go.pack(side="right")
         self._close = ctk.CTkButton(btns, text="Cancel", width=100, command=self.destroy,
                                     fg_color="transparent", border_width=1)
@@ -911,14 +913,13 @@ class AccountAnewDialog(ctk.CTkToplevel):
         account = {**node_identity.new_account(username, password, source="wizard", anonymous=not password),
                    "kept": keep}
         try:
-            node_identity.begin_account_anew(node_identity._identity_dir(), account)
-        except (node_identity.KeyExists, OSError) as e:
-            words = (setup_words.ANEW_TOO_LATE.format(username=self._username)
-                     if isinstance(e, node_identity.KeyExists) else str(e))
-            logger.warning("The account was not begun anew: %s", words)
+            node_identity.begin_account_anew(node_identity._identity_dir(), account, self._account["account_id"])
+        except (node_identity.KeyExists, node_identity.AccountReplaced, OSError) as e:
+            words = str(e) if isinstance(e, OSError) else setup_words.anew_refused(e, self._account["username"])
+            logger.warning("The account was not started over: %s", words)
             self._ui_call(lambda: self.winfo_exists() and self._refused(words))
             return
-        logger.warning("The account was begun anew at the launcher's window, its key never made")
+        logger.warning("The account was started over at the launcher's window, its key never made")
 
         def begun():
             if self.winfo_exists():

@@ -149,7 +149,7 @@ class Birth:
             try:
                 seed = derived()
                 if seed is None:
-                    logger.info("The account a key was being made for was begun anew: it is dropped")
+                    logger.info("The account a key was being made for was started over: it is dropped")
                     return
                 # The state stays "deriving" through the key's placement: a
                 # sign-in meanwhile must not take the account for one whose

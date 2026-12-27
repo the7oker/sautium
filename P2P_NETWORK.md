@@ -412,8 +412,9 @@ definition, read from the folder at each ask: `account.json` with a null
 `pubkey` and no key file. `pubkey` is therefore written before the key is
 laid; a stop between the two leaves an account whose key was made, which its
 password makes again and nothing else replaces. The key is laid only beside
-the very account it was derived for and an account is replaced only while the
-definition holds, both under one lock. `desktop/node_identity.
+the very account it was derived for; an account is replaced, or taken back,
+only while the definition holds, and only the one the request names; all
+under one lock. `desktop/node_identity.
 derive_seed` is the one derivation every road calls. An account made with no
 password (an empty field at any door — the Web UI's setup, the wizard, a
 change of identity — and the master's) has a random key, made at once: nothing would derive it again, and

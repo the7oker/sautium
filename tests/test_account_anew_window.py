@@ -74,7 +74,7 @@ class _Form:
         def ui_call(fn):
             self.calls.append(fn)
             self.said.set()
-        self.dialog = settings.AccountAnewDialog(root, username="first", named=named, ui_call=ui_call,
+        self.dialog = settings.AccountAnewDialog(root, account=node_identity.read_account(node_identity._identity_dir()), named=named, ui_call=ui_call,
                                                  on_begun=lambda account, password: self.begun.append((account, password)))
 
     def submit(self, username, password, again=None):
@@ -127,6 +127,24 @@ def test_a_key_that_landed_while_the_form_was_open_keeps_the_account(root, folde
     form.dialog.destroy()
 
 
+def test_another_account_in_its_place_meanwhile_is_left_alone(root, folder):
+    form = _Form(root)
+    since = node_identity.new_account("since", LOST, source="wizard")
+    node_identity.begin_account_anew(folder, since, node_identity.read_account(folder)["account_id"])
+    form.submit("second", FOUND)
+    form.ended()
+    assert form.begun == [] and node_identity.read_account(folder) == since
+    assert form.dialog._status.cget("text") == setup_words.ANEW_MEANWHILE
+    form.dialog.destroy()
+    form = _Form(root)
+    assert node_identity.take_account_back(folder, since["account_id"])
+    form.submit("second", FOUND)
+    form.ended()
+    assert form.begun == [] and node_identity.read_account(folder) is None
+    assert form.dialog._status.cget("text") == setup_words.ANEW_TAKEN_BACK
+    form.dialog.destroy()
+
+
 def test_the_identity_of_record_is_brought_back_whatever_its_password(root, folder):
     """The folder was lost and the database kept: the pair is an old one, so
     no edge is held to it here; another one is asked about at its key."""
@@ -142,10 +160,10 @@ def app(root, folder, monkeypatch):
     """LauncherApp's own methods on the test's window: the key's worker and
     the backend's word recorded."""
     monkeypatch.setattr(root, "ui_call", lambda fn: fn(), raising=False)
-    asked, told = [], []
+    asked, told, checks = [], [], []
     window = root
     for name in ("make_key", "_make_random_key", "_key_derived", "_key_placed", "_begun_anew", "_ask_key_password",
-                 "_identity_unborn"):
+                 "_identity_unborn", "_ask_another"):
         monkeypatch.setattr(window, name, types.MethodType(getattr(launcher.LauncherApp, name), window), raising=False)
     birth = types.SimpleNamespace(running=None, let=0, state=lambda: birth.running)
 
@@ -159,10 +177,10 @@ def app(root, folder, monkeypatch):
     for name, value in dict(_birth=birth, _key_asked=False, _key_words="x", _services_ready=True, _node_down=False,
                             _progress_text=ctk.CTkLabel(window), begin_anew=lambda: asked.append(True),
                             _tell_backend=lambda: told.append(True), _get_local_db_dsn=lambda: "dbname=none",
-                            _identity=types.SimpleNamespace(check=lambda: True)).items():
+                            _identity=types.SimpleNamespace(check=lambda: checks.append(True))).items():
         monkeypatch.setattr(window, name, value, raising=False)
     monkeypatch.setattr(node_identity, "another_identity_at", lambda dsn, pubkey: False)
-    window.asked, window.told = asked, told
+    window.asked, window.told, window.checks = asked, told, checks
     return window
 
 
@@ -175,7 +193,7 @@ def test_the_window_offers_it_where_the_key_never_was(app, folder):
     app._identity_unborn()
     dialog = _dialog(app, "Finish your identity")
     assert "Password lost?" in _says(dialog) and "your library stays" in _says(dialog) and _in_window(dialog)
-    _button(dialog, "Begin anew…").invoke()
+    _button(dialog, "Start over…").invoke()
     assert app.asked == [True] and not dialog.winfo_exists()
     # A key made and lost is not: its password makes it again, nothing else
     node_identity.write_account(folder, {**node_identity.read_account(folder), "pubkey": "ab" * 32})
@@ -190,7 +208,7 @@ def test_the_key_of_the_account_before_is_let_go_and_never_laid(app, folder):
     assert app.make_key(old, LOST)
     late = app._birth.running["done"]
     second = node_identity.new_account("second", FOUND, source="wizard")
-    node_identity.begin_account_anew(folder, second)
+    node_identity.begin_account_anew(folder, second, old["account_id"])
     app._begun_anew(second, FOUND)
     assert app._birth.let == 1 and app._birth.running["username"] == "second"
     late(b"1" * 32)                                        # its end, too late to be stopped
@@ -203,6 +221,42 @@ def test_the_key_of_the_account_before_is_let_go_and_never_laid(app, folder):
     assert app.told == [True, True]                        # the account, then its key
 
 
+def _question(app, account):
+    app._ask_another(node_identity.key_from_seed(b"1" * 32), None, account)
+    dialog = _dialog(app, "Another identity")
+    [body] = [c for c in dialog.winfo_children() if isinstance(c, ctk.CTkTextbox)]
+    return dialog, lambda: body.get("1.0", "end").strip()
+
+
+@pytest.mark.parametrize("pressed", ["Set up again", "Make a new identity"])
+def test_a_question_about_an_account_started_over_meanwhile_says_so(app, folder, pressed):
+    """Settings & Tools stays open beside the question: its key was made for
+    an account that is gone, and the press ended in a traceback."""
+    first = node_identity.read_account(folder)
+    dialog, says = _question(app, first)
+    second = node_identity.new_account("second", FOUND, source="wizard")
+    node_identity.begin_account_anew(folder, second, first["account_id"])
+    _button(dialog, pressed).invoke()
+    assert says() == setup_words.ANEW_KEY_UNUSED and app.checks == []
+    assert node_identity.read_account(folder) == second and not (folder / "node_ed25519.key").exists()
+    _button(dialog, "Close").invoke()
+    assert not dialog.winfo_exists()
+
+
+def test_set_up_again_takes_back_an_account_that_never_had_a_key(app, folder):
+    first = {**node_identity.read_account(folder), "pubkey": "ab" * 32}
+    node_identity.write_account(folder, first)
+    dialog, says = _question(app, first)
+    _button(dialog, "Set up again").invoke()
+    assert says() == setup_words.ANEW_HAD_KEY.format(username="first") and node_identity.read_account(folder) == first
+    dialog.destroy()
+    never = {**first, "pubkey": None}
+    node_identity.write_account(folder, never)
+    dialog, _ = _question(app, never)
+    _button(dialog, "Set up again").invoke()
+    assert node_identity.read_account(folder) is None and app.checks == [True] and not dialog.winfo_exists()
+
+
 def test_the_tools_offer_it_while_the_key_never_was(root, folder, monkeypatch):
     from desktop import backup_task
     monkeypatch.setattr(backup_task, "backup_dir", lambda: folder, raising=False)
@@ -212,9 +266,9 @@ def test_the_tools_offer_it_while_the_key_never_was(root, folder, monkeypatch):
         return settings.SettingsDialog(root, {"ports": {}}, identity_ops={"begin_anew": lambda: begun.append(True)})
     dialog = tools()
     assert _in_window(dialog)
-    _button(dialog, "Begin anew…").invoke()
+    _button(dialog, "Start over…").invoke()
     assert begun == [True] and not dialog.winfo_exists()
     node_identity.place_account_key(folder, node_identity.key_from_seed(b"1" * 32), node_identity.read_account(folder))
     dialog = tools()
-    assert "Begin anew…" not in _says(dialog)
+    assert "Start over…" not in _says(dialog)
     dialog.destroy()

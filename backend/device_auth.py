@@ -88,6 +88,7 @@ BRUTE FORCE. The two doors need different locks:
 import asyncio
 import base64
 import collections
+import functools
 import hashlib
 import hmac
 import json
@@ -339,27 +340,25 @@ def _account_written(account: Optional[dict]) -> None:
         _account_id_cache = (account or {}).get("account_id") or ""
 
 
-def _replace_account(d, account: dict) -> None:
-    """The account begun anew over one whose key has never existed, one step
-    under _grant_lock as _place_account's: KeyFinished, and nothing changed,
-    once a key is there. What was the old attempt's ends with it: the
+def _replace_account(over: str, d, account: dict) -> None:
+    """The account begun anew over the one whose id is `over`, whose key has
+    never existed, one step under _grant_lock as _place_account's; nothing
+    changed where that is no longer so (node_identity.begin_account_anew's
+    refusals). What was the old attempt's ends with it: the
     browsers paired with it (another id, another token), its key's making,
     the one held for the owner's word, the wrong guesses at its password."""
     global _held
-    from desktop.node_identity import KeyExists, begin_account_anew
+    from desktop.node_identity import begin_account_anew
     with _grant_lock:
-        try:
-            begin_account_anew(d, account)
-        except KeyExists:
-            raise KeyFinished() from None
+        begin_account_anew(d, account, over)
         _account_written(account)
         _held = None
         _birth.let_go()
         for name in ("login", "signed"):
             _doors[name].update(failures=0, shut_until=0.0)
     _grant_changed()
-    logger.warning("The account was begun anew with the setup code, its key never made: the browsers "
-                   "paired with the one before are signed out")
+    logger.warning("The account was started over with the setup code, its key never made: the browsers "
+                   "signed in to the one before are signed out")
 
 
 def _place_account(d, account: dict) -> None:
@@ -688,11 +687,6 @@ class AccountExists(Exception):
     """Raised when setup is attempted on a node that already has an identity."""
 
 
-class KeyFinished(AccountExists):
-    """Raised when an account is begun anew whose key exists: nothing but its
-    password, or its identity file, brings such an account back."""
-
-
 class WrongSetupCode(Exception):
     """The setup code given is not the one this node wrote at its start."""
 
@@ -809,12 +803,6 @@ def _code(groups: int) -> str:
                     for _ in range(groups))
 
 
-def begin_anew_open() -> bool:
-    """Whether the setup code begins this node's account anew: its key has
-    never existed, and this process is the one that makes it."""
-    return begin_anew_at() == "code"
-
-
 def begin_anew_at() -> Optional[str]:
     """Where an account whose key has never existed is begun anew: "code",
     here, by the setup code; "window", the launcher's own, which makes its
@@ -826,10 +814,37 @@ def begin_anew_at() -> Optional[str]:
     return "code" if births_here() else "window"
 
 
+def begin_anew_of() -> Optional[str]:
+    """The account that would be replaced, in a word of its own: a page
+    says it back with its request, so what goes is the account the person
+    was told of, never one made since. Not the id itself, which the token
+    is derived from and the status is read unsigned."""
+    account = _account()
+    if account is None:
+        return None
+    return hashlib.sha256(f"sautium-anew:{account['account_id']}".encode()).hexdigest()[:16]
+
+
+def _anew_over(said: str) -> str:
+    """The id of the account `said` (begin_anew_of) names, while it may be
+    begun anew; else why not: AccountGone, AccountReplaced, KeyExists."""
+    from desktop.node_identity import AccountGone, AccountReplaced, KeyExists
+    if not births_here():
+        raise AccountExists()
+    account = _account()
+    if account is None:
+        raise AccountGone()
+    if begin_anew_of() != said:
+        raise AccountReplaced()
+    if begin_anew_at() is None:
+        raise KeyExists()
+    return account["account_id"]
+
+
 def setup_open() -> bool:
     """Whether the setup's door is open: no account and no key, or an account
     that may be begun anew."""
-    return not (account_configured() or identity_key_on_disk()) or begin_anew_open()
+    return not (account_configured() or identity_key_on_disk()) or begin_anew_at() == "code"
 
 
 def _retire_setup_code() -> None:
@@ -863,9 +878,9 @@ def prepare_setup() -> None:
         f.write(_setup_code + "\n")
     # A warning: the owner has something to do, whatever the log level
     if account_configured():
-        logger.warning("The key of this node's account is not made yet: its password makes it. If the password "
-                       "is lost, the setup code to begin the account anew is %s (also in %s in the identity "
-                       "folder; a new one at each start)", _setup_code, SETUP_CODE_FILE)
+        logger.warning("This node's account has no key yet: its password makes it. Password lost? Start over on "
+                       "the sign-in page: the setup code is %s (also in %s in the identity folder; a new one at "
+                       "each start)", _setup_code, SETUP_CODE_FILE)
         return
     logger.warning("No account yet. The setup code to create it is %s (also in %s in the identity folder; "
                    "a new one at each start)", _setup_code, SETUP_CODE_FILE)
@@ -1050,7 +1065,7 @@ def _follow_account() -> None:
         if ((account or {}).get("account_id") or "") == _account_id():
             return
         _account_written(account)
-    logger.info("The account begun anew in the launcher's window is followed: the browsers paired with "
+    logger.info("The account started over in the launcher's window is followed: the browsers signed in to "
                 "the one before are signed out")
     _grant_changed()
 
@@ -1072,7 +1087,7 @@ def stop_born_listener() -> None:
         _born_listener.stop()
 
 
-BEGUN_ANEW = "The account was begun anew while its key was being made: the key is dropped"
+BEGUN_ANEW = "The account was started over while its key was being made: the key is dropped"
 
 
 def _born(account: dict, held: bool, weak: Optional[dict]):
@@ -1113,32 +1128,33 @@ def _born(account: dict, held: bool, weak: Optional[dict]):
                          "it stays, and the one made is dropped")
             return
         except OSError:
-            # A key that could not be placed (a full disk) leaves no account
-            # behind: the setup is offered again, its new code in the log
+            # A first key that could not be placed (a full disk) leaves no
+            # account behind: the setup is offered again, its new code in the log
             _undo_account(account, "failed")
             raise
         _key_arrived(pubkey)
     return done
 
 
-def _undo_account(account: dict, detail: str) -> None:
+def _undo_account(account: dict, detail: str) -> bool:
     """`account`, made before its key, is taken back (a refusal its key
     decided, the owner's "no" to another identity): its file goes, and the
-    node offers its setup again, with a new code. One begun anew meanwhile
-    stands."""
+    node offers its setup again, with a new code. False where it stands: one
+    begun anew meanwhile, or one that has or had a key."""
     from desktop.node_identity import take_account_back
     with _grant_lock:
         if not take_account_back(_identity_dir(), account["account_id"]):
-            return
+            return False
         _account_written(None)
     _grant_changed()
     prepare_setup()
     _publish_birth({"status": "refused", "detail": detail})
+    return True
 
 
 async def create_account(username: str, password: str, setup_code: str,
                          new_identity: bool = False, keep: bool = False,
-                         email: str = "", anew: bool = False) -> dict:
+                         email: str = "", anew: str = "") -> dict:
     """Create the node's account from username+password: its file at once
     (desktop/node_identity.new_account — the sign-in hash, the token's id),
     its key derived in the background (identity_birth), placed as the
@@ -1168,10 +1184,10 @@ async def create_account(username: str, password: str, setup_code: str,
     at the owner's word.
 
     `anew`: the person begins the account anew, its password lost before its
-    key was made (begin_anew_open) — asked for by name, so a form sent twice
-    or an old tab replaces nothing. The new account takes the old one's place
-    in one step (_replace_account), and everything else on the node stays.
-    KeyFinished once the key is there, whatever was read before."""
+    key was made (begin_anew_at), and says which one goes (begin_anew_of), so
+    a form sent twice or an old tab replaces nothing. The new account takes
+    its place in one step (_replace_account), and everything else on the node
+    stays. Refused as _anew_over says, whatever was read before."""
     global _loop
     from db_pool import in_grant_lane
     from desktop.node_identity import RESERVED_REFUSAL, new_account
@@ -1180,10 +1196,12 @@ async def create_account(username: str, password: str, setup_code: str,
         raise RuntimeError("no identity directory configured")
 
     async with _create_lock:
-        over = anew and begin_anew_open()
-        if not over and (account_configured() or identity_key_on_disk()):
-            raise KeyFinished() if anew and births_here() else AccountExists()
-        place = _replace_account if over else _place_account
+        if anew:
+            place = functools.partial(_replace_account, _anew_over(anew))
+        elif account_configured() or identity_key_on_disk():
+            raise AccountExists()
+        else:
+            place = _place_account
         # The setup's door: shut by wrong codes, it answers before a code is
         # compared; one try at a time is the lock's. The code is never
         # burned — a wrong try leaves it as it is.
@@ -1242,7 +1260,7 @@ async def create_account(username: str, password: str, setup_code: str,
 
 def _random_account(d, username: str, email: str, held: bool, place) -> dict:
     """The setup's account with no password, put in the folder by `place`
-    (_place_account, _replace_account): a random key, at once — nothing
+    (create_account's): a random key, at once — nothing
     would derive it again (SEC-S5 §15, §20). Over records of another identity
     it is held for the owner's word like any other key that is not theirs."""
     global _held
@@ -1280,7 +1298,8 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
     (`keep`, asked where the refusal is said: the restore form's door took
     the pair without asking, the identity of record being one it brings back
     whatever its password); no takes the account back and the setup is
-    offered again. NothingHeld with no such key."""
+    offered again — but for an account that had a key before, which stays,
+    its password asked for again. NothingHeld with no such key."""
     global _held, _loop
     from desktop.node_identity import public_hex
     async with _create_lock:
@@ -1289,8 +1308,10 @@ async def decide_new_identity(make: bool, keep: bool = False) -> dict:
             raise NothingHeld()
         if not make:
             _held = None
-            await asyncio.to_thread(_undo_account, held["account"], "another_identity")
-            return {"key": None}
+            if (not await asyncio.to_thread(_undo_account, held["account"], "another_identity")
+                    and key_state() == "interrupted"):
+                _publish_birth({"status": "interrupted", "purpose": "resume"})
+            return {"key": key_state()}
         weak = held["weak"]
         if weak is not None and (weak["zone"] == "refused" or not keep):
             raise WeakPassword(weak)

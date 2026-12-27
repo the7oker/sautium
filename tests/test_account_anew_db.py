@@ -162,7 +162,9 @@ def node(scratch_dsn, tmp_path, monkeypatch):
 @pytest.fixture
 def web(node):
     """The setup's route as a browser reaches it: `web(username, password,
-    **form)` -> (status, the opened answer or the refusal's detail)."""
+    **form)` -> (status, the opened answer or the refusal's detail); `anew`
+    True names the account the node holds, as a form opened now does.
+    `web.sealed(path, body)` is any other boxed door."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     import base64
@@ -172,13 +174,19 @@ def web(node):
     app.include_router(auth.router)
     with TestClient(app) as client:
         def create(username, password, code=None, **form):
+            if form.get("anew") is True:
+                form["anew"] = device_auth.begin_anew_of()
+            return sealed("/api/auth/create-account", {
+                "username": username, "password": password,
+                "setup_code": device_auth._setup_code if code is None else code, **form})
+
+        def sealed(path, body):
             hs = client.get("/api/auth/handshake").json()
             mine = PrivateKey.generate()
             box = Box(mine, PublicKey(base64.b64decode(hs["eph"])))
-            sealed = box.encrypt(json.dumps({"username": username, "password": password, "setup_code":
-                                             device_auth._setup_code if code is None else code, **form}).encode())
+            sealed = box.encrypt(json.dumps(body).encode())
             b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
-            r = client.post("/api/auth/create-account", json={
+            r = client.post(path, json={
                 "eph": hs["eph"], "client": b64(bytes(mine.public_key)), "nonce": b64(sealed.nonce),
                 "box": b64(sealed.ciphertext)})
             body = r.json()
@@ -188,6 +196,7 @@ def web(node):
             return 200, json.loads(opened.rstrip(b"\0 ").decode())
         create.status = lambda: client.get("/api/auth/status").json()
         create.client = client
+        create.sealed = sealed
         yield create
 
 
@@ -280,7 +289,7 @@ def test_a_key_cut_short_by_a_restart_and_its_password_lost(node, web, caplog):
     with caplog.at_level("WARNING", logger="device_auth"):
         code = node.start()                                # the thread of the run before is the process's that died
     assert code and code != before and node.code_file.read_text().strip() == code
-    assert "the setup code to begin the account anew is " + code in caplog.text
+    assert "Password lost? Start over on the sign-in page: the setup code is " + code in caplog.text
     assert device_auth.key_state() == "interrupted" and web.status()["begin_anew"] == "code"
     assert web("second", FOUND, anew=True)[0] == 200
     node.held.let(FOUND)
@@ -341,7 +350,7 @@ def test_no_account_takes_the_place_of_one_whose_key_is_being_laid(tmp_path, mon
 
     def other():
         try:
-            ni.begin_account_anew(tmp_path, second)
+            ni.begin_account_anew(tmp_path, second, first["account_id"])
             met.append("replaced")
         except ni.KeyExists:
             met.append("refused")
@@ -379,9 +388,9 @@ def test_a_stop_between_the_accounts_pubkey_and_its_key_is_a_key_that_was_made(n
     monkeypatch.setattr(ni, "place_key", real)
     assert node.account()["pubkey"] == pubkey and not (node.folder / "node_ed25519.key").exists()
     assert ni.key_never_existed(node.folder) is False
-    assert node.start() is None and not node.code_file.exists() and not device_auth.begin_anew_open()
-    with pytest.raises(device_auth.KeyFinished):
-        asyncio.run(device_auth.create_account("second", FOUND, "", anew=True))
+    assert node.start() is None and not node.code_file.exists() and device_auth.begin_anew_at() is None
+    with pytest.raises(ni.KeyExists):
+        asyncio.run(device_auth.create_account("second", FOUND, "", anew=device_auth.begin_anew_of()))
     assert device_auth.key_state() == "interrupted"
     node.held.let(LOST)
     assert asyncio.run(device_auth.password_tried(LOST)) is True
@@ -403,23 +412,128 @@ def test_a_placement_that_fails_leaves_the_account_as_it_was(tmp_path, monkeypat
 
 def test_a_key_an_earlier_version_laid_and_never_wrote_down_is_a_key(node):
     """Before 2026-12-27 `pubkey` came after the key: a node cut there holds
-    its key and an account that does not say so. The key decides."""
+    its key and an account that does not say so. The key decides, and the
+    next start writes it down: the key's file lost later is a key lost."""
     account = ni.new_account("first", LOST, source="form")
     ni.write_account(node.folder, account)
     ni.place_key(node.folder, ni.key_from_seed(b"1" * 32).private_bytes(
         ni.serialization.Encoding.PEM, ni.serialization.PrivateFormat.PKCS8, ni.serialization.NoEncryption()))
     assert node.account()["pubkey"] is None and ni.key_never_existed(node.folder) is False
-    assert node.start() is None and not device_auth.begin_anew_open()
-    with pytest.raises(device_auth.KeyFinished):
-        asyncio.run(device_auth.create_account("second", FOUND, "", anew=True))
-    assert node.account() == account
+    assert node.start() is None and device_auth.begin_anew_at() is None
+    with pytest.raises(ni.KeyExists):
+        asyncio.run(device_auth.create_account("second", FOUND, "", anew=device_auth.begin_anew_of()))
+    written = {**account, "pubkey": ni.pubkey_on_disk(node.folder)}
+    assert node.account() == written
+    (node.folder / "node_ed25519.key").unlink()
+    assert node.start() is None and device_auth.begin_anew_at() is None and node.account() == written
 
 
 def test_a_key_made_and_lost_is_not_begun_anew(node):
     ni.write_account(node.folder, {**ni.new_account("first", LOST, source="form"), "pubkey": "ab" * 32})
-    assert node.start() is None and not device_auth.begin_anew_open()
-    with pytest.raises(device_auth.KeyFinished):
-        asyncio.run(device_auth.create_account("second", FOUND, "", anew=True))
+    assert node.start() is None and device_auth.begin_anew_at() is None
+    with pytest.raises(ni.KeyExists):
+        asyncio.run(device_auth.create_account("second", FOUND, "", anew=device_auth.begin_anew_of()))
+
+
+def test_a_full_disk_after_the_key_was_laid_leaves_the_account_beside_it(node, web, monkeypatch):
+    """Its file gone, the next start held a key with no name, no password
+    door and no way to begin anew."""
+    def full(*a):
+        raise OSError(28, "No space left on device")
+    web("first", LOST)
+    real = ni.write_info
+    monkeypatch.setattr(ni, "write_info", full)
+    node.held.let(LOST)
+    _ended(node)
+    monkeypatch.setattr(ni, "write_info", real)
+    assert ni.pubkey_on_disk(node.folder) == _pubkey("first", LOST) == node.account()["pubkey"]
+    node.start()
+    status = web.status()
+    assert status["key"] == "ready" and status["username"] == "first" and status["password_login"]
+    assert json.loads((node.folder / "node_info.json").read_text())["username"] == "first"
+
+
+def test_a_full_disk_costs_a_first_account_and_never_one_that_had_a_key(node, web, monkeypatch):
+    """The key's file was lost and its password typed: a disk too full for
+    the key took the account, and the next one was made by the code alone."""
+    def full(*a, **kw):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ni, "place_key", full)
+    web("first", LOST)
+    node.held.let(LOST)
+    _ended(node)
+    assert node.account() is None and web.status()["onboarding"] is True      # nothing was ever signed: set up again
+    had = {**ni.new_account("first", LOST, source="form"), "pubkey": _pubkey("first", LOST)}
+    ni.write_account(node.folder, had)
+    node.start()
+    assert asyncio.run(device_auth.password_tried(LOST)) is True
+    _ended(node)
+    assert node.account() == had and device_auth.key_state() == "interrupted"
+    assert _identity_said(node)[0] == "interrupted"
+    assert node.start() is None and web.status()["begin_anew"] is None
+
+
+def test_no_to_another_identity_leaves_an_account_that_had_a_key(node, web):
+    """Taken back, it would be replaced by the code alone."""
+    had = {**ni.new_account("first", LOST, source="form"), "pubkey": _pubkey("first", LOST)}
+    device_auth._record_signing_key(_pubkey("owner", FOUND))
+    ni.write_account(node.folder, had)
+    node.start()
+    node.held.let(LOST)
+    assert asyncio.run(device_auth.password_tried(LOST)) is True
+    _ended(node)
+    assert device_auth.key_state() == "another_identity"
+    assert asyncio.run(device_auth.decide_new_identity(False)) == {"key": "interrupted"}
+    assert node.account() == had and _identity_said(node)[0] == "interrupted"
+
+
+def _in_the_middle_of_a_sign_in(web, monkeypatch, act):
+    """A sign-in with LOST, its password found right, answered after `act`."""
+    met = []
+    monkeypatch.setattr(device_auth, "told_once", lambda password: met.append(act()))
+    status, answer = web.sealed("/api/auth/login", {"password": LOST})
+    assert status == 200 and len(met) == 1
+    return answer["token"]
+
+
+def test_a_sign_in_to_the_account_before_gives_no_token_of_the_new_one(node, web, monkeypatch):
+    """Whoever knows the lost password and signs in as the account is
+    started over was signed in to the new account."""
+    _status, first = web("first", LOST)
+    second = ni.new_account("second", FOUND, source="form")
+    token = _in_the_middle_of_a_sign_in(web, monkeypatch, lambda: device_auth._replace_account(
+        node.account()["account_id"], node.folder, second))
+    assert token == first["token"] != device_auth.current_token(b"node secret")
+
+
+def test_a_sign_in_with_the_password_before_gives_no_token_of_its_change(node, web, monkeypatch):
+    _status, first = web("first", LOST)
+    node.held.let(LOST)
+    _ended(node)
+
+    async def ended_browsers(_pubkey):                     # its first act; the rest restarts what speaks for the node
+        await db_pool.in_grant_lane(device_auth.bump_epoch)
+    monkeypatch.setattr(device_auth, "_after_rotation", ended_browsers)
+    token = _in_the_middle_of_a_sign_in(web, monkeypatch, lambda: asyncio.run_coroutine_threadsafe(
+        device_auth.rotate_identity("first", "", LOST), device_auth._loop).result(20))
+    assert ni.pubkey_on_disk(node.folder) != _pubkey("first", LOST)
+    assert token == first["token"] != device_auth.current_token(b"node secret")
+
+
+def test_a_second_tab_replaces_only_the_account_it_was_opened_on(node, web):
+    """Both forms were opened on "first", and the code is one: the second
+    took the account the first had just made."""
+    from desktop import setup_words
+    web("first", LOST)
+    opened_on = web.status()["begin_anew_of"]
+    assert web("second", FOUND, anew=opened_on)[0] == 200
+    second = node.account()
+    assert web("third", LOST, anew=opened_on) == (409, setup_words.ANEW_MEANWHILE)
+    assert node.account() == second and web.status()["begin_anew_of"] not in (None, opened_on)
+    assert second["account_id"] not in json.dumps(web.status())
+    device_auth._undo_account(second, "another_identity")
+    assert web("third", LOST, anew=opened_on) == (409, setup_words.ANEW_TAKEN_BACK)
+    assert node.account() is None
 
 
 def test_a_sign_in_checked_against_the_account_before_makes_no_key_for_the_new_one(node, web):
@@ -513,7 +627,7 @@ def test_a_launchers_backend_follows_the_account_its_window_began_anew(node, mon
     async def scene():
         device_auth.start_born_listener()
         try:
-            ni.begin_account_anew(node.folder, second)
+            ni.begin_account_anew(node.folder, second, node.account()["account_id"])
             with node.conn.cursor() as cur:
                 cur.execute("NOTIFY sautium_identity_born")
             assert await asyncio.to_thread(heard.wait, 20)

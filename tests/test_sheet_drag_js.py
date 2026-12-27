@@ -775,7 +775,7 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
   win.confirmDestructive = async () => false;
   win.Sautium = { auth: {
     status: async () => ({ password_login: true, begin_anew: beginAnew }),
-    words: () => ({ anew: { lost: 'Password lost?', in_window: 'In its window.' } }),
+    words: () => ({ anew: { ask: 'Password lost?', can: 'Start over.', in_window: 'In its window.' } }),
     showLoginGate: asked => anewAsked.push(asked),
     passwordField: (v, id, ac, attr) => `<div class="pw-field"><input class="add-gear-input" type="password" ${attr}></div>`,
     NEW_IDENTITY_COSTS: 'A new identity starts with no friends.',
@@ -1279,10 +1279,10 @@ def test_a_password_lost_before_the_account_had_a_key_begins_it_anew(family):
     and named the removal of the whole node as the way out (B-702). Its door
     is the setup code's form; a launcher's node names its window; a key that
     was made and is lost has neither."""
-    door = {"says": "Password lost?", "door": True}
+    door = {"says": "Password lost? Start over.", "door": True}
     assert family["wayOut"] == {
         "interrupted": door, "another": door, "pressed": {"asked": [{"anew": True}], "sheets": 0},
-        "window": {"says": "Password lost? In its window.", "door": False},
+        "window": {"says": "Password lost? Start over. In its window.", "door": False},
         "keyLost": {"says": None, "door": False}}
 
 

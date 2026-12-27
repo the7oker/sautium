@@ -32,6 +32,7 @@ import device_auth
 from auth_hmac import ensure_secret, secret_path
 from db_pool import in_grant_lane
 from desktop.console_command import INSTALLED_FOLDER, PAIR_IN_CONTAINER, Place, console_command
+from desktop.node_identity import AccountReplaced, KeyExists
 
 logger = logging.getLogger(__name__)
 
@@ -227,8 +228,10 @@ async def auth_status() -> dict:
         "onboarding": onboarding,
         # An account whose key has never existed: a lost password loses the
         # account alone, which is begun anew by the setup code ("code") or in
-        # the launcher's window ("window")
+        # the launcher's window ("window"). `begin_anew_of`: that account, as
+        # the request that replaces it names it
         "begin_anew": begin_anew,
+        "begin_anew_of": device_auth.begin_anew_of() if begin_anew == "code" else None,
         # No identity, while the database says the node had one: the setup
         # brings that one back, and makes another only when told to
         "identity_missing": form and device_auth.identity_missing(),
@@ -335,8 +338,9 @@ class CreateAccountRequest(BaseModel):
     # identity other than the one this node's records were signed with
     new_identity: bool = False
     # The account begun anew over one whose key has never existed, its
-    # password lost: the page's own form says it, no other request does
-    anew: bool = False
+    # password lost: which one goes (the status's `begin_anew_of`, as the
+    # form was opened); empty from every other form
+    anew: str = Field(default="", max_length=32)
 
 
 @router.post("/create-account")
@@ -349,7 +353,7 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
     reads (its log, its identity folder — device_auth.prepare_setup). An
     account that exists refuses a second call — but for `anew`, the account
     begun anew by the same code while its key has never existed
-    (device_auth.begin_anew_open); once the key is there, that too.
+    (device_auth.begin_anew_at); once the key is there, that too.
 
     The account is the node's P2P identity, not a local login — so this also
     turns on sync, chat and analysis signing, which stay dark without one.
@@ -368,9 +372,9 @@ async def create_account(opened=boxed(CreateAccountRequest)) -> dict:
                                                 req.new_identity, req.keep, req.email, req.anew)
     except device_auth.WeakPassword as e:
         return reply(_weak(e))
-    except device_auth.KeyFinished:
-        raise HTTPException(status_code=409, detail="The account's key was finished meanwhile, so the account stays "
-                                                    "as it was: sign in with its nickname and password")
+    except (KeyExists, AccountReplaced) as e:
+        from desktop import setup_words
+        raise HTTPException(status_code=409, detail=setup_words.anew_refused(e, device_auth.account_username()))
     except device_auth.AccountExists:
         raise HTTPException(status_code=409, detail="account already exists")
     except device_auth.WrongSetupCode:
@@ -514,6 +518,9 @@ async def login(opened=boxed(LoginRequest)) -> dict:
     derived; each wrong one is counted and told to the owner
     (device_auth.password_tried)."""
     req, reply = opened
+    # Read before the password is: an account begun anew, or a password
+    # changed, between the check and the answer gives its own token to nobody
+    grant = device_auth._grant()
     try:
         ok = await device_auth.password_tried(req.password)
     except device_auth.Shut as e:
@@ -527,7 +534,7 @@ async def login(opened=boxed(LoginRequest)) -> dict:
     # The first sign-in of this key's password since S2: its time, said
     # once when it is under a year (the page shows it, nothing keeps it)
     told = await asyncio.to_thread(device_auth.told_once, req.password)
-    return reply({"token": device_auth.current_token(_secret()),
+    return reply({"token": device_auth.token_of(_secret(), grant),
                   **({"password": told} if told else {})})
 
 
