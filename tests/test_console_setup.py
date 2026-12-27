@@ -952,7 +952,8 @@ def test_a_closed_folder_inside_a_music_folder_is_looked_for_where_the_steps_are
     `./sautium --steps`, and the setup looked at the music folder alone."""
     music = tmp_path / "music"
     (music / "Open" / "Shut" / "deeper").mkdir(parents=True)
-    shut = {str(music / "Open" / "Shut")}
+    (music / "lost+found").mkdir()                      # root's on every ext4 disk, and never a scan's
+    shut = {str(music / "Open" / "Shut"), str(music / "lost+found")}
     monkeypatch.setattr(setup, "closed_to_the_node", lambda folder: folder in shut)
     monkeypatch.setattr(setup, "power_allowed", lambda read: True)
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/" + name)
@@ -963,7 +964,7 @@ def test_a_closed_folder_inside_a_music_folder_is_looked_for_where_the_steps_are
     assert f"The permissions of {music}/Open/Shut keep Sautium out" in said
     assert f"    sudo setfacl -R -m u:{os.getuid()}:rX,d:u:{os.getuid()}:rX {music}\n" in said
     assert f"Music folder {music}: not open to Sautium yet.\n" in said
-    shut.clear()
+    shut.remove(str(music / "Open" / "Shut"))
     assert setup.main(["--steps", "--yes"]) == 0 and "Let Sautium read your music" not in capsys.readouterr().out
 
 

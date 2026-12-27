@@ -59,6 +59,7 @@ from config import settings
 from desktop.console_command import console_command
 from desktop.p2p import diag_events
 from db_pool import db_execute, db_query, db_query_one, transaction
+from system_folders import is_system_folder
 
 logger = logging.getLogger(__name__)
 
@@ -688,11 +689,13 @@ def pullable(path: Optional[str]) -> bool:
 
 
 def _subfolders(folder: str) -> List[str]:
-    """The names of the real folders in `folder`: no link, no hidden name."""
+    """The names of the real folders in `folder`: no link, no hidden name,
+    none the disk keeps for itself."""
     names = []
     with os.scandir(folder) as it:
         for entry in it:
-            if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
+            if (entry.name.startswith(".") or is_system_folder(entry.name)
+                    or not entry.is_dir(follow_symlinks=False)):
                 continue
             names.append(entry.name)
             if len(names) >= FOLDERS_MAX:
@@ -714,7 +717,8 @@ def _count_audio(folder: str) -> Dict[str, Any]:
                     if hidden_name(entry.name):
                         continue
                     if entry.is_dir(follow_symlinks=False):
-                        stack.append(entry.path)
+                        if not is_system_folder(entry.name):
+                            stack.append(entry.path)
                     elif (os.path.splitext(entry.name)[1].lower() in AUDIO_EXTENSIONS
                           and entry.is_file(follow_symlinks=False)):
                         files += 1

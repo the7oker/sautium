@@ -565,6 +565,36 @@ def test_an_appledouble_file_is_never_music(tree, monkeypatch):
     assert library_watch._watched("Track.flac") and not library_watch._watched("._Track.flac")
 
 
+def test_a_folder_the_disk_keeps_for_itself_is_told_by_its_whole_name():
+    from system_folders import is_system_folder, lies_in_one
+    for name in ("lost+found", "System Volume Information", "$RECYCLE.BIN", "$Recycle.Bin", "FOUND.000", "found.012",
+                 ".Trash", ".Trashes", ".Trash-1000", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100",
+                 ".TemporaryItems", "@eaDir", "#recycle", "#snapshot", "@Recycle", ".@__thumb", ".snapshots",
+                 "S-1-5-21-1004336348-1177238915-682003330-1001"):
+        assert is_system_folder(name) and is_system_folder(name.upper()), name
+    # ZZ Top's album of 1990, and what a person may call a folder of his own
+    for name in ("Recycler", "RECYCLER", "Recycled", "Recycle", "Trash", "[[trash]]", ".Trash-", ".Trash-old", "FOUND",
+                 "FOUND.00", "Found.0001", "lost+found (live)", "Snapshots", "snapshot", "S-1", "S-1-5-21", "eaDir"):
+        assert not is_system_folder(name), name
+    assert lies_in_one("/m/.Trash-1000/files/LP", "/m") and lies_in_one("E:/$RECYCLE.BIN", "E:/")
+    assert not lies_in_one("/m/LP", "/m") and not lies_in_one("/", "/")
+    # a folder a person gave the library himself, whatever its name
+    assert not lies_in_one("/m/#recycle/LP", "/m/#recycle") and not lies_in_one("/m/#recycle", "/m/#recycle")
+
+
+def test_a_scan_of_a_folder_in_the_disks_bin_is_not_admitted_and_the_picker_passes_it_over(tree):
+    scanner = pytest.importorskip("scanner")
+    music, held = tree.music, library_root._count_audio(str(tree.music))
+    for name in ("lost+found", "$RECYCLE.BIN/S-1-5-21-1-2-3-1001", "Jazz/@eaDir"):
+        (music / name).mkdir(parents=True)
+        (music / name / "thrown.flac").write_bytes(b"fLaC")
+    assert scanner.scope_admitted(f"{music}/Jazz", [str(music)]) == str(music)
+    assert scanner.scope_admitted(f"{music}/$RECYCLE.BIN/S-1-5-21-1-2-3-1001", [str(music)]) is None
+    assert library_root._subfolders(str(music)) == ["Jazz"]
+    assert library_root._count_audio(str(music)) == held
+    assert "thrown.flac" not in _found(scanner, music)
+
+
 def _found(scanner, folder) -> list:
     audio, cues, unread = scanner.LibraryScanner(str(folder)).find_audio_files()
     assert unread == []

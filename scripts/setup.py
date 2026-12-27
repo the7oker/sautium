@@ -90,6 +90,7 @@ def _load(name: str, path: Path):
 
 agent = _load("sautium_host_agent", ROOT / "scripts" / "host_agent.py")
 machine_tier = _load("sautium_machine_tier", ROOT / "desktop" / "machine_tier.py")
+system_folders = _load("sautium_system_folders", ROOT / "backend" / "system_folders.py")
 # The backend's stop waits for a pass inside a model to finish what it is on
 # (B-293): its words, and how long a stop of it is waited for
 node_stop = _load("sautium_node_stop", ROOT / "desktop" / "node_stop.py")
@@ -2436,11 +2437,13 @@ def closed_to_the_node(folder: str) -> bool:
 
 def closed_in(folder: str, inside: bool) -> Optional[str]:
     """The music folder itself where it is closed to the node (closed_to_the_node),
-    or, `inside`, the first folder in it that is. That looks at every folder, on a
-    disk that may sleep: only the run that was asked for the steps does."""
+    or, `inside`, the first folder in it that is and that a scan would go into. That
+    looks at every folder, on a disk that may sleep: only the run that was asked for
+    the steps does."""
     if closed_to_the_node(folder):
         return folder
     for where, names, _files in os.walk(folder) if inside else ():
+        names[:] = [name for name in names if not system_folders.is_system_folder(name)]
         for path in (os.path.join(where, name) for name in names):
             if not os.path.islink(path) and closed_to_the_node(path):
                 return path

@@ -13,6 +13,7 @@ import re
 import shutil
 import struct
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -276,6 +277,81 @@ def test_a_linked_folder_is_said_and_not_followed(cur, library, template, main_m
     assert (_list(cur), result["left_out"]) == ({}, {})
 
 
+# ── the folders a disk keeps for itself (system_folders) ─────────────────────
+
+ACCOUNT = "S-1-5-21-1004336348-1177238915-682003330-1001"
+BINS = [f"$RECYCLE.BIN/{ACCOUNT}", f"RECYCLER/{ACCOUNT}", ".Trash-1000/files", ".Trash/1000/files", ".Trashes/501",
+        "#recycle", "@Recycle"]
+
+
+@pytest.mark.parametrize("place", BINS)
+def test_music_a_person_deleted_does_not_come_back_from_the_disks_bin(cur, library, template, main_module, place):
+    """A music folder at a disk's root holds the disk's bin: a file thrown
+    away lies there under a name of the bin's, an album under its own."""
+    for album in ("Kept", "Gone"):
+        for n in (1, 2):
+            _flac(template, library / album / f"0{n}.flac", f"{album} {n}", "Aurora", album)
+    _round(main_module)
+    (library / place).mkdir(parents=True)
+    (library / "Gone").rename(library / place / "Gone")
+    (library / "Kept" / "02.flac").rename(library / place / "$R7QK2ZD.flac")
+    (library / place / "$I7QK2ZD.flac").write_bytes(bytes(544))         # what Windows keeps of it beside it
+    (library / place / "$RT41XX0.opus").write_bytes(b"OggS")
+    result, progress = _round(main_module)
+    assert (result["added"], result["left_out"], _list(cur)) == (0, {}, {})
+    assert (result["away"], result["files_away"]) == (1, 1) and "2 album" not in progress
+    cur.execute("SELECT count(*) FROM media_files")
+    assert cur.fetchone()[0] == 4
+
+
+def test_a_folder_the_system_keeps_closed_for_itself_is_not_said(cur, library, template, main_module, monkeypatch):
+    """`lost+found` at the root of every ext4 disk: nothing for a person to do about it."""
+    _flac(template, library / "LP" / "01.flac", "One", "Aurora", "LP")
+    own = ["lost+found", "System Volume Information", ".Trashes", ".Spotlight-V100", "LP/@eaDir"]
+    for name in own:
+        (library / name).mkdir()
+    _shut_folders(monkeypatch, {str(library / name): errno.EACCES for name in own})
+    result, progress = _round(main_module)
+    assert (result["unread"], result["left_out"], _list(cur)) == (0, {}, {})
+    assert progress == "Scan complete" and _notice() is None
+
+
+def test_a_folder_a_person_named_a_little_alike_is_music(cur, library, template, main_module):
+    for name in ("[[trash]]", "Recycle", "Recycler", "Trash", "Found", "Snapshots", "lost + found"):
+        _flac(template, library / name / "01.flac", name, "Aurora", name)
+    result, _ = _round(main_module)
+    assert (result["added"], result["left_out"]) == (7, {})
+
+
+def test_what_came_in_from_a_bin_before_is_away_and_goes_only_by_the_owners_yes(
+        cur, library, template, main_module, monkeypatch):
+    """The rows a node of 0.3.22 has from its disk's bin, and the list's."""
+    bin_ = library / "$RECYCLE.BIN" / ACCOUNT
+    _flac(template, library / "LP" / "01.flac", "One", "Aurora", "LP")
+    _flac(template, library / "LP" / "02.flac", "Two", "Aurora", "LP")
+    thrown = _flac(template, bin_ / "$RABCDEF" / "01.flac", "Thrown away", "Aurora", "Old LP")
+    (bin_ / "$IABCDEF.flac").write_bytes(bytes(544))
+    with monkeypatch.context() as before:
+        before.setattr(scanner, "is_system_folder", lambda name: False)
+        before.setattr(scanner, "lies_in_one", lambda path, folder: False)
+        assert _round(main_module)[0]["added"] == 3
+    assert _list(cur) == {f"$RECYCLE.BIN/{ACCOUNT}/$IABCDEF.flac": "unreadable"}
+    result, _ = _round(main_module)
+    assert (result["away"], result["files_away"], result["left_out"], _list(cur)) == (1, 0, {}, {})
+    cur.execute("SELECT av.raw_title, av.absent_since IS NOT NULL FROM album_variants av ORDER BY 1")
+    assert cur.fetchall() == [("LP", False), ("Old LP", True)]
+    for _again in range(2):                                         # nothing of ours removes it
+        _round(main_module)
+    result, _ = _round(main_module, prune=True)
+    assert main_module._scan_state["prune_plan"] is None            # nor does a Rescan ask: it is in Away, where he looks
+    plan = scanner.plan_away_removal()
+    asked = scanner.prune_counts(plan)
+    done = scanner.prune_missing_files(plan["file_ids"], asked)
+    assert asked["files"] == 1 and scanner.prune_counts(done) == asked
+    cur.execute("SELECT raw_track_name FROM media_files ORDER BY 1")
+    assert cur.fetchall() == [("One",), ("Two",)] and thrown.exists()       # the row went; the file never does
+
+
 def test_files_and_folders_are_counted_apart(cur, library, template, main_module, monkeypatch):
     for n in (1, 2):
         _flac(template, library / "LP" / f"{n}.flac", None, "Aurora", "LP")
@@ -286,6 +362,15 @@ def test_files_and_folders_are_counted_apart(cur, library, template, main_module
                         "1 folder was not scanned: 1 is closed to Sautium")
     assert [(g["reason"], g["files"]) for g in left_out.listed()] == [("folder_closed", 1), ("no_title", 2)]
     assert _notice()["data"]["files"] == {"folder_closed": 1, "no_title": 2}
+    # the toast, the line and the page count one list, whatever is on it
+    (library / "LP" / "3.opus").write_bytes(b"OggS")
+    os.symlink(library.parent, library / "Linked")
+    (library / "LP" / "tape.flac").write_bytes(b"no music" * 99)
+    result, _progress = _round(main_module)
+    page = {g["reason"]: g["files"] for g in settings_router.get_library_left_out()["reasons"]}
+    assert page == {"folder_closed": 1, "folder_link": 1, "no_title": 2, "unreadable": 1, "format": 1}
+    assert _notice()["data"]["files"] == result["left_out"] == page
+    assert Counter(r for news in _notice()["data"]["news"].values() for r in Counter(news).elements()) == page
 
 
 def test_the_reasons_of_a_folder_come_to_a_node_that_ran_the_earlier_files(cur):
