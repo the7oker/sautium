@@ -2639,6 +2639,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                         disk_paths=scanner.last_disk_paths,
                         unread=scanner.last_unread,
                         uncut=scanner.last_uncut,
+                        began=scanner.last_began,
                     )
                     file_ids = prune_stats.pop("file_ids")
                     result["prune"] = prune_stats
@@ -2656,7 +2657,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                 # judges only the folders it walked.
                 result["away"], result["files_away"] = set_aside_missing(
                     scanner.last_scopes, scanner.last_disk_paths,
-                    scanner.last_unread, scanner.last_gone,
+                    scanner.last_unread, scanner.last_gone, scanner.last_began,
                     lambda msg: state.update(progress=msg), cancel_check)
 
             kept = (result.get("prune") or {}).get("kept_unread")

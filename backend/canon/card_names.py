@@ -30,13 +30,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from itertools import groupby
 from operator import itemgetter
-from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
 from sqlalchemy import text
 
 import mb_answers
-from album_identity import _unmarked, dir_disc, group_key, shared_title
+from album_identity import _unmarked, dir_disc, group_key, shared_title, tag_left
 from canon import confirm
 from canon.content import (_another_version, _bare as _own_name, _CHANNEL_DISC_RE, _COPIES_BESIDE_SQL, _disc_base,
                            _jaccard, _title_key)
@@ -67,6 +67,9 @@ class Song(NamedTuple):
     recording: Optional[str]
     track: Optional[str] = None
     said: Optional[int] = None  # the disc this canon put it on (media_files.disc)
+    # when the walk that did not find its file began, and when the file came (epochs)
+    gone: Optional[float] = None
+    came: Optional[float] = None
 
 
 class _Held:
@@ -81,17 +84,30 @@ class _Held:
         self.stamped = len(self.recordings) >= max(1, len(self.tracks) // 2)
 
 
+class Gone(NamedTuple):
+    """A disc of a copy whose files are gone, and the one whose files came in
+    their place (_replaced): `tag` and `own` are each one's album tag and its
+    files' own number."""
+    tag: Optional[str]
+    own: int
+    said: FrozenSet[Optional[int]]
+    by_tag: Optional[str]
+    by_own: int
+
+
 class Copy(_Held):
     """A copy the owner holds (album_variants), as the scanner read it."""
 
     def __init__(self, id: int, album: str, tag: str, credit: str, folder: str, songs: Iterable[Song],
                  year: Optional[int] = None, edition: Optional[str] = None, release: Optional[str] = None,
-                 bound: bool = False, part: Optional[str] = None):
+                 bound: bool = False, part: Optional[str] = None, away: Optional[float] = None):
         super().__init__(songs)
         self.id, self.album, self.tag, self.credit = id, album, (tag or "").strip(), credit
         self.year, self.edition, self.release, self.bound = year, edition, release, bound
         self.part = part                            # its files' tag
+        self.away = away                            # since when it is not here, whole (an epoch)
         self.parts: List[Copy] = [self]
+        self.gone: List[Gone] = []                  # discs of it none of `songs` is of
         self.folder = (folder or "").replace("\\", "/").rstrip("/")
         self.parent = self.folder.rpartition("/")[0]
         self.folder_disc = dir_disc(self.folder)
@@ -685,11 +701,37 @@ class _Disc(_Held):
         return sum(any(one(a, b) for b in more) for a in few) / len(few)
 
 
+def _told(tag: Optional[str], own: int) -> Optional[int]:
+    """The disc that files say by themselves: their album tag's mark, else
+    their own number where it is not every file's."""
+    return _number(_unmarked(tag or "").disc) or (own if own > 1 else None)
+
+
+def in_its_place(gone: Song, here: Dict[Optional[int], Song], went: Optional[float] = None) -> bool:
+    """Of `gone`, a file that is not here (`went`: since when, where its whole
+    copy is away): the same one is among `here`, a disc's files by their
+    numbers, its tags put right and it or its folder renamed: one at its
+    number with its length, that came no earlier than it went."""
+    its = here.get(gone.number)
+    since = went or gone.gone
+    return bool(its and since and gone.seconds and abs((its.seconds or 0) - gone.seconds) <= _LENGTH_FIT_S
+                and (its.came or 0) >= since)
+
+
+def _in_their_place(gone: Sequence[Song], its: Sequence[Song], went: Optional[float] = None) -> bool:
+    """Of `gone`, a disc with no file here: `its` files are the same ones
+    (in_its_place), every one of it. A disc that is away while another is here
+    lay beside it once, and keeps its number."""
+    here = {s.number: s for s in its if s.gone is None}
+    return bool(here) and all(in_its_place(s, here, went) for s in gone)
+
+
 def _one_disc(a: _Disc, b: _Disc) -> bool:
     """Two rips of one disc: the same recordings, or the same titles where
     nothing says otherwise. The folders' numbers, the tags' and MusicBrainz's
     mediums do; and beside a DVD, or a disc its folder sets apart, the lengths
-    are asked too: a concert has the same titles on each of its discs."""
+    are asked too: a concert has the same titles on each of its discs. A copy
+    whose files are gone, too, and one that came in its place."""
     if a.copy.id == b.copy.id:
         return False
     if a.shares(b, _one_recording) >= _WHOLE or _one_length_each(
@@ -698,6 +740,9 @@ def _one_disc(a: _Disc, b: _Disc) -> bool:
     if any(x and y and x != y for x, y in ((a.copy.folder_disc, b.copy.folder_disc), (a.mark, b.mark),
                                            (a.medium, b.medium))):
         return False
+    if len({_told(d.copy.tag, d.number) for d in (a, b)} - {None}) < 2 and any(
+            y.copy.away is None and _in_their_place(x.songs, y.songs, x.copy.away) for x, y in ((a, b), (b, a))):
+        return True
     if _discs_of_one(a.copy, b.copy) or (a.mark == "dvd") != (b.mark == "dvd"):
         return a.shares(b, _one_take) >= _WHOLE
     return a.shares(b, lambda x, y: bool(x.title and x.title == y.title) or _one_take(x, y)) >= _HALF
@@ -799,6 +844,23 @@ def disc_numbers(copies: Sequence[Copy], group: Optional[str],
             told.setdefault(i, max(told.values()) + 1)
     out = {d.key: told[i] for i, disc in enumerate(discs) for d in disc}
     return out if twice or any(out[d.key] != d.number for d in mine) else as_the_files_say
+
+
+def _with_the_gone(copies: Sequence[Copy], numbers: Dict[Tuple[Copy, int], Optional[int]]) -> Tuple[
+        Dict[Tuple[Copy, int], Optional[int]], Dict[Tuple[Copy, Gone], Optional[int]]]:
+    """(disc_numbers', the same of the gone discs): each is where the one in
+    its place is. A number is said of every file of a card or of none, so
+    where it is said of none and a gone one's own is another, it is said of
+    all, unless a song would be on two discs by it."""
+    at = {(c, g): (next((p for p in c.parts if p.part == g.by_tag), c), g.by_own) for c in copies for g in c.gone}
+    if any(g.own != own for (_c, g), (_p, own) in at.items()) and all(n is None for n in numbers.values()):
+        own_of: Dict[Optional[str], Set[int]] = defaultdict(set)
+        for c in copies:
+            for s in c.songs:
+                own_of[s.track].add(s.disc)
+        if all(len(own) == 1 for own in own_of.values()):
+            numbers = {(part, own): own for part, own in numbers}
+    return numbers, {k: numbers[disc] for k, disc in at.items()}
 
 
 # ── whose the title is, and what the others are called ───────────────────────
@@ -1078,16 +1140,17 @@ _CARDS_SQL = f"""
 _COPIES_SQL = """
     SELECT av.id, av.album_id::text AS album, av.raw_title AS tag, av.raw_artist AS credit, av.directory_path AS folder,
            av.edition, av.release_mbid::text AS release, av.positional_bound IS TRUE AS bound,
-           f.raw_album AS part,
+           f.raw_album AS part, extract(epoch FROM av.absent_since)::float8 AS away,
            min(substring(f.raw_year FROM '\\d{4}'))::int AS year,
            json_agg(json_build_array(coalesce(f.disc_number, 1), f.track_number, t.title,
-                                     round(f.duration_seconds), f.recording_mbid, f.track_id, f.disc)) AS songs
+                                     round(f.duration_seconds), f.recording_mbid, f.track_id, f.disc,
+                                     extract(epoch FROM f.absent_since), extract(epoch FROM f.created_at))) AS songs
       FROM album_variants av
       JOIN (SELECT album_variant_id, track_id, disc, disc_number, track_number, duration_seconds, recording_mbid,
-                   raw_album, raw_year FROM media_files
+                   raw_album, raw_year, absent_since, created_at FROM media_files
             UNION ALL
             SELECT album_variant_id, track_id, disc, disc_number, track_number, duration_seconds, recording_mbid,
-                   raw_album, raw_year FROM hqp_library_files) f ON f.album_variant_id = av.id
+                   raw_album, raw_year, NULL, NULL FROM hqp_library_files) f ON f.album_variant_id = av.id
       JOIN tracks t ON t.id = f.track_id
      WHERE av.album_id = ANY(CAST(:albums AS uuid[]))
      GROUP BY av.id, f.raw_album
@@ -1162,6 +1225,39 @@ def _groups(db, mbids: Iterable[str]) -> Dict[str, Group]:
     return out
 
 
+def _replaced(discs: Dict[Tuple[Optional[str], int], List[Song]]) -> Dict[tuple, tuple]:
+    """Of a folder's discs, {an album tag and their files' own number: their
+    songs}: those whose files are all gone, each with the disc whose files are
+    in their place."""
+    out = {}
+    for disc, songs in discs.items():
+        by = [other for other, its in discs.items() if len({_told(*disc), _told(*other)} - {None}) < 2
+              and _in_their_place(songs, its)]
+        by = [other for other in by if _told(*other) and _told(*other) == _told(*disc)] or by
+        if len(by) == 1:
+            out[disc] = by[0]
+    return out
+
+
+def _without_the_replaced(rows: List[dict]) -> Tuple[List[dict], List[Gone]]:
+    """A copy's rows (_COPIES_SQL) less the discs others are in the place of,
+    and those: a file that is gone gives an album whose files are here no disc
+    and no title."""
+    discs: Dict[Tuple[Optional[str], int], List[Song]] = defaultdict(list)
+    for r in rows:
+        for s in r["songs"]:
+            discs[r["part"], s.disc].append(s)
+    by = _replaced(discs)
+    if not by:
+        return rows, []
+    left = [{**r, "songs": [s for s in r["songs"] if (r["part"], s.disc) not in by]} for r in rows]
+    left = [r for r in left if r["songs"]]
+    title = tag_left((rows[0]["tag"] or "").strip(), {(tag or "").strip() for tag, _own in by},
+                     {r["part"] for r in left})
+    return ([{**r, "tag": title} for r in left],
+            [Gone(*disc, frozenset(s.said for s in discs[disc]), *other) for disc, other in by.items()])
+
+
 def _copies(db, albums: Sequence[str], found: Optional[Dict[str, Dict[str, str]]] = None) -> List[Copy]:
     """The albums' copies, their songs with the recordings `found` for them
     ({album: {track: recording}}) over those they have. Two discs of one folder
@@ -1170,11 +1266,14 @@ def _copies(db, albums: Sequence[str], found: Optional[Dict[str, Dict[str, str]]
     own."""
     out = []
     for _id, rows in groupby(db.execute(text(_COPIES_SQL), {"albums": albums}).mappings(), key=itemgetter("id")):
-        parts = [Copy(**{**r, "songs": _songs(r["songs"], (found or {}).get(r["album"]))}) for r in rows]
+        rows, gone = _without_the_replaced(
+            [{**r, "songs": _songs(r["songs"], (found or {}).get(r["album"]))} for r in rows])
+        parts = [Copy(**r) for r in rows]
         copy = r = parts[0]
         if len(parts) > 1:
             copy = Copy(r.id, r.album, r.tag, r.credit, r.folder, [s for p in parts for s in p.songs],
-                        min((p.year for p in parts if p.year), default=None), r.edition, r.release, r.bound)
+                        min((p.year for p in parts if p.year), default=None), r.edition, r.release, r.bound,
+                        away=r.away)
             at: Dict[tuple, Set[str]] = defaultdict(set)
             for s in copy.songs:
                 if s.number is not None:
@@ -1183,6 +1282,7 @@ def _copies(db, albums: Sequence[str], found: Optional[Dict[str, Dict[str, str]]
                 copy.parts = parts
                 for p in parts:
                     p.tag = (p.part or p.tag).strip()
+        copy.gone = gone
         out.append(copy)
     return out
 
@@ -1286,6 +1386,7 @@ class _Change:
     incoming: List[Copy]                                # its copies on other rows
     emptied: List[Card] = field(default_factory=list)   # rows whose songs are mostly its own now, with none left
     discs: Dict[Tuple[Copy, int], Optional[int]] = field(default_factory=dict)      # disc_numbers
+    gone: Dict[Tuple[Copy, Gone], Optional[int]] = field(default_factory=dict)      # … of the discs that are gone
 
     def releases(self) -> Dict[int, str]:
         """The release of each copy that names none, or its former group's."""
@@ -1306,6 +1407,7 @@ class _Change:
         nobody, and stays what it was."""
         return self.same_card() and (self.card.stays or (
             not any(self.off(*disc) for disc in self.discs)
+            and all(g.said == {disc} for (_copy, g), disc in self.gone.items())
             and (not self.edition.several or all(c.edition == self.edition.words for c in self.edition.copies))
             and not any(c.release != self.releases().get(c.id, c.release) for c in self.edition.copies)))
 
@@ -1348,9 +1450,9 @@ def _changes(dealt: List[Edition], cards: Sequence[Card], weights: _Weights, rek
     for i, e in enumerate(dealt):
         card = row_of.get(i)
         new, title = its(e, card)
+        discs, gone = _with_the_gone(e.copies, disc_numbers(e.copies, e.group, weights))
         out.append(_Change(e, artist, credit, card, title, new, e.group,
-                           [c for c in e.copies if card is None or c.album != card.id],
-                           discs=disc_numbers(e.copies, e.group, weights)))
+                           [c for c in e.copies if card is None or c.album != card.id], discs=discs, gone=gone))
     for album in sorted(a for a in {a for a, _i in songs} - placed if not by_id[a].given):
         most = max((i for a, i in songs if a == album), key=lambda i: (songs[album, i], -i))
         out[most].emptied.append(by_id[album])
@@ -1568,6 +1670,12 @@ def _write(db, changes: List[_Change], cards: Iterable[Card]) -> Set[str]:
                                        AND coalesce(disc_number, 1) = :own
                                        AND disc IS DISTINCT FROM CAST(:d AS smallint)"""),
                            {"d": x.discs[p, own], "v": c.id, "whole": p is c, "tag": p.part, "own": own})
+    for (c, g), disc in [(k, disc) for x in changes for k, disc in x.gone.items()]:
+        db.execute(text("""UPDATE media_files SET disc = CAST(:d AS smallint)
+                            WHERE album_variant_id = :v AND raw_album IS NOT DISTINCT FROM :tag
+                              AND coalesce(disc_number, 1) = :own AND absent_since IS NOT NULL
+                              AND disc IS DISTINCT FROM CAST(:d AS smallint)"""),
+                   {"d": disc, "v": c.id, "tag": g.tag, "own": g.own})
 
     # The copies that move go aside first: a folder may hold copies of two
     # albums that trade them, and what stays behind is no copy they fold into

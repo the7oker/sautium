@@ -308,6 +308,15 @@ def _whole_rows(cur, table: str, *, where: sql.SQL = sql.SQL("TRUE"),
 _MEDIA_FILE_FOR = ("(SELECT mf.id FROM media_files mf WHERE mf.track_id = {track} "
                    f"ORDER BY {best_rip_order('mf')} LIMIT 1)")
 
+# The album a slot of the other machine's evening was queued from. One that
+# goes by another id here — a rename is a new id, and a card the canon put
+# under its artist's name has his (canon.occurrence.ids_follow_artists) — is
+# the album of the track's file, as playback.sessions reads its own queue's.
+_ALBUM_FOR = f"""COALESCE((SELECT a.id FROM albums a WHERE a.id = {{slot}}.album_id),
+                           (SELECT av.album_id FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                             WHERE {{slot}}.album_id IS NOT NULL
+                               AND mf.id = {_MEDIA_FILE_FOR.format(track='{slot}.track_id')}))"""
+
 
 def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[str] = (),
                same_key: bool = True) -> dict:
@@ -531,7 +540,11 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
                                                 created_at, seed_track_id, cover_url, live_spans)
                 SELECT s.id, s.origin, s.title, s.subtitle,
                        (SELECT c.id FROM covers c WHERE c.id = s.cover_id),
-                       (SELECT a.id FROM albums a WHERE a.id = s.origin_album_id),
+                       COALESCE((SELECT a.id FROM albums a WHERE a.id = s.origin_album_id),
+                                (SELECT o.album FROM (SELECT {_ALBUM_FOR.format(slot='st')} AS album
+                                                        FROM _S_.session_tracks st
+                                                       WHERE st.session_id = s.id AND st.album_id = s.origin_album_id) o
+                                  WHERE o.album IS NOT NULL GROUP BY o.album ORDER BY count(*) DESC, o.album LIMIT 1)),
                        {_MEDIA_FILE_FOR.format(track='s.seed_track_id')},
                        s.track_count, s.started_at, s.ended_at, s.created_at,
                        (SELECT t.id FROM tracks t WHERE t.id = s.seed_track_id), s.cover_url, s.live_spans
@@ -547,7 +560,7 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
             run(f"""INSERT INTO session_tracks (session_id, position, media_file_id, track_id, album_id,
                                                 stop_seconds)
                     SELECT st.session_id, st.position, {_MEDIA_FILE_FOR.format(track='st.track_id')},
-                           st.track_id, (SELECT a.id FROM albums a WHERE a.id = st.album_id),
+                           st.track_id, {_ALBUM_FOR.format(slot='st')},
                            st.stop_seconds
                       FROM _S_.session_tracks st
                      WHERE st.session_id = ANY(CAST(%(ids)s AS uuid[]))

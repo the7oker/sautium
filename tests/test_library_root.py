@@ -1253,7 +1253,7 @@ def test_the_scan_after_the_move_finds_every_file_where_it_was_left(scanning, db
     assert (stats["added"], stats["reread"], stats["skipped"]) == (0, 0, 2)
     assert "No new or changed files to process" in caplog.text
     assert scanning.set_aside_missing(found.last_scopes, found.last_disk_paths, found.last_unread,
-                                      found.last_gone) == (0, 0)
+                                      found.last_gone, found.last_began) == (0, 0)
     db.execute("SELECT count(*), count(*) FILTER (WHERE absent_since IS NOT NULL) FROM album_variants")
     assert db.fetchone() == (1, 0)
 

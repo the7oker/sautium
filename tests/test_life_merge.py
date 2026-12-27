@@ -650,6 +650,37 @@ def test_withheld_records_merge_by_track_and_the_terms_acceptance_stays_behind(c
     assert _rows(a, "SELECT kind::text FROM withheld_records WHERE track_id = %s", (unknown,)) == [("instruments",)]
 
 
+def test_an_evening_finds_its_album_under_the_id_it_has_here(clones, tmp_path):
+    """An album's id is its title and its artist's name, and the canon gives a
+    card its artist's in place of the tag's credit (CANON-WHOLE-1): a backup of
+    before names the evening's album by an id this node no longer has. Its
+    songs' files say which album it is; one with no file here names none."""
+    a, b = clones["a"], clones["b"]
+    was, now, gone = (str(uuid.UUID(int=0xA1B0 + n)) for n in range(3))
+    sid, other = str(uuid.UUID(int=0x5E6)), str(uuid.UUID(int=0x5E7))
+    for target, album in ((a, now), (b, was)):
+        _exec(target, [("INSERT INTO tracks (id, title) VALUES (%s, 'one'), (%s, 'two'), (%s, 'three') "
+                        "ON CONFLICT DO NOTHING", (str(T1), str(T2), str(T3))),
+                       ("INSERT INTO albums (id, title) VALUES (%s, 'Tidewater')", (album,)),
+                       ("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/m/tidewater')", (album,)),
+                       ("INSERT INTO media_files (track_id, album_variant_id, file_path) SELECT t, v.id, '/m/tidewater/' || t "
+                        "FROM album_variants v, unnest(%s::uuid[]) t", ([str(T1), str(T2)],))])
+    _exec(b, [("INSERT INTO albums (id, title) VALUES (%s, 'Streamed')", (gone,))]
+          + _session(sid, ended=True, tracks=[T1, T2]) + _session(other, ended=True, tracks=[T3])
+          + [("UPDATE listening_sessions SET origin_album_id = %s WHERE id = %s", (album, s)) for album, s in ((was, sid), (gone, other))]
+          + [("UPDATE session_tracks SET album_id = %s WHERE session_id = %s", (album, s)) for album, s in ((was, sid), (gone, other))])
+    _merge(_backup(b, tmp_path / "b"), a)
+    asked = {"s": [sid, other]}
+    assert _rows(a, "SELECT origin_album_id::text FROM listening_sessions WHERE id = ANY(%(s)s::uuid[]) ORDER BY id",
+                 asked) == [(now,), (None,)]
+    assert _rows(a, "SELECT album_id::text FROM session_tracks WHERE session_id = ANY(%(s)s::uuid[]) "
+                    "ORDER BY session_id, position", asked) == [(now,), (now,), (None,)]
+    # gone on with there since: what comes to it here is of the album here
+    _exec(b, [("INSERT INTO session_tracks (session_id, position, track_id, album_id) VALUES (%s, 2, %s, %s)", (sid, str(T1), was))])
+    assert _merge(_backup(b, tmp_path / "again"), a)["merged"]["sessions_grown"] == 1
+    assert _rows(a, "SELECT album_id::text FROM session_tracks WHERE session_id = %s ORDER BY position", (sid,)) == [(now,)] * 3
+
+
 def test_a_session_gone_on_with_on_both_machines_merges_to_the_union_in_either_order(clones, tmp_path):
     """B-503: a Play from Listening history went on with the same session on
     each machine. The merge makes it the union on either: every span it was
