@@ -706,7 +706,7 @@ class BackendAPIClient:
         return self._post_json("/api/settings/musicbrainz/update", timeout=30)
 
     def lb_dump_start(self) -> Optional[dict]:
-        """Start the ListenBrainz statistics download+aggregate in the
+        """Start the ListenBrainz statistics download+load in the
         background (the wizard's second opt-in; queued behind the catalogue)."""
         return self._post_json("/api/settings/listenbrainz/update", timeout=30)
 

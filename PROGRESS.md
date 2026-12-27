@@ -3013,11 +3013,11 @@ Valerii's call, track level only.
   `popularity` tables, and the popularity API sums LB listens with MLHD+
   (non-commercial-only), which cannot seed a redistributed layer. The
   statistics dump (~22 GB, 1st and 15th) holds each LB user's TOP 1000
-  recordings and artists. `lb_dump_load` streams the archive once, COPYs
-  the two members into UNLOGGED staging, `GROUP BY`s them (a hash
-  aggregate, never a Python dict) and SWAPS the tables in: readers never
-  block for the minutes the aggregation takes. Reading stops at the end of
-  the recordings member (22 % of the archive). The counts are LOWER BOUNDS
+  recordings and artists. The archive is streamed once, its two members
+  COPYed into UNLOGGED staging and `GROUP BY`ed (a hash aggregate, never a
+  Python dict); reading stops at the end of the recordings member (22 % of
+  the archive). A node SWAPS the tables in: readers never block while they
+  load. The counts are LOWER BOUNDS
   by construction, and every consumer treats them as a rank.
 - **The sums are made once, for every node** (2026-12-27, LB-READY-1, B-723).
   A node took 25 GB, 0.7 MB/s a connection, for 0.95 GB of tables, and every

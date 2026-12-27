@@ -190,7 +190,7 @@ services:
       # The checkout's .git, mounted beside the code (below)
       SAUTIUM_CHECKOUT: /checkout
       MB_DUMP_DIR: /app/data/mbdump        # writable mount for the MusicBrainz dump
-      LB_DUMP_DIR: /app/data/lbdump        # writable mount for the ListenBrainz statistics dump
+      LB_DUMP_DIR: /app/data/lbdump        # writable mount for the ListenBrainz statistics
       # Disable uvicorn auto-reload — see docker-compose.yml for rationale
       # (drvfs inotify EIO crashes watchfiles).
       UVICORN_RELOAD: "false"
@@ -220,7 +220,7 @@ services:
       # The peer surface's TLS cert (pinned to the node key; tls_gen.py).
       - ./data/tls:/app/data/tls
       - ./data/mbdump:/app/data/mbdump   # MusicBrainz dump (download + stream-load)
-      - ./data/lbdump:/app/data/lbdump   # ListenBrainz statistics dump (download + aggregate)
+      - ./data/lbdump:/app/data/lbdump   # ListenBrainz statistics (download)
       - ./data/support:/app/data/support # support desk — bundles user nodes sent, unpacked on demand (master only)
       - ./data/backup:/app/data/backup   # node backups (python -m backup create; the weekly task)
       - ./data/export:/app/data/export   # share exports for other collectors (python -m backup export)
