@@ -683,7 +683,14 @@ A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
 that named step, clears what was never a bio — Last.fm's link and
 licence stored as one — and its embeddings, a row of no counts with them:
 the node's own copy of Last.fm, asked again by the bio step.
-A third, a background step at each pass, not a start-up one: "the Last.fm
+A third, `left_cards_v1` (DISC-LEFT-1, B-727), at his yes of 2026-12-27
+that Sautium takes such cards away by itself: an album with no release
+group, no file on it and every song of it in the files of other albums goes
+into the one that holds them, with its sessions, rating and descriptions.
+All three, or it stays; the files, their analysis and the listens are as
+they were. The same rule holds from then on wherever files change albums
+(`canon.identity.fold_left_cards`).
+A fourth, a background step at each pass, not a start-up one: "the Last.fm
 layer's cap" (`lastfm_layer.keep_to_cap`, LASTFM-WORKER-2, at his yes on
 the slice's numbers, which its merge is) removes the node's copy of Last.fm
 that no one here engages with, whose page no one opened within 30 days and

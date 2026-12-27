@@ -107,11 +107,13 @@ def test_the_sweep_spares_a_listen_a_demo_play_a_slot_and_a_stop(conn, session):
         assert _survivors(cur, bare, listened, demo, slotted, withheld) == {listened, demo, slotted, withheld}
 
 
-def test_the_reconcile_takes_the_album_but_never_the_listen(conn, dsn, monkeypatch):
+def test_the_reconcile_takes_the_album_but_never_the_listen(conn, session, dsn, monkeypatch):
+    import database
     import db_pool
     import discography
     pool = psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(database, "SessionLocal", lambda: session)
     artist, album = uuid.uuid4(), uuid.uuid4()
     heard, unheard = uuid.uuid4(), uuid.uuid4()
     with conn.cursor() as cur:

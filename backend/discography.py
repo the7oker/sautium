@@ -1475,7 +1475,17 @@ def _reconcile_phantoms(artist_id: str, missing_rgs: List[str]) -> None:
     the track cascade would take analysis_sources and embeddings with
     it, and neither can be re-derived without the audio. This guard used
     to be opt-in (lite prune only), which left the discography hot path
-    free to delete carried rows the moment their artist got canonized."""
+    free to delete carried rows the moment their artist got canonized.
+
+    A card of no release whose every song the owner has on other cards goes
+    into them first (canon.identity.fold_left_cards): the analysis on it is
+    of those files and stays with them."""
+    from canon.identity import ORPHAN_TRACK_SQL, fold_left_cards
+    from database import get_db_context
+    with get_db_context() as db:
+        fold_left_cards(db, artist=artist_id)
+        db.commit()
+
     # Streaming-minted phantoms are OUTSIDE the MB source-of-truth: the user
     # clicked a provider tile (explicit intent), the album has no rg MBID, and
     # this reconcile used to nuke it on the very first artist-page view.
@@ -1546,7 +1556,6 @@ def _reconcile_phantoms(artist_id: str, missing_rgs: List[str]) -> None:
     # nothing else holds them (canon.identity.ORPHAN_TRACK_SQL). A track the
     # owner listened to outlives its album — the listen is not re-derivable
     # from MB, and it cascades with the track.
-    from canon.identity import ORPHAN_TRACK_SQL
     db_execute(f"""
         DELETE FROM tracks t
         USING track_artists ta
