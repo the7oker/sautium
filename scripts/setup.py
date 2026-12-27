@@ -1434,7 +1434,7 @@ def let_the_key_finish() -> None:
             was, held = status, json.loads(news[-1]) if news else {}
             status = held.get("status")
             if status not in held_for:
-                if was and status not in (None, "interrupted", "another_identity"):
+                if was and status not in (None, "interrupted", "another_identity", "refused"):
                     say(KEY_MADE)
                 return
             if status == was:

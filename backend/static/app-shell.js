@@ -22018,6 +22018,8 @@
     if (st.status === 'deriving') return keyBirthWords(st);
     if (st.status === 'another_identity') return 'the key made is another identity — asked';
     if (st.status === 'interrupted') return 'its key was not finished — your password makes it';
+    // Said by the key's landing: the worker's own word follows, where it has one
+    if (st.status === 'made') return 'its key is made';
     if (st.status === 'ready') return st.detail === 'email' ? 'email-verified' : 'proof ready';
     if (st.status === 'checking') return 'checking proof…';
     if (st.status === 'mining') {

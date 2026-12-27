@@ -70,6 +70,7 @@ STATES = {
     "none": {"status": None},
     "ready": {"status": "ready", "detail": "email"},
     "checking": {"status": "checking"},
+    "made": {"status": "made"},
     "mining": {"status": "mining", "p_done": 0.4321, "attempts": 18, "email_verified": False},
     "mining_verified": {"status": "mining", "p_done": 0.1, "attempts": 3, "email_verified": True},
     "paused_memory": {"status": "paused", "detail": "memory", "email_verified": False},
@@ -92,7 +93,8 @@ def test_the_line_the_toasts_and_the_identity_rows_states():
     out = json.loads(proc.stdout)
     lines = out["lines"]
     # Nothing to say with no worker, at `ready`, or in the seconds of a proof's check
-    assert [lines[k] for k in ("none", "ready", "checking", "stopped")] == ["", "", "", ""]
+    assert [lines[k] for k in ("none", "ready", "checking", "stopped", "made")] == ["", "", "", "", ""]
+    assert out["labels"]["made"] == "its key is made" and out["details"]["made"] == ""
     assert lines["mining"].startswith("Your node is proving it is a real new node: a one-time calculation")
     assert "So far: 43% of the usual odds. Or verify your email — either is enough." in lines["mining"]
     assert lines["mining_verified"].endswith("So far: 10% of the usual odds.")
@@ -160,7 +162,7 @@ def test_the_page_is_sent_the_workers_state_and_the_emails(scratch_dsn, monkeypa
             cur.execute("DELETE FROM user_settings")
             assert settings_router.identity_event() == {
                 "status": None, "detail": None, "attempts": None, "p_done": None,
-                "email_verified": False, "support_known": False}
+                "expected_s": None, "email_verified": False, "support_known": False}
             cur.execute("INSERT INTO user_settings (key, value) VALUES ('p2p.identity', %s::jsonb)",
                         (json.dumps({"status": "mining", "detail": None, "attempts": 7,
                                      "p_done": 0.2, "difficulty": 32, "method": "pow"}),))
@@ -168,7 +170,7 @@ def test_the_page_is_sent_the_workers_state_and_the_emails(scratch_dsn, monkeypa
                            ON CONFLICT (id) DO UPDATE SET email_verified = TRUE""")
             assert settings_router.identity_event() == {
                 "status": "mining", "detail": None, "attempts": 7, "p_done": 0.2,
-                "email_verified": True, "support_known": False}
+                "expected_s": None, "email_verified": True, "support_known": False}
             cur.execute("UPDATE user_profile SET email_verified = FALSE WHERE id = 1")
     finally:
         conn.close()

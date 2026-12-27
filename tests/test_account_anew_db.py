@@ -228,6 +228,39 @@ def test_a_password_lost_while_the_key_is_made_costs_the_account_alone(node, web
     assert status == 409 and "was finished" in why and node.account()["username"] == "second"
 
 
+def _identity_said(node):
+    """The identity line's state as the pages and the console setup are sent
+    it, and whether they were told since the last ask."""
+    from routers.settings import identity_event
+    node.conn.poll()
+    told = [n.channel for n in node.conn.notifies]
+    node.conn.notifies.clear()
+    return identity_event()["status"], "sautium_identity" in told
+
+
+def test_the_keys_end_is_said_where_no_worker_says_anything(node, web, monkeypatch):
+    """With P2P off no identity worker starts, and one whose certificate
+    service is out of reach publishes nothing: "deriving" stood for ever, the
+    page's line on it, and the setup waited for an end nobody said. The
+    landing says it, and never over a state of the worker's."""
+    with node.conn.cursor() as cur:
+        cur.execute("LISTEN sautium_identity")
+        web("first", LOST)
+        node.held.running(LOST)
+        assert _identity_said(node) == ("deriving", True)
+        node.held.let(LOST)
+        _ended(node)
+        assert _identity_said(node) == ("made", True)
+        for left in ("deriving", "another_identity"):      # a stop between the landing and its word
+            cur.execute("UPDATE user_settings SET value = %s WHERE key = 'p2p.identity'", (json.dumps({"status": left}),))
+            node.start()
+            assert _identity_said(node) == ("made", True)
+        for said in ("mining", "ready", "needs_email", "made"):
+            cur.execute("UPDATE user_settings SET value = %s WHERE key = 'p2p.identity'", (json.dumps({"status": said}),))
+            node.start()
+            assert _identity_said(node) == (said, False)
+
+
 def test_a_key_cut_short_by_a_restart_and_its_password_lost(node, web, caplog):
     """The start says it in the log, with a code; the password still makes
     the key, and the code begins the account anew while it does."""
@@ -462,6 +495,9 @@ def test_a_launchers_backend_follows_the_account_its_window_began_anew(node, mon
     old = device_auth.current_token(b"node secret")
     heard = threading.Event()
     monkeypatch.setattr(device_auth, "_grant_listeners", [heard.set])
+    arrived = threading.Event()
+    monkeypatch.setattr(device_auth, "_key_arrived", lambda pubkey: arrived.set())
+    monkeypatch.setattr(device_auth, "_followed", None)
     second = ni.new_account("second", FOUND, source="wizard")
 
     async def scene():
@@ -471,6 +507,12 @@ def test_a_launchers_backend_follows_the_account_its_window_began_anew(node, mon
             with node.conn.cursor() as cur:
                 cur.execute("NOTIFY sautium_identity_born")
             assert await asyncio.to_thread(heard.wait, 20)
+            with node.conn.cursor() as cur:                # its key, laid by the launcher: the page's rows go
+                key = ni.key_from_seed(REAL_DERIVE("second", FOUND))
+                ni.place_account_key(node.folder, key, second)
+                cur.execute("LISTEN sautium_identity; NOTIFY sautium_identity_born")
+            assert await asyncio.to_thread(arrived.wait, 20)
+            assert _identity_said(node) == ("made", True)
         finally:
             await asyncio.to_thread(device_auth.stop_born_listener)
     asyncio.run(scene())

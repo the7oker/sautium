@@ -1753,7 +1753,7 @@ def test_a_start_that_would_cut_the_accounts_key_waits_for_it(checkout, monkeypa
     said = _said(capsys, "waits for it")
     assert compose.asked == [] and started.is_alive()
     assert "it takes some minutes, once (about 7 on this machine)" in said and "Type now" not in said
-    events.say("checking")
+    events.say("made")
     started.join(20)
     assert compose.asked[-1].startswith("up") and not started.is_alive()
     said = capsys.readouterr().out
@@ -1798,7 +1798,16 @@ def test_a_key_the_node_asks_about_is_waited_for_too(events, terminal, capsys):
     assert not waits.is_alive() and setup.KEY_MADE in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("status", ["ready", "interrupted", "needs_email", None])
+def test_an_account_taken_back_has_no_key_made(events, terminal, capsys):
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.say("refused")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", ["ready", "made", "interrupted", "needs_email", None])
 def test_a_node_making_no_key_holds_nobody(events, terminal, capsys, status):
     events.say(status)
     setup.let_the_key_finish()

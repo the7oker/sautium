@@ -913,8 +913,8 @@ def births_here() -> bool:
 def _publish_birth(state: dict) -> None:
     """The key's state to the pages (user_settings 'p2p.identity' + NOTIFY
     sautium_identity, the identity line's channel): its start with the
-    estimate, its end in a refusal or the owner's question. A key that lands
-    is said by the identity worker it starts."""
+    estimate, its end in a refusal or the owner's question; a key that lands
+    is _say_key_made's."""
     from routers import p2p as p2p_router
     p2p_router._publish_identity_state(state)
 
@@ -954,13 +954,36 @@ def _still_here(account: dict) -> bool:
 
 
 def _place_key(d, key, account: dict) -> dict:
-    """`account`'s key placed (node_identity.place_account_key) and on
-    record; the setup code dies with it. Returns the info."""
+    """`account`'s key placed (node_identity.place_account_key) and
+    followed. Returns the info."""
     from desktop.node_identity import place_account_key, public_hex
     info = place_account_key(d, key, account)
-    _record_signing_key(public_hex(key))
-    _retire_setup_code()
+    _key_landed(public_hex(key))
     return info
+
+
+def _key_landed(pubkey: str) -> None:
+    """A key is in the folder, whoever laid it: on record, the setup code
+    dead, its making over in the identity line."""
+    _record_signing_key(pubkey)
+    _retire_setup_code()
+    _say_key_made()
+
+
+def _say_key_made() -> None:
+    """The state of the key's making ends by the landing's own word: the
+    identity worker a key starts may have none to say (P2P off, the
+    certificate service out of reach), and the page and the console setup
+    wait for this end. A state the worker did say stands."""
+    from db_pool import db_execute
+    db_execute("""
+        WITH told AS (
+            INSERT INTO user_settings (key, value) VALUES ('p2p.identity', '{"status": "made"}')
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP
+            WHERE user_settings.value->>'status' IN ('deriving', 'another_identity', 'interrupted', 'refused')
+            RETURNING key)
+        SELECT pg_notify('sautium_identity', '') FROM told
+    """)
 
 
 def _on_loop(coro_fn) -> None:
@@ -1014,7 +1037,7 @@ def _born_elsewhere(_notifies=None) -> None:
         return
     _followed = pubkey
     logger.info("The account's key made by the launcher is in place: followed")
-    _record_signing_key(pubkey)
+    _key_landed(pubkey)
     _key_arrived(pubkey)
 
 
@@ -1085,8 +1108,7 @@ def _born(account: dict, held: bool, weak: Optional[dict]):
             logger.info(BEGUN_ANEW)
             return
         except FileExistsError:
-            _record_signing_key(pubkey_on_disk(d))
-            _retire_setup_code()
+            _key_landed(pubkey_on_disk(d))
             logger.error("A key landed in the identity folder while the account's was made: "
                          "it stays, and the one made is dropped")
             return
@@ -1293,6 +1315,9 @@ def say_key_at_start() -> None:
     key went with the process) is not the truth any more — and the page
     asks for the password to make it again (POST /api/auth/resume-key)."""
     global _held
+    if key_ready():
+        # A stop came between the key's landing and its word
+        _say_key_made()
     if not births_here() or key_state() != "interrupted":
         return
     account = _account()
