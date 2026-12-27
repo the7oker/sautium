@@ -57,6 +57,7 @@ from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source, keep_marks
 from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, derive_featured, derive_left, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
+from system_folders import is_system_folder, lies_in_one
 from wavpack import WavPack
 import cue_sheet
 
@@ -131,16 +132,18 @@ def link_admitted(path: str) -> bool:
 def scope_admitted(scope: str, folders: Optional[Sequence[str]] = None) -> Optional[str]:
     """The folder of the library (one of `folders`, every folder by default)
     a scan's scope lies in — a stored path, as media_files spells it — when
-    it names a folder inside one: no `..` on its way anywhere, and — on a
-    node that reads its music under roots — no link that leaves them. None
+    it names a folder inside one: no `..` on its way anywhere, no folder the
+    disk keeps for itself (system_folders), and — on a node that reads its
+    music under roots — no link that leaves them. None
     otherwise. The walk judges the entries inside a scope (link_admitted);
     this judges the scope's own folder, which a request names."""
     import library_root
     scope = scope.replace("\\", "/")
     if ".." in scope.split("/"):
         return None
-    folder = library_root.folder_of(library_root._norm(scope), folders)
-    if folder is None:
+    scope = library_root._norm(scope)
+    folder = library_root.folder_of(scope, folders)
+    if folder is None or lies_in_one(scope, folder):
         return None
     if library_root.picks() and library_root.within(settings.translate_to_local_path(scope)) is None:
         return None
@@ -2857,9 +2860,11 @@ class LibraryScanner:
                   be an artist's photo or is an album's sleeve
                   (folder_pictures.candidate), by its walk path. None is
                   opened.
-            not_taken: filled with each audio file no scan can take, by its
-                  walk path, and why: a format this node does not read, or a
-                  path that is no Unicode, which no text column holds.
+            not_taken: filled with what the walk passed over, by its walk
+                  path, and why: an audio file in a format this node does not
+                  read, or of a path that is no Unicode, which no text column
+                  holds; a folder it could not list (not the library's own,
+                  which has its state) and a link to one outside the library.
 
         Returns:
             (audio file Paths, .cue file Paths, folders that could not be
@@ -2891,8 +2896,11 @@ class LibraryScanner:
         # read (a stale nested mount) as a plain name. Entry types come from
         # the directory listing, so a regular file costs no stat; a symlink is
         # followed to its file (rglob's is_file did the same; link_admitted
-        # says where not) but never into a folder. Absolute from the root, as
-        # every path the prune compares.
+        # says where not) but never into a folder (left_out: said, where its
+        # music is met nowhere else). A folder the disk keeps for itself is
+        # passed over (system_folders). Absolute from the root, as every path
+        # the prune compares.
+        roots = {str(Path(settings.translate_to_local_path(f)).absolute()) for f in self.folders}
         folders = []
         for scope, recursive in scopes:
             if scope_admitted(scope, self.folders) is None:
@@ -2921,7 +2929,11 @@ class LibraryScanner:
                         if hidden_name(entry.name):
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            subfolders.append(file_stat.openable(entry.path))
+                            if not is_system_folder(entry.name):
+                                subfolders.append(file_stat.openable(entry.path))
+                        elif entry.is_symlink() and left_out.leads_to_a_folder(entry.path):
+                            if not is_system_folder(entry.name) and not left_out.lies_in(entry.path, roots):
+                                here_not_taken[file_stat.openable(entry.path)] = left_out.FOLDER_LINK
                         elif entry.is_file():    # not a FIFO, a socket, a dangling link
                             suffix = os.path.splitext(entry.name)[1].lower()
                             picture = pictures is not None and folder_pictures.candidate(entry.name)
@@ -2964,6 +2976,8 @@ class LibraryScanner:
                 # under a folder whose name is no Unicode
                 unread.append(left_out.storable(folder))
                 logger.warning(f"Could not read {unread[-1]}: {err}")
+                if not_taken is not None and folder not in roots:
+                    not_taken[folder] = left_out.why_not_listed(err)
                 continue
             audio_files.extend(here_audio)
             cue_files.extend(here_cues)
@@ -3938,8 +3952,8 @@ def plan_prune(
 
     # What the walk could not read keeps its rows: a folder it could not list
     # is missing its files here, and they would read as deleted. The rest of
-    # the tree is pruned as usual — a folder nobody may read (a volume's
-    # System Volume Information, lost+found) must not stop the prune for good.
+    # the tree is pruned as usual — a folder nobody may read must not stop the
+    # prune for good.
     unverified = {settings.translate_to_host_path(p) for p in unread}
     if unverified:
         logger.warning(f"Prune keeps what {len(unverified)} unread folder(s) hold, "
@@ -4223,7 +4237,8 @@ def prune_missing_files(file_ids: Sequence[int], counts: Dict[str, int], uncut_i
 class _DiskNow:
     """The disk asked again, file by file, as a walk would find it: from its
     folder of the library down, every folder of the path listed by its exact
-    name as a folder (not a link to one, which the walk never enters) and the
+    name as a folder (not a link to one, nor one the disk keeps for itself:
+    the walk enters neither) and the
     file by its exact name. A path under no folder of the library is missing;
     a case-only rename on a case-insensitive disk, or a folder swapped for a
     link, leaves the old spelling openable but not walked, so it is missing
@@ -4251,8 +4266,9 @@ class _DiskNow:
             try:
                 with os.scandir(file_stat.openable(os.path.join(*parts))) as it:
                     for entry in it:
-                        kinds[entry.name] = ("dir" if entry.is_dir(follow_symlinks=False)
-                                             else "file" if entry.is_file() else "other")
+                        kinds[entry.name] = (
+                            "dir" if entry.is_dir(follow_symlinks=False) and not is_system_folder(entry.name)
+                            else "file" if entry.is_file() else "other")
             except (FileNotFoundError, NotADirectoryError):
                 kinds = {}
             except OSError as e:

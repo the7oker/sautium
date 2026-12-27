@@ -151,7 +151,8 @@ def test_the_analyse_button_and_the_switches_have_their_places_while_the_models_
 
 AWAY_WORDS = "\n".join([_block("  const _listed = ", ";\n"), _block("  const _awayOf = ", ";\n"),
                         _function("_awayCount(away)")])
-REASONS = "\n".join([_block("  const LEFT_OUT = {", "\n  };\n"), _block("  const NOT_ANALYSED = {", "\n  };\n"),
+REASONS = "\n".join(["const consoleCommandHtml = args => (console.steps ? `<b>./sautium ${args}</b>` : '');",
+                     _block("  const LEFT_OUT = {", "\n  };\n"), _block("  const NOT_ANALYSED = {", "\n  };\n"),
                      _block("  const leftOutTotal = ", ";\n"),
                      _function("leftOutWords(counts, most = Infinity, reasons = LEFT_OUT)")])
 
@@ -719,7 +720,11 @@ const out = { toasts: [
   toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 4 }], ['3', { no_title: 3 }]]),
   toast({ no_title: 9 }, [['1', { no_title: 2 }], ['2', { no_title: 7 }]], null),
   toast({ no_title: 90 }, [['5', { no_title: 2 }], ['6', { no_title: 7 }]], '4'),
-], went, row: leftOutWords({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2 }).replace(/<[^>]+>/g, '') };
+  toast({ folder_closed: 1 }, { folder_closed: 1 }),
+  toast({ folder_closed: 1, folder_link: 2, no_title: 3 }, { folder_closed: 1, folder_link: 2, no_title: 3 }),
+  toast({ folder_link: 2, no_title: 3 }, { folder_link: 1, no_title: 1 }),
+], ways: [false, true].map(steps => { console.steps = steps; return LEFT_OUT.folder_closed.why; })
+, went, row: leftOutWords({ no_title: 5, too_long: 1, unreadable: 20, sheet: 2 }).replace(/<[^>]+>/g, '') };
 
 let held = { since: 'a' }, asked = 0, answer = null, moved = null;
 const drawn = [], open = [];
@@ -790,7 +795,16 @@ def test_the_files_a_scan_did_not_add_are_counted_in_one_toast_and_listed_on_a_p
         ["5 files were not added", "2 have no title tag, 2 are cue sheets that could not be read, 1 for another reason."],
         ["7 more files were not added", "7 have no title tag."],       # of two bursts, after what was told
         ["9 files were not added", "9 have no title tag."],            # nothing was told yet
-        ["90 files were not added", "90 have no title tag."]]          # told longer ago than the notice carries
+        ["90 files were not added", "90 have no title tag."],          # told longer ago than the notice carries
+        ["1 folder was not scanned", "1 folder is closed to Sautium."],
+        ["3 files were not added, 3 folders were not scanned",
+         "3 have no title tag, 2 folders are links, 1 for another reason."],
+        ["1 more file was not added, 1 folder was not scanned", "1 folder is a link, 1 has no title tag."]]
+    refused = "The system does not let Sautium read it, so nothing in it was scanned. "
+    assert got["ways"] == [
+        refused + "Allow Sautium to read the folder, then scan again.",
+        refused + "On the machine, this command shows the step that lets Sautium in; then scan again: "
+                  "<b>./sautium --steps</b>"]
     assert got["row"] == ("5 have no title tag, 1 has a title or an artist that is too long, 20 could not be read, "
                           "2 are cue sheets that could not be read")
     assert set(got["went"]) == {"more/files-not-added"}
@@ -831,7 +845,7 @@ def test_the_formats_the_page_says_are_the_ones_the_scan_takes():
     named = {{"WavPack": "WV", "Ogg Vorbis": "OGG"}.get(x, x) for x in re.split(r", | and ", said)}
     assert named == {audio_format(suffix) for suffix in AUDIO_EXTENSIONS}
     import left_out
-    assert set(re.findall(r"^    (\w+): \{ label:", SOURCE[SOURCE.index("  const LEFT_OUT = {"):], re.M)[:8]) \
+    assert set(re.findall(r"^    (\w+): \{ label:", SOURCE[SOURCE.index("  const LEFT_OUT = {"):], re.M)[:12]) \
         == set(left_out._SAID)
 
 

@@ -2601,10 +2601,10 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         left_note = left_out.said(result.get("left_out") or {})
         left_note = f" — {left_note}" if left_note else ""
 
-        # Paths the walk could not read are named in the log; the outcome says
-        # how many, and a prune keeps what lies under them.
-        unread_note = (f" — {result['unread']} folder(s) could not be read"
-                       if result["unread"] else "")
+        # Folders the walk could not read and the list does not say are named
+        # in the log; a prune keeps what lies under each.
+        unsaid = left_out.unsaid(result["unread"], result.get("left_out") or {})
+        unread_note = f" — {unsaid} folder(s) could not be read" if unsaid else ""
         # The folders of the scope that did not answer: not walked, their
         # albums not connected — never missing (LIBRARY-FOLDERS-1 §3.4)
         out_note = "".join(f" — {_folder_said(path)} was not scanned: "

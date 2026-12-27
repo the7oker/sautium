@@ -95,6 +95,20 @@ def test_a_folder_moved_in_is_walked_and_one_removed_is_judged_whole(source, tmp
                           or any(p == _key(root / "Album X") and r for p, r in ev[-3:]))
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify: a watch for each folder")
+def test_a_folder_the_disk_keeps_for_itself_is_not_watched(source):
+    """A file thrown away goes into the disk's bin: no news of the library's."""
+    root, heard, src, _lost = source
+    thrown = root / ".Trash-1000" / "files"
+    thrown.mkdir(parents=True)
+    (thrown / "01.flac").write_bytes(b"fLaC")
+    (root / "last.flac").write_bytes(b"fLaC")
+    assert heard.wait_for(lambda ev: (_key(root), False) in ev)
+    assert {p for p, _r in heard.events} == {_key(root)} and set(src.paths.values()) == {str(root)}
+    src.add_tree(str(root))                         # and at the start, with the bin there already
+    assert set(src.paths.values()) == {str(root)}
+
+
 def test_other_files_raise_nothing(source):
     root, heard, _src, _lost = source
     (root / "cover.jpg").write_bytes(b"\xff\xd8")

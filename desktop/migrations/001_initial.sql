@@ -1422,8 +1422,11 @@ CREATE TABLE IF NOT EXISTS library_pictures (
 -- UTF-8 is written //xE9 (no path holds //). `since`: the scan that put it
 -- here, one instant for all it put. Local only: the owner's file names —
 -- never synced, shared or seeded, nor in his backup (a scan makes it again).
+-- `folder_*`: a folder no scan went into, `folder` its parent and `name` its
+-- own (since 2026-12-27); the enum's order is the page's.
 DO $$ BEGIN
-    CREATE TYPE left_out_reason AS ENUM ('no_title', 'no_artist', 'too_long', 'unreadable', 'sheet',
+    CREATE TYPE left_out_reason AS ENUM ('folder_closed', 'folder_gone', 'folder_failed', 'folder_link',
+                                         'no_title', 'no_artist', 'too_long', 'unreadable', 'sheet',
                                          'sheet_empty', 'format', 'name', 'failed');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE TABLE IF NOT EXISTS library_left_out (

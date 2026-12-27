@@ -17294,10 +17294,28 @@
     title: 'Media tools missing',
     text: `${escapeHtml(((n.data && n.data.tools) || []).join(', '))} not found — audio analysis and fingerprinting are skipped until they are installed.`,
   });
-  // The files the scans met and did not add (backend/left_out.py): a warning
+  // The files the scans met and did not add, and the folders they did not go
+  // into (`folder_*`; backend/left_out.py): a warning
   // at the scan that found new ones, counting those, with the row in Settings
   // › Library (NOTICE_STATES['left-out']) and its page as the standing state.
   const LEFT_OUT = {
+    folder_closed: { label: 'A folder closed to Sautium', said: n => `folder${n === 1 ? ' is' : 's are'} closed to Sautium`,
+      get why() {
+        const steps = consoleCommandHtml('--steps');
+        return 'The system does not let Sautium read it, so nothing in it was scanned. ' + (steps
+          ? `On the machine, this command shows the step that lets Sautium in; then scan again: ${steps}`
+          : 'Allow Sautium to read the folder, then scan again.');
+      } },
+    folder_gone: { label: 'A folder that was gone when its turn came',
+      said: n => (n === 1 ? 'folder was gone when its turn came' : 'folders were gone when their turn came'),
+      why: 'The scan met it, and a moment later it was not there: deleted, renamed, or on a disk or a network share '
+        + 'that went away. The next scan looks again.' },
+    folder_failed: { label: 'A folder that could not be read', said: n => `folder${n === 1 ? '' : 's'} could not be read`,
+      why: 'The disk gave an error while Sautium read it, so nothing in it was scanned. Check the disk and its '
+        + 'cable, then scan again.' },
+    folder_link: { label: 'A link to another folder', said: n => `folder${n === 1 ? ' is a link' : 's are links'}`,
+      why: 'Sautium does not follow a link to a folder. Add the folder it leads to as a music folder, or move that '
+        + 'folder into one of yours.' },
     no_title: { label: 'No title tag', said: n => `${n === 1 ? 'has' : 'have'} no title tag`,
       why: 'A track is known by its title and artist, so a file without a title is left out. '
         + 'Write the title with a tag editor, such as MusicBrainz Picard or Mp3tag.' },
@@ -17366,9 +17384,16 @@
         Object.entries(counts).forEach(([reason, count]) => { fresh[reason] = (fresh[reason] || 0) + count; }));
     }
     const told = Object.keys(fresh).length ? fresh : files;
-    const count = leftOutTotal(told);
-    const more = count < leftOutTotal(files) ? ' more' : '';
-    return { title: `${fmtNum(count)}${more} file${count === 1 ? ' was' : 's were'} not added`,
+    let more = leftOutTotal(told) < leftOutTotal(files) ? ' more' : '';
+    const title = [['file', 'added', reason => !reason.startsWith('folder_')],
+                   ['folder', 'scanned', reason => reason.startsWith('folder_')]].map(([what, done, of]) => {
+      const count = leftOutTotal(Object.fromEntries(Object.entries(told).filter(([reason]) => of(reason))));
+      if (!count) return '';
+      const said = `${fmtNum(count)}${more} ${what}${count === 1 ? ' was' : 's were'} not ${done}`;
+      more = '';
+      return said;
+    }).filter(Boolean).join(', ');
+    return { title,
              text: `${leftOutWords(told, 2)}.`,
              action: { label: 'See which', run: () => navigate('more/files-not-added') } };
   };
@@ -25888,8 +25913,8 @@
   async function renderFilesNotAdded(root) {
     const { subs, read } = filesByReason(root, {
       hash: 'files-not-added', title: 'Files not added', url: '/api/settings/library/left-out', reasons: LEFT_OUT,
-      lead: 'These files are in your music folders and not in your library. Put right what is said here, and the next '
-        + 'scan adds them.',
+      lead: 'These files and folders are in your music folders and not in your library. Put right what is said here, '
+        + 'and the next scan adds them.',
       none: 'Every music file the scans found is in your library.',
     });
     const standing = () => JSON.stringify(notices.get('library.left_out'));

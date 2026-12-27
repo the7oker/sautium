@@ -1362,7 +1362,19 @@ say who writes, so only a change since the walk is seen there, and that was
 not tested on a Mac. A `.fla` is a FLAC where it holds one and is on the list
 as a format not read where it does not (`scanner.not_flac`, since 2026-12-24).
 A path that is no Unicode is
-kept with each such byte as `//xE9`. The table holds the owner's file names:
+kept with each such byte as `//xE9`. Since 2026-12-27 (SCAN-ORDER-1, B-589,
+B-698, migration 148) a folder no scan went into is a row too, `folder` its
+parent: closed to the node, gone when its turn came, failed with an error
+(`why_not_listed`, by the system's own reason) — until a walk lists it — and a
+link to a folder outside the library's, which no scan follows. A folder of the
+library itself makes none: it has its state (`scanner.folder_refused`). Nor does a
+folder a disk, a system or a NAS keeps for itself (`backend/system_folders.py`,
+since 2026-12-27): `lost+found`, a bin, snapshots, an index, told by the whole
+name. A scan does not go in, the watcher asks none for a change in it, the
+picker's count and `./sautium --steps` pass it over. Until then music thrown
+into the bin of a disk whose root is a music folder came back into the library;
+its rows are not met any more, so they are in Away, for the owner to remove.
+The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
 ### What cannot be analysed as it is

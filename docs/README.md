@@ -255,7 +255,7 @@ The key modules, each with the document that holds its record (that doc's
 | `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` | the console setup of a Linux Docker node; the one tier rule | NODE-RUNTIME |
 | `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
-| `backend/left_out.py` + `backend/wavpack.py` | the files a scan met and did not add, and why; the WavPack header mutagen refuses | DATABASE_ARCHITECTURE |
+| `backend/left_out.py` + `backend/system_folders.py` + `backend/wavpack.py` | the files a scan met and did not add, and why; the folders a disk keeps for itself, never a scan's; the WavPack header mutagen refuses | DATABASE_ARCHITECTURE |
 | `backend/not_analysed.py` | the files that get no analysis, and why; the reader's own number | DATABASE_ARCHITECTURE |
 | `backend/library_counts.py` | the Library and Beyond your library screens' figures as state, counted at the library's word | INFORMATION-ARCHITECTURE |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |

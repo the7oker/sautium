@@ -1,6 +1,8 @@
 """The files a scan found and did not add, and why (SCAN-LEFT-1, 2026-12-23,
 B-572, B-573). Until then a file with no title tag, or one the reader could
-not take, was a line of the log and nothing else.
+not take, was a line of the log and nothing else; and until 2026-12-27
+(SCAN-ORDER-1, B-589, B-698) a folder a scan could not go into was a count,
+and a link to a folder nothing at all.
 
 THE LIST (`library_left_out`) is the walk's word, as the pictures' is
 (folder_pictures): a file a walk met that no `media_files` row holds, with
@@ -8,6 +10,13 @@ the reason. A file that is in the library is never on it, whatever its last
 read said. A row goes once a file of its path is in the library, once a walk
 of its folder no longer meets it, and with its folder; a round cut short, a
 folder that does not answer and one that could not be read take none away.
+
+A FOLDER NO SCAN WENT INTO is on it by itself, its parent as `folder`: one the
+system does not open to the node, one that answered no more or with an error,
+each until a walk lists it, and a link to a folder outside the library's own
+(inside them the folder is met under its own name). No scan follows such a
+link: it may lead anywhere, and round in a circle. A folder of the library
+itself is never on the list: it has its state, and words of its own.
 
 A FILE STILL ARRIVING IS NOT SAID. Half a file reads as a damaged one, and a
 WavPack or an APE keeps its tags at its end. No scan says a file a writer is
@@ -29,6 +38,7 @@ a scan makes the list again.
 """
 
 import codecs
+import errno
 import logging
 import os
 import re
@@ -49,6 +59,11 @@ NO_TITLE, NO_ARTIST, TOO_LONG, UNREADABLE = "no_title", "no_artist", "too_long",
 # A cue sheet that could not be read, and one that opens and names no track
 SHEET, SHEET_EMPTY = "sheet", "sheet_empty"
 FORMAT, NAME, FAILED = "format", "name", "failed"
+# A folder the walk could not list, and a link to one it does not follow
+FOLDER_CLOSED, FOLDER_GONE, FOLDER_FAILED = "folder_closed", "folder_gone", "folder_failed"
+FOLDER_LINK = "folder_link"
+NOT_LISTED = (FOLDER_CLOSED, FOLDER_GONE, FOLDER_FAILED)
+FOLDERS = frozenset((*NOT_LISTED, FOLDER_LINK))
 
 # Audio in a format the scan does not take: said, where any other file of a
 # music folder (a log, a booklet, a video, a playlist) is passed over. A
@@ -59,6 +74,33 @@ OTHER_AUDIO = frozenset({
     ".aac", ".ac3", ".aifc", ".amr", ".au", ".caf", ".dts", ".eac3", ".la", ".m4b", ".m4p",
     ".mka", ".mp1", ".mp2", ".mp+", ".mpc", ".mpp", ".ofr", ".ofs", ".oga", ".opus", ".ra", ".rf64",
     ".shn", ".snd", ".spx", ".tak", ".thd", ".w64", ".wave", ".wma"})
+
+_NO_ANSWER = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ENOTCONN, errno.ESTALE, errno.ENODEV, errno.EHOSTDOWN})
+
+
+def why_not_listed(err: OSError) -> str:
+    """The reason of a folder whose listing failed with `err`."""
+    if err.errno in (errno.EACCES, errno.EPERM):
+        return FOLDER_CLOSED
+    return FOLDER_GONE if err.errno in _NO_ANSWER else FOLDER_FAILED
+
+
+_A_FILE_S_NAME = re.compile(r"\.(?=[0-9]*[A-Za-z])[A-Za-z0-9]{1,5}$")
+
+
+def leads_to_a_folder(link: str) -> bool:
+    """Whether a link is one to a folder — of a link that leads nowhere here,
+    by all there is to tell, its name: a container sees nothing outside its
+    mounts, so a link that leaves them hangs there. `song.flac` was one to a
+    file, `Vol. 2` was not."""
+    return os.path.isdir(link) or not os.path.exists(link) and _A_FILE_S_NAME.search(link) is None
+
+
+def lies_in(link: str, folders: Iterable[str]) -> bool:
+    """Whether a link leads inside one of the folders, wherever they lie."""
+    real = os.path.join(os.path.realpath(link), "")
+    return any(real.startswith(os.path.join(os.path.realpath(folder), "")) for folder in folders)
+
 
 _ESCAPED = re.compile("//x[0-9A-F]{2}")
 
@@ -81,8 +123,17 @@ def _parts(path: str) -> Tuple[str, str]:
     return storable(folder), storable(name)
 
 
-_IN_SCOPE = """(EXISTS (SELECT 1 FROM unnest(CAST(:deep AS text[])) f WHERE starts_with({0}.folder || '/', f))
-                OR {0}.folder || '/' = ANY(CAST(:alone AS text[])))"""
+# The folder whose listing speaks for a row: the one a file or a link lies in,
+# and of a folder that could not be listed itself
+_BY = (f"({{0}}.folder || '/' || CASE WHEN {{0}}.reason IN ({', '.join(map(repr, NOT_LISTED))}) "
+       "THEN {0}.name || '/' ELSE '' END)")
+_IN_SCOPE = f"""(EXISTS (SELECT 1 FROM unnest(CAST(:deep AS text[])) f WHERE starts_with({_BY}, f))
+                OR {_BY} = ANY(CAST(:alone AS text[])))"""
+
+
+def _by(host: str, reason: str) -> str:
+    """_BY of a path met."""
+    return (host if reason in NOT_LISTED else host.rpartition("/")[0]) + "/"
 
 
 def record(db: Session, met: Dict[str, str], *, scopes: Sequence[Tuple[str, bool]],
@@ -201,12 +252,12 @@ class Landed:
         deep, alone = tuple(walked["deep"]), set(walked["alone"])
         shut = tuple(folder.rstrip("/") + "/" for folder in unread)
 
-        def judged(host: str) -> bool:
-            folder = host.rpartition("/")[0] + "/"
+        def judged(host: str, reason: str) -> bool:
+            folder = _by(host, reason)
             return ((folder in alone or folder.startswith(deep))
                     and host not in held and not folder.startswith(shut))
 
-        self._met = {**{host: left for host, left in self._met.items() if not judged(host)}, **met}
+        self._met = {**{host: left for host, left in self._met.items() if not judged(host, left[0])}, **met}
         self._held.update(str(path) for path in held.values())
 
     def say(self) -> None:
@@ -272,17 +323,30 @@ _SAID = {NO_TITLE: ("has no title tag", "have no title tag"),
          SHEET: ("is a cue sheet that could not be read", "are cue sheets that could not be read"),
          FORMAT: ("is in a format Sautium does not read", "are in a format Sautium does not read"),
          NAME: ("has a name in an unknown encoding", "have a name in an unknown encoding"),
-         FAILED: ("could not be saved", "could not be saved")}
+         FAILED: ("could not be saved", "could not be saved"),
+         FOLDER_CLOSED: ("is closed to Sautium", "are closed to Sautium"),
+         FOLDER_GONE: ("was gone when its turn came", "were gone when their turn came"),
+         FOLDER_FAILED: ("could not be read", "could not be read"),
+         FOLDER_LINK: ("is a link", "are links")}
 
 
 def said(counts: Dict[str, int]) -> str:
     """The counts in a progress line: "284 files were not added: 253 have no
-    title tag, 31 could not be read"; "" of none."""
-    n = sum(counts.values())
-    if not n:
-        return ""
-    return (f"{n} file{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not added: "
-            + ", ".join(f"{k} {_SAID[reason][k != 1]}" for reason, k in counts.items()))
+    title tag, 31 could not be read — 1 folder was not scanned: 1 is a link";
+    "" of none."""
+    def of(what: str, done: str, counts: Dict[str, int]) -> str:
+        n = sum(counts.values())
+        return (f"{n} {what}{'' if n == 1 else 's'} {'was' if n == 1 else 'were'} not {done}: "
+                + ", ".join(f"{k} {_SAID[reason][k != 1]}" for reason, k in counts.items())) if n else ""
+    return " — ".join(filter(None, (
+        of("file", "added", {reason: k for reason, k in counts.items() if reason not in FOLDERS}),
+        of("folder", "scanned", {reason: k for reason, k in counts.items() if reason in FOLDERS}))))
+
+
+def unsaid(unread: int, counts: Dict[str, int]) -> int:
+    """Of the folders a round could not list, how many `said` leaves out: a
+    folder of the library itself, and one a watcher's round met first."""
+    return unread - sum(counts.get(reason, 0) for reason in NOT_LISTED)
 
 
 # The newest instant a file was put on the list, as this process has seen it.
