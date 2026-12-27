@@ -692,8 +692,7 @@ that does not drag draws none.
 gone from the screen.) A field empties when the node has the words, never at
 the send (the assistant's does: its words stand in the thread). **`typedHere`** keeps them by key for the page's life: `hold` at each
 input, `get` at the draw, `taken(key, words)` at the node's yes, which drops
-them only if they are still those. Words a page prepares for him to finish and
-send ("Wrong name?" on an album) are held there too, under what he has typed. **`fieldLimit(field, line, max, over)`**
+them only if they are still those. **`fieldLimit(field, line, max, over)`**
 says a limit under the field while it is typed, by the node's own count
 (characters, trimmed), and cuts nothing: no `maxlength` on a text, which cuts
 a paste in silence (a name's field keeps its own). A refusal is said in the node's words, `refusalWords(resp)`. Several

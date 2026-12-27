@@ -567,7 +567,6 @@ def get_album(
         SELECT al.id::text AS id,
                al.title,
                al.release_year AS year,
-               al.musicbrainz_id::text AS release_group,
                (SELECT mf.cover_id::text
                 FROM media_files mf
                 JOIN album_variants av ON av.id = mf.album_variant_id

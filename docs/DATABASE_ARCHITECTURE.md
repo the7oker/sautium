@@ -1097,11 +1097,7 @@ letter, a disc's mark, a format's word, the artist's own name, or more said
 beside the same name; nor where one listed file is called as the card is, or
 where they agree on no name (the disc headers say those). In a library of about
 4,000 albums one in thirty has the line; by `release_match_key` one in six
-would.
-"Wrong name?" beside it puts the names and the release group's address in the
-field of Support's chat (`app-shell.js` `sayWrongName`), for the person to
-finish and send; a node with no Support among its friends gives them to copy.
-Nothing is stored, and the canon does not read it.
+would. Nothing is stored, and the canon does not read it.
 
 **What goes by the card's name elsewhere.** A tile of several editions, and
 their page, are called as their group (`release_groups._group_names`), none of

@@ -2916,8 +2916,7 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   line-height: 1.35;
   color: var(--color-text-muted);
 }
-.album-composer-line .acl-name,
-.album-files-name .acl-name {
+.album-composer-line .acl-name {
   margin: 0;
   padding: 0;
   border: 0;
@@ -2927,7 +2926,6 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   cursor: pointer;
 }
 .album-files-name { overflow-wrap: anywhere; }
-.album-files-name .acl-name { margin-left: calc(6 * var(--px)); }
 /* Compact pill that opens the variant picker sheet; only rendered when
    the album has more than one rip. Mono+blue label matches the visual
    language used for other technical readouts (BPM, sample rate). A row of
@@ -7558,15 +7556,6 @@ select.add-gear-input {
   gap: calc(10 * var(--px));
 }
 .confirm-actions.single { grid-template-columns: 1fr; }
-/* Words a dialog gives to copy, as they go */
-.words-to-copy {
-  display: block;
-  margin: calc(12 * var(--px)) 0;
-  padding: calc(8 * var(--px)) calc(10 * var(--px));
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-lo);
-  color: var(--color-text);
-}
 /* A dialog that offers more than one act (Profile's Sign out): each act is a
    whole-width button with its consequence said under it, Cancel last. */
 .confirm-choice > .profile-btn { width: 100%; }

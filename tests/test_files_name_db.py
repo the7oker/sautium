@@ -9,7 +9,6 @@ ones, of the files it lists: another copy picked, its own name.
 The endpoint on a real PostgreSQL, the module's scratch database."""
 
 import sys
-import uuid
 from pathlib import Path
 
 import pytest
@@ -69,9 +68,6 @@ def test_the_one_name_of_many_files(tags, name):
 # The page
 # ---------------------------------------------------------------------------
 
-GROUP = str(uuid.uuid4())
-
-
 def _renamed(cur, title, *folders):
     """The canon's work: the copies in these folders are one album, and it is
     called `title`. Returns (its id, {folder: its copy})."""
@@ -79,7 +75,7 @@ def _renamed(cur, title, *folders):
     copies = {path.rsplit("/", 1)[-1]: (copy, album) for copy, album, path in cur.fetchall()}
     album = copies[folders[0]][1]
     cur.execute("UPDATE album_variants SET album_id = %s WHERE id = ANY(%s)", (album, [copies[f][0] for f in folders]))
-    cur.execute("UPDATE albums SET title = %s, musicbrainz_id = %s WHERE id = %s", (title, GROUP, album))
+    cur.execute("UPDATE albums SET title = %s WHERE id = %s", (title, album))
     return album, {f: copies[f][0] for f in folders}
 
 
@@ -92,7 +88,7 @@ def test_the_page_says_the_name_the_files_have(cur, shelf):
     _import(_disc(shelf, 1, "The Legendary Harbour", "a"))
     album, _ = _renamed(cur, "Harbour", "a")
     page = _page(album)
-    assert (page["title"], page["files_name"], page["release_group"]) == ("Harbour", "The Legendary Harbour", GROUP)
+    assert (page["title"], page["files_name"]) == ("Harbour", "The Legendary Harbour")
 
 
 def test_the_name_is_the_shown_copys(cur, shelf):
