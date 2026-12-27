@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
@@ -42,6 +43,8 @@ j6CxRjuu/0JyuPDHH6R16RUKpu+euvG29w61bDja5iky1eC3JHk/qkeZxMjabnFx
 =lxk6
 -----END PGP SIGNATURE-----
 """
+SIGNED_AT = datetime(2026, 12, 26, 5, 13, 30, tzinfo=timezone.utc)
+LONG_AGO = SIGNED_AT - timedelta(days=365)
 
 
 def test_the_pinned_key_is_the_one_whose_fingerprint_metabrainz_publishes():
@@ -82,7 +85,7 @@ def test_nothing_else_does(sums, signature, version):
 
 
 def test_another_key_signs_for_nobody(monkeypatch):
-    mine, at = openpgp.new_key(), datetime(2026, 12, 26, 5, 13, tzinfo=timezone.utc)
+    mine, at = openpgp.new_key(), SIGNED_AT
     signature = openpgp.sign(mine, SUMS, at)
     with pytest.raises(metabrainz_key.NotSigned, match="not signed by MetaBrainz's key"):
         metabrainz_key.verify(SUMS, signature, VERSION)
@@ -101,3 +104,23 @@ def test_the_checksums_are_signed_as_their_export_ends(monkeypatch, after, holds
         return metabrainz_key.verify(SUMS, signature, VERSION)
     with pytest.raises(metabrainz_key.NotSigned, match="another version"):
         metabrainz_key.verify(SUMS, signature, VERSION)
+
+
+@pytest.mark.parametrize("forged", [
+    {"hashed": openpgp.made(LONG_AGO), "unhashed": openpgp.made(SIGNED_AT)},
+    {"hashed": b"", "unhashed": openpgp.made(SIGNED_AT)},
+    {"kind": 1},
+    {"digest": (2, hashes.SHA1())},
+    {"after": b"\x89\0\0"},
+    {"hashed": openpgp.made(SIGNED_AT, size=8)},
+    {"hashed": b"\x09\x02" + b"\xff" * 8},
+    {"hashed": b"\x01\x02"},
+], ids=["its time where nothing vouches for it, beside an old one", "its time only there", "of a text", "by SHA-1",
+        "two of them", "a time of eight bytes", "a time that cannot be", "a time of no bytes"])
+def test_only_the_form_metabrainz_signs_in_counts(monkeypatch, forged):
+    """Each rightly signed by the key: an old list under a new name, or a door nobody needs open."""
+    mine = openpgp.new_key()
+    monkeypatch.setattr(metabrainz_key, "_KEY", mine.public_key())
+    metabrainz_key.verify(SUMS, openpgp.sign(mine, SUMS, SIGNED_AT), VERSION)
+    with pytest.raises(metabrainz_key.NotSigned):
+        metabrainz_key.verify(SUMS, openpgp.sign(mine, SUMS, SIGNED_AT, **forged), VERSION)

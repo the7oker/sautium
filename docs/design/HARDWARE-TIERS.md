@@ -1124,13 +1124,17 @@ SHA-512 by `cryptography`, the key of their database dumps pinned in the tree,
 fingerprint `D5E63B4BDCCE195642948684B8FC2375C777580F`, as
 https://musicbrainz.org/doc/MusicBrainz_Database/Download prints it). The sums
 do not name their version, so the signature's time does: within three days of
-it, or an old dump could be handed out as a new one. Sums that do not hold are
-passed over for those MetaBrainz's server gives over HTTPS. The day MetaBrainz
+it, or an old dump could be handed out as a new one. Sums that do not hold, or
+do not name the archive, are passed over for those MetaBrainz's server gives
+over HTTPS. The day MetaBrainz
 signs with another key costs the mirror alone, until a release pins the new one.
 
 **Which version a load takes** (`latest_version`): the mirror's. MetaBrainz's
 newest, where the mirror does not answer or offers one over three weeks old
-(`MIRROR_DAYS`: its keeper missed two weeks and more). A node that took a newer
+(`MIRROR_DAYS`: its keeper missed two weeks and more). The mirror is asked for
+its small files once, for ten seconds, and MetaBrainz's server three times, for
+thirty: some networks swallow the mirror's address without a word, and a person
+waits. A node that took a newer
 one from MetaBrainz's server is up to date, for the night's check, for Update
 and for a forced load alike: an older version never takes a newer one's place.
 Where that newer one lacks tables a later Sautium reads, its own version's
@@ -1141,10 +1145,15 @@ the mirror's, whatever it was of.
 the byte it reached at either source (`dump_common.download_resumable`,
 `behind`). A connection that ends goes to the mirror first again; one that
 brings nothing from the mirror goes on at MetaBrainz's server at once, and only
-where neither gives a byte does the job wait. A refusal ends the download where
-both refuse. A version MetaBrainz's server has no more (it kept one whole on
-2026-12-27) is given up after eight tries that bring nothing, about six
-minutes, and the load takes another version, once (`NotOffered`). Bytes that
+where neither gives a byte does the job wait. A mirror behind a poor road is
+left: after two connections in a row given up as slow and under 0.6 MB/s (half
+of `PACE_AT_FIRST`; a fast line grown slower is none) MetaBrainz's server is asked first for the rest
+of that archive, the mirror only where it gives nothing. A refusal ends the
+download where both refuse. A version MetaBrainz's server has no more (it kept
+one whole on 2026-12-27) is given up after eight tries in a row in which it said
+so and the mirror gave nothing, about six minutes, and the load takes another
+version, once (`NotOffered`); an outage in which nobody answers counts for
+nothing. Bytes that
 are not the version's are thrown away and fetched whole in the same run, the
 last time from MetaBrainz's server alone; not even those, and the version is
 refused as below.
@@ -1312,7 +1321,8 @@ MusicBrainz's record stays, for its tables may hold two versions; ListenBrainz's
 goes, its tables in use were never touched. The version, when it failed and
 whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
 is the ListenBrainz account's) until a load ends well, Delete or a restore, and
-the night's check does not fetch a removed one again; a person's Update does. A
+the night's check does not fetch a removed one again, nor the mirror's older one
+in its place; a person's Update does. A
 full disk, the database's
 too, or a database that went away is no fault of the archive, and it stays. An
 unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many

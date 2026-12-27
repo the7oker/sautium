@@ -322,11 +322,14 @@ def _offered(version: str):
 
 def _small(url: str) -> bytes:
     """A file of a few lines. Retried — the handshake intermittently times
-    out, and one blip shouldn't fail the whole update."""
+    out, and one blip shouldn't fail the whole update. The mirror is asked
+    once, and for ten seconds: behind it there is MetaBrainz's server, and some
+    networks swallow its address without a word."""
     import httpx
-    for tries_left in (2, 1, 0):
+    tries, seconds = (1, 10.0) if url.startswith(_MIRROR) else (3, 30.0)
+    for tries_left in reversed(range(tries)):
         try:
-            r = httpx.get(url, timeout=httpx.Timeout(30.0, connect=30.0), follow_redirects=True,
+            r = httpx.get(url, timeout=httpx.Timeout(seconds), follow_redirects=True,
                           verify=tls_trust.context())
             r.raise_for_status()
             return r.content
@@ -397,34 +400,39 @@ _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 _TRIES = 8
 
 
-def _sums(version: str) -> bytes:
-    """The SHA256SUMS of `version`: the mirror's where MetaBrainz's signature
-    of them holds, else those MetaBrainz's own server gives, its certificate
-    vouching for them. So a mirror that lies is passed over, and the day
-    MetaBrainz signs with another key than the pinned one costs the mirror
-    alone, not every load."""
-    import httpx
-    folder = f"{_MIRROR}/{version}"
-    try:
-        sums = _small(f"{folder}/SHA256SUMS")
-        metabrainz_key.verify(sums, _small(f"{folder}/SHA256SUMS.asc"), version)
-        return sums
-    except (httpx.HTTPError, metabrainz_key.NotSigned) as e:
-        logger.warning("MB %s: the mirror's checksums are not taken (%s), MetaBrainz's server is asked", version, e)
-    with _offered(version):
-        return _small(f"{_METABRAINZ}/{version}/SHA256SUMS")
-
-
-def expected_sha256(version: str, archive: str) -> str:
-    """The SHA-256 of ``{archive}.tar.bz2`` at ``version``, by that version's
-    SHA256SUMS. Fail closed, like the LB loader: no checksum, no download."""
-    name = f"{archive}.tar.bz2"
-    for line in _sums(version).decode("utf-8", "replace").splitlines():
+def _listed(sums: bytes, name: str) -> Optional[str]:
+    for line in sums.decode("utf-8", "replace").splitlines():
         parts = line.split()
         # "<hex> *<name>": the star is sha256sum's binary-mode marker
         if len(parts) == 2 and parts[1].lstrip("*") == name and _HEX64.fullmatch(parts[0]):
             return parts[0].lower()
-    raise RuntimeError(f"no SHA-256 for {name} in {version}/SHA256SUMS")
+    return None
+
+
+def expected_sha256(version: str, archive: str) -> str:
+    """The SHA-256 of ``{archive}.tar.bz2`` at ``version``, by that version's
+    SHA256SUMS: the mirror's where MetaBrainz's signature of them holds and
+    they list it (MetaBrainz signs its MD5SUMS too), else those MetaBrainz's
+    own server gives, its certificate vouching for them. So a mirror that lies
+    is passed over, and the day MetaBrainz signs with another key than the
+    pinned one costs the mirror alone, not every load. Fail closed, like the
+    LB loader: no checksum, no download."""
+    import httpx
+    name, folder = f"{archive}.tar.bz2", f"{_MIRROR}/{version}"
+    try:
+        sums = _small(f"{folder}/SHA256SUMS")
+        metabrainz_key.verify(sums, _small(f"{folder}/SHA256SUMS.asc"), version)
+        if found := _listed(sums, name):
+            return found
+        why = f"{name} is not among them"
+    except (httpx.HTTPError, metabrainz_key.NotSigned) as e:
+        why = str(e)
+    logger.warning("MB %s: the mirror's checksums are not taken (%s), MetaBrainz's server is asked", version, why)
+    with _offered(version):
+        found = _listed(_small(f"{_METABRAINZ}/{version}/SHA256SUMS"), name)
+    if not found:
+        raise RuntimeError(f"no SHA-256 for {name} in {version}/SHA256SUMS")
+    return found
 
 
 def _any_version(archive: str) -> "re.Pattern":

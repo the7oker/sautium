@@ -40,17 +40,24 @@ OFFERED, NEWEST = _version(5), _version(1)     # what the mirror offers, and Met
 
 
 class _Source:
-    """`files` by path; `fails`: a status for everything; `drops`: the bytes of
-    an archive after which its line breaks, and it is gone."""
+    """`files` by path; `fails`: a status for everything; `blips`: how many
+    requests it answers 503 before it is well; `drops`: the bytes of an archive
+    after which its line breaks, and it is gone; `stalls`: the same, and it is
+    not. `asked`: the source the last request went to."""
+    asked = None
 
     def __init__(self):
-        self.files, self.seen, self.fails, self.drops = {}, [], None, None
+        self.files, self.seen, self.fails, self.blips, self.drops, self.stalls = {}, [], None, 0, None, None
         source = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 rng = self.headers.get("Range")
                 source.seen.append((self.path, rng))
+                _Source.asked = source
+                if source.blips:
+                    source.blips -= 1
+                    return self.send_error(503)
                 body = source.files.get(self.path)
                 if source.fails or body is None:
                     return self.send_error(source.fails or 404)
@@ -60,9 +67,10 @@ class _Source:
                 self.send_response(206 if rng else 200)
                 self.send_header("Content-Length", str(len(body) - start))
                 self.end_headers()
-                if source.drops is not None and self.path.endswith("mbdump.tar.bz2"):
-                    self.wfile.write(body[start:start + source.drops])
-                    source.fails = 503
+                breaks = source.drops if source.stalls is None else source.stalls
+                if breaks is not None and self.path.endswith("mbdump.tar.bz2"):
+                    self.wfile.write(body[start:start + breaks])
+                    source.fails = 503 if source.stalls is None else None
                     return self.connection.close()
                 self.wfile.write(body[start:])
 
@@ -155,6 +163,27 @@ def test_a_newer_dump_that_lacks_tables_asks_for_its_own_versions_archives(two, 
     assert mb.latest_version() == OFFERED
 
 
+def test_the_mirror_is_asked_once_and_metabrainzs_server_again(two, monkeypatch):
+    """Some networks swallow the mirror's address: ten seconds of it, and there is a server behind it."""
+    httpx = pytest.importorskip("httpx")
+    real, waits = httpx.get, []
+    monkeypatch.setattr(httpx, "get", lambda url, **k: waits.append((url, k["timeout"])) or real(url, **k))
+    two.mirror.fails, two.metabrainz.blips = 503, 2
+    assert mb.latest_version() == NEWEST
+    assert waits == [(f"{two.mirror.url}/LATEST", httpx.Timeout(10.0))] + \
+        [(f"{two.metabrainz.url}/LATEST", httpx.Timeout(30.0))] * 3
+
+
+def test_a_cancel_is_heard_before_the_next_question():
+    class Cancelled(dump_common.Hold):
+        def cancelled(self):
+            raise dump_common.Cancelled()
+    asked = []
+    with pytest.raises(dump_common.Cancelled):
+        dump_common.answered(lambda: asked.append(1) or "said", Cancelled())
+    assert asked == []
+
+
 # ── the checksums ────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("wrong", ["another key", "other bytes", "another version's", "no signature", "no checksums"])
@@ -169,6 +198,16 @@ def test_the_mirrors_checksums_count_under_metabrainzs_signature_alone(two, wron
         del files[f"{folder}/SHA256SUMS" + (".asc" if wrong == "no signature" else "")]
     with pytest.raises(mb.NotOffered):                          # MetaBrainz's server has it no more
         mb.expected_sha256(OFFERED, "mbdump")
+    two.metabrainz.publish(OFFERED)
+    assert mb.expected_sha256(OFFERED, "mbdump") == hashlib.sha256(CORE).hexdigest()
+
+
+def test_a_signed_list_of_something_else_is_passed_over(two):
+    """MetaBrainz signs its MD5SUMS at the same hour."""
+    md5 = b"77907256f1d17e9a27d9df98f3d83bf3 *mbdump.tar.bz2\n"
+    two.mirror.files[f"/{OFFERED}/SHA256SUMS"] = md5
+    two.mirror.files[f"/{OFFERED}/SHA256SUMS.asc"] = openpgp.sign(
+        KEY, md5, metabrainz_key.version_time(OFFERED) + timedelta(hours=5))
     two.metabrainz.publish(OFFERED)
     assert mb.expected_sha256(OFFERED, "mbdump") == hashlib.sha256(CORE).hexdigest()
 
@@ -253,23 +292,85 @@ def test_a_mirror_gone_for_good_gives_its_version_up(two):
     assert hold.waits == mb._TRIES                              # one after what it brought, then the tries but the last
 
 
-def test_a_slow_line_of_metabrainzs_is_left_for_the_mirror(two, monkeypatch):
-    """Whatever took the download to the slow server, the next connection asks the mirror first."""
-    two.metabrainz.publish(OFFERED)
-    two.mirror.fails = 503
-    clock = SimpleNamespace(now=0.0)
+FAST, SLOWER, TRICKLE = 0.02, 0.15, 1.0        # seconds a chunk: 13, 1.7 and 0.26 MB/s
 
-    def monotonic():
-        clock.now += 30.0                                       # a chunk in half a minute
-        if two.metabrainz.archives():
-            two.mirror.fails = None
-        return clock.now
-    monkeypatch.setattr(dump_common, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda s: None, time=time.time))
-    path = two.data / "core"
-    dump_common.download_resumable(f"{two.mirror.url}/{OFFERED}/mbdump.tar.bz2", str(path), label="test",
-                                   behind=[f"{two.metabrainz.url}/{OFFERED}/mbdump.tar.bz2"])
-    assert path.read_bytes() == CORE
-    assert two.metabrainz.archives() == [0] and two.mirror.archives()[1] > 0
+
+@pytest.fixture
+def paced(two, monkeypatch):
+    """The core archive by download_resumable, at `pace(source, its how manieth connection, chunks it gave)`."""
+    two.metabrainz.publish(OFFERED)
+    clock = SimpleNamespace(now=0.0, of=None, chunks=0)
+
+    def run(pace, **kwargs):
+        def monotonic():
+            source, nth = _Source.asked, len(_Source.asked.archives()) if _Source.asked else 0
+            if clock.of != (source, nth):
+                clock.of, clock.chunks = (source, nth), 0
+            elif source:
+                clock.now += pace("mirror" if source is two.mirror else "metabrainz", nth, clock.chunks)
+                clock.chunks += 1
+            return clock.now
+        monkeypatch.setattr(dump_common, "PACE_WINDOW_S", 0.1)
+        monkeypatch.setattr(dump_common, "time", SimpleNamespace(monotonic=monotonic, sleep=lambda s: None))
+        _Source.asked, path = None, two.data / "core"
+        dump_common.download_resumable(f"{two.mirror.url}/{OFFERED}/mbdump.tar.bz2", str(path), label="test",
+                                       behind=[f"{two.metabrainz.url}/{OFFERED}/mbdump.tar.bz2"], **kwargs)
+        assert path.read_bytes() == CORE
+        return [n // CHUNK for n in two.mirror.archives()], [n // CHUNK for n in two.metabrainz.archives()]
+    return run
+
+
+def test_a_slow_line_of_metabrainzs_is_left_for_the_mirror(two, paced):
+    """Whatever took the download to the slow server, the next connection asks the mirror first."""
+    two.mirror.blips = 1
+    assert paced(lambda source, *_: FAST if source == "mirror" else TRICKLE) == ([0, 1], [0])
+
+
+def test_a_mirror_behind_a_poor_road_is_left_after_two_slow_connections(two, paced):
+    assert paced(lambda source, *_: TRICKLE if source == "mirror" else FAST) == ([0, 1], [2])
+
+
+def test_a_mirror_whose_line_stalls_each_time_is_left_the_same_way(two, paced):
+    two.mirror.stalls = CHUNK
+    assert paced(lambda source, *_: TRICKLE if source == "mirror" else FAST) == ([0, 1], [2])
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_a_mirror_left_for_its_road_is_asked_again_only_where_the_other_gives_nothing(two, paced, ends):
+    """MetaBrainz's line is no better; and then, or not, there is none."""
+    def pace(source, nth, chunks):
+        two.metabrainz.fails = 503 if ends and source == "metabrainz" and nth == 2 else two.metabrainz.fails
+        return 1.5 * TRICKLE
+    mirrors, metabrainzs = paced(pace)
+    assert mirrors[:2] == [0, 1] and metabrainzs[:2] == [2, 3] and len(metabrainzs) >= 3
+    assert mirrors[2:3] == ([4] if ends else [])
+
+
+def test_one_slow_moment_sends_nobody_to_metabrainzs(two, paced):
+    """Two of them, and a stretch at the line's pace between."""
+    slow = {(1, 0), (2, 7)}
+    mirrors, metabrainzs = paced(lambda source, nth, chunks: TRICKLE if (nth, chunks) in slow else FAST)
+    assert len(mirrors) == 3 and metabrainzs == []
+
+
+def test_a_fast_line_grown_slower_is_no_poor_road(two, paced):
+    """A film in the next room: connection after connection under half of the pace before, each faster than
+    MetaBrainz's server ever is."""
+    mirrors, metabrainzs = paced(lambda source, nth, chunks: FAST if nth == 1 and chunks < 7 else SLOWER)
+    assert len(mirrors) >= 3 and metabrainzs == []
+
+
+def test_an_outage_costs_no_version_at_the_first_word_after_it(two):
+    """The line is back: MetaBrainz's server has the version no more, and the mirror's next answer is a moment away."""
+    two.mirror.drops, two.metabrainz.fails = 4 * CHUNK, 503
+
+    def back(n):
+        if n == mb._TRIES + 4:
+            two.metabrainz.fails = None
+        if n == mb._TRIES + 6:
+            two.mirror.drops = two.mirror.fails = None
+    assert Path(mb.download(OFFERED, hold=_Waits(back))).read_bytes() == CORE
+    assert two.metabrainz.seen.count((f"/{OFFERED}/mbdump.tar.bz2", f"bytes={4 * CHUNK}-")) >= mb._TRIES
 
 
 @pytest.mark.parametrize("mirrors, metabrainzs, raised", [(404, 404, 404), (403, 404, 404), (404, 403, 403)])
@@ -393,3 +494,16 @@ def test_the_nights_check_queues_only_what_is_newer(two, load, monkeypatch, held
     load.held = held
     assert job.nightly_check(until=time.time() + 3600) == (outcome == "newer") == bool(started)
     assert store["musicbrainz.last_check"]["outcome"] == outcome and two.metabrainz.seen == []
+
+
+@pytest.mark.parametrize("refused, outcome", [(NEWEST, "refused"), (OFFERED, "refused"), (_version(12), "newer")])
+def test_a_computer_that_spoils_archives_is_not_sent_three_of_them_a_night(two, load, monkeypatch, refused, outcome):
+    """The mirror's was no good on it, and MetaBrainz's newer one after it: the mirror's is not tried each night."""
+    import dump_job
+    store = {"musicbrainz.dump_refused": {"version": refused, "kept": False, "at": time.time() - 86400}}
+    started = []
+    job = dump_job.DumpJob("musicbrainz", "mb_dump_load", "musicbrainz", read=store.get, write=store.__setitem__,
+                           notify=lambda: None)
+    monkeypatch.setattr(job, "start", lambda force, until: started.append(until))
+    job.nightly_check(until=time.time() + 3600)
+    assert store["musicbrainz.last_check"]["outcome"] == outcome and bool(started) == (outcome == "newer")
