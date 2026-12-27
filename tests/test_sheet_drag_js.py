@@ -756,7 +756,7 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
     ALBUMS_SORT_CHECK_SVG: '<svg></svg>', variantLabel: v => v.label,
     mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
     openCompareByEar() {}, stepUpHostNote: () => '',
-    consoleCommandHtml: args => (sheetConsole ? `<code>./sautium ${args}</code>` : null),
+    consoleCommandHtml: args => (sheetConsole ? `<code>${`./sautium ${args}`.trim()}</code>` : null),
     parseHash: () => 'home', render() {},
     notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
     libraryWake: { on: () => ({ abort: () => aborted.push('library') }),
@@ -1271,8 +1271,8 @@ def test_a_password_lost_before_its_key_was_made_has_a_way_out_in_words(family):
     and so did Profile › Change (B-702). Said where the node has the command;
     the question over a key already made keeps its own two ways."""
     assert family["wayOut"] == {
-        "interrupted": "Password lost? Then set Sautium up again: on the machine, run ./sautium remove --data "
-                       "and after it, in the same folder, ./sautium. Its library, its analysis and its backups here go; your music files stay.",
+        "interrupted": "Password lost? Then set Sautium up again: on the machine, run ./sautium remove --data, "
+                       "then ./sautium. Its library, its analysis and its backups here go; your music files stay.",
         "another": None, "noConsole": None}
 
 
