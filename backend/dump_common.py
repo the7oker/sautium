@@ -55,7 +55,7 @@ def obstacle() -> Optional[Dict]:
     return None
 
 # progress_cb(update: dict) — every loader speaks the same phase vocabulary
-# (checking | downloading | verifying | loading | aggregating | indexing |
+# (checking | downloading | verifying | loading | indexing |
 # analyzing | genres | done); the job runner turns it into a status line.
 # {"backup_first": bool}, with no phase, begins and ends a wait for a backup
 # (change_place).
@@ -169,7 +169,7 @@ def disk_budget(sizes: Dump, data_dir: str, files: Tuple[str, ...], tables_gb: f
     restore: `unknown` names it, and `free_gb` is None where neither says."""
     fetched, *beside = [bytes_of(data_dir, pattern) for pattern in files]
     download_gb = max(0.0, sizes.archive - fetched / 1e9)
-    if download_gb < 0.3:
+    if fetched and download_gb < 0.3:
         # Measured on one dump; another's archive, whole on the disk, must
         # read as "nothing left", not "0.1 GB left"
         download_gb = 0.0
@@ -342,7 +342,7 @@ def silent(e: Optional[BaseException]) -> bool:
 def absent(e: BaseException) -> bool:
     """Whether `e` is a server's word that it has no such file."""
     import httpx
-    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (404, 410)
 
 
 def _pause(tries: int) -> float:
@@ -444,8 +444,10 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
                               follow_redirects=True, verify=tls_trust.context()) as r, \
                     hold.ended_by(lambda: _hang_up(r)):
-                if r.status_code == 416:  # already fully downloaded
-                    return
+                if r.status_code == 416 and have:
+                    if os.path.exists(path):    # already fully downloaded
+                        return
+                    continue                    # gone since it was measured: from the beginning
                 resuming = r.status_code == 206
                 r.raise_for_status()
                 total = (have if resuming else 0) + int(r.headers.get("Content-Length", 0))
@@ -586,7 +588,7 @@ class NewerFormat(RuntimeError):
 
 @contextmanager
 def refusing(refused_key: str, version: str, path: str, *gone: str, checked: bool = False,
-             sums: Optional[Dict[str, str]] = None):
+             sums: Optional[Dict[str, str]] = None, package: Optional[str] = None):
     """A bad archive of `version` is removed, for the next load to take the
     mirror's newest: kept, it would fail each load to come, and nothing but
     Delete would end that. `checked`: its bytes were the mirror's a moment
@@ -597,20 +599,22 @@ def refusing(refused_key: str, version: str, path: str, *gone: str, checked: boo
     archive is `kept`, for the night's check (DumpJob.nightly_check); the
     settings `gone` go with the archive. One of a NewerFormat is no bad one:
     it waits for a Sautium that is not the one `newer_than` names, which
-    checks it against `sums`, the checksums of the version's archives."""
+    checks it against `sums`, the checksums of the version's archives.
+    `package` is the sum that tells it from another file of the same version."""
     from db_pool import transaction
     try:
         yield
     except (BadArchive, NewerFormat) as e:
         newer = isinstance(e, NewerFormat)
         with transaction() as cur:
-            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s", (refused_key, version))
+            cur.execute("SELECT 1 FROM user_settings WHERE key = %s AND value ->> 'version' = %s "
+                        "AND value ->> 'package' IS NOT DISTINCT FROM %s", (refused_key, version, package))
             kept = newer or checked and cur.fetchone() is None
             cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
                         (refused_key, json.dumps({"version": version, "at": time.time(), "kept": kept,
                                                   "newer_than": SAUTIUM if newer else None,
-                                                  "sha256": sums if newer else None})))
+                                                  "sha256": sums if newer else None, "package": package})))
             if not kept:
                 cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", (list(gone),))
         if not kept:
@@ -917,6 +921,23 @@ def load_lock(lock_key: int, hold: Hold = NO_HOLD):
                 held.append(True)
         try:
             yield take
+        finally:
+            unlock_all(conn)
+
+
+@contextmanager
+def alone(lock_key: int):
+    """For the block that writes a file another process may write too: a second
+    one is told of it at once, never kept waiting for as long as a line or the
+    music makes a download last."""
+    from db_pool import get_conn
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (lock_key,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError("a dump load is running")
+        try:
+            yield
         finally:
             unlock_all(conn)
 

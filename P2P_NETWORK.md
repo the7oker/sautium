@@ -2240,7 +2240,7 @@ asked. Its own requests carry none and are answered as they were.
 room for the load (~42 GB: the 8.4 GB archive and ~26 GB of tables with half a
 year's growth, the link members' ~2.6 GB spool while it streams, a margin —
 `desktop/dump_sizes.py`, measured 2026-12-25;
-the ListenBrainz statistics are a second box, ~37 GB while they install):
+the ListenBrainz statistics are a second box, ~5 GB while they install):
 the case stated plainly (discographies beyond the
 shelf → streaming and recommendations; exact identity → search, radio,
 duplicates; canonization → what peers can exchange analysis about at all), the
@@ -2484,7 +2484,13 @@ Track listening statistics left Last.fm (whose terms keep its answers on
 the node that asked) for the ListenBrainz statistics dump (CC0), and the
 layer is built like the MB family: a dump node (`backend/lb_dump_load.py`)
 serves, everyone else pulls per-artist slices. PROGRESS.md § "ListenBrainz
-replaces Last.fm track stats" has the loader; this is the protocol.
+replaces Last.fm track stats" has the loader; this is the protocol. A dump
+node's rows are the project's ready tables since 2026-12-27 (LB-READY-1), and
+its version is still the ListenBrainz dump's they were made from: equal rows
+whether a node summed them itself before or not. That version is never taken
+for a later one than MetaBrainz's newest (`published.newest`): a dump may leave
+the listing while an older one stays, and a node that comes after that would
+convict every node that holds the tables.
 
 - **Keyed by artist MBID, not name.** ListenBrainz speaks MBIDs, the
   requester already holds its artists' MBIDs (canon, carry, seed), and

@@ -1076,7 +1076,7 @@ def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
            + _block("function _dumpFailed(d) {") + _block("function _dumpCancelHTML(family, update) {")
            + _block("function _dumpStopped(copy, d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
     d = {"loaded": False, "cut": False, "catalogue": {}, "update": {}}
-    lb = {"archive_gb": 25, "kept_gb": 1, "needs_gb": 37, "update_gb": 37, "catalogue": None}
+    lb = {"archive_gb": 0.2, "kept_gb": 1, "needs_gb": 5, "update_gb": 5, "catalogue": None}
     stubs = "const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, _dumpCheckHTML = () => '';\n"
     out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([_dumpBlockHTML('mb', %s), "
                           "_dumpBlockHTML('lb', %s)]));" % (json.dumps({**d, "size": DUMP_SIZE}),
@@ -1087,7 +1087,7 @@ def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
     assert ("Puts <b>4.7M albums</b> and <b>41M recordings</b> by <b>3M artists</b> next to your library" in mb)
     assert ("Optional · ~26 GB in the database once loaded. Needs ~42 GB free while it installs: the ~8.4 GB archive is "
             "deleted afterwards. A later update needs ~21 GB free while it runs." in mb)
-    assert ("Optional · ~1 GB in the database once loaded. Needs ~37 GB free while it installs: the ~25 GB archive is "
+    assert ("Optional · ~1 GB in the database once loaded. Needs ~5 GB free while it installs: the ~0.2 GB download is "
             "deleted afterwards." in stats)
 
 

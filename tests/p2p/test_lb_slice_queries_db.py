@@ -2,13 +2,12 @@
 migrations (the test_life_merge pattern): the pending tiers and the version
 rules, the forward-only import, a kept blob passed on only once this node
 checked it against MusicBrainz and then the serve matrix against
-min_version, a dump node's own build under its certificate,
-backend/lb_dump_load's staging aggregation, and the status row both slice
-cycles publish (lb_slice_cycle.publish_status). Skipped without a cluster."""
+min_version, a dump node's own build under its certificate, and the status
+row both slice cycles publish (lb_slice_cycle.publish_status). Skipped
+without a cluster."""
 
 import base64
 import gzip
-import io
 import json
 import os
 import select
@@ -264,45 +263,6 @@ def test_a_dump_node_builds_signs_and_never_serves_a_cache_older_than_its_dump(c
     # A version above the dump's is a miss even on a dump node.
     out = q.serve_slices(conn, [M_PHANTOM], "20261001-000000", KEY.sign, PUB, "", (CERT, None), PUB)
     assert out["missing"] == [M_PHANTOM]
-
-
-def test_loader_aggregation_is_a_lower_bound_sum_over_users(conn):
-    """backend/lb_dump_load: the staging COPY + GROUP BY, through the real
-    aggregate (min(uuid[]) included), then the swap."""
-    import lb_dump_load as L
-    docs = [
-        {"user_id": 1, "data": [
-            {"recording_mbid": REC_1, "listen_count": 3, "artist_mbids": [M_OWNED]},
-            {"recording_mbid": REC_2, "listen_count": 1, "artist_mbids": [M_ASKED]}]},
-        {"user_id": 2, "data": [
-            {"recording_mbid": REC_1, "listen_count": 4, "artist_mbids": [M_OWNED]},
-            {"recording_mbid": None, "listen_count": 99}]},
-    ]
-    artists = [{"user_id": 1, "data": [{"artist_mbid": M_OWNED, "listen_count": 4}]},
-               {"user_id": 2, "data": [{"artist_mbid": M_OWNED, "listen_count": 4},
-                                       {"artist_mbid": None, "listen_count": 1}]}]
-    with conn.cursor() as cur:
-        cur.execute("DROP TABLE IF EXISTS lb_stage_recording, lb_stage_artist")
-        cur.execute("CREATE UNLOGGED TABLE lb_stage_recording (recording_mbid uuid NOT NULL, "
-                    "listen_count bigint NOT NULL, artist_mbids uuid[] NOT NULL)")
-        cur.execute("CREATE UNLOGGED TABLE lb_stage_artist (artist_mbid uuid NOT NULL, "
-                    "listen_count bigint NOT NULL)")
-        jsonl = lambda ds: io.BytesIO(b"".join(json.dumps(d).encode() + b"\n" for d in ds))
-        cur.copy_expert("COPY lb_stage_recording FROM STDIN", L.ItemRows(jsonl(docs), L.recording_row))
-        cur.copy_expert("COPY lb_stage_artist FROM STDIN", L.ItemRows(jsonl(artists), L.artist_row))
-    L._aggregate(conn, "20261001-000000", lambda u: None)
-    with conn.cursor() as cur:
-        cur.execute("SELECT listen_count, user_count, artist_mbids::text[], dump_version "
-                    "FROM lb_recording WHERE recording_mbid = %s", (REC_1,))
-        assert cur.fetchone() == (7, 2, [M_OWNED], "20261001-000000")
-        cur.execute("SELECT count(*) FROM lb_recording")
-        assert cur.fetchone()[0] == 2            # the old rows are gone with the swap
-        cur.execute("SELECT listen_count, user_count FROM lb_artist WHERE artist_mbid = %s", (M_OWNED,))
-        assert cur.fetchone() == (8, 2)
-        cur.execute("SELECT indexname FROM pg_indexes WHERE tablename = 'lb_recording' ORDER BY 1")
-        assert [r[0] for r in cur.fetchall()] == ["idx_lb_recording_artists", "lb_recording_pkey"]
-        cur.execute("SELECT to_regclass('lb_stage_recording')")
-        assert cur.fetchone()[0] is None
 
 
 def _wakes(listener, conn, action) -> int:

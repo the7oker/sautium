@@ -275,11 +275,9 @@ def test_a_restore_without_privileges_reads_again_after_the_migration_runner(own
 def test_the_listenbrainz_swap_keeps_the_assistants_read(owner, scratch_dsn):
     import lb_dump_load
     with owner.cursor() as cur:
-        cur.execute("CREATE UNLOGGED TABLE lb_stage_recording (recording_mbid uuid NOT NULL, "
-                    "listen_count bigint NOT NULL, artist_mbids uuid[] NOT NULL)")
-        cur.execute("CREATE UNLOGGED TABLE lb_stage_artist (artist_mbid uuid NOT NULL, "
-                    "listen_count bigint NOT NULL)")
-    lb_dump_load._aggregate(owner, "20260915", lambda update: None)
+        for table in lb_dump_load.TABLES:
+            cur.execute(f"CREATE TABLE {table}_new (LIKE {table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
+    lb_dump_load._put_in_use(owner, "20261215-000003", lambda update: None)
     reader = _as_assistant(scratch_dsn)
     try:
         with reader.cursor() as cur:

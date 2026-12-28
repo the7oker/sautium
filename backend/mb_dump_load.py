@@ -584,6 +584,13 @@ def cut_on_disk() -> Optional[Dict]:
     return cut if here else None
 
 
+def refused(bad: Dict, version: str) -> bool:
+    """Whether the night leaves the mirror's `version` for what the record of a
+    refusal says: it, or one newer than the mirror's, had from MetaBrainz's own
+    server, was no good here."""
+    return bad["version"] >= version
+
+
 def cut_short() -> bool:
     """Whether a load was cut by the end of its process. What it left to mend
     says it too — of a load of added tables, or of one cut before the record

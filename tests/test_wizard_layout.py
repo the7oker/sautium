@@ -186,7 +186,7 @@ def test_the_catalogue_is_ticked_only_where_the_disk_holds_the_first_run_too(wiz
         monkeypatch.setattr(w, "_fitted_gib", fitted)
         _goto(w, "_step_catalog")
         return bool(w._mb_dump_var.get()), bool(w._lb_dump_var.get())
-    assert [ticked(free) for free in (20, 38, 55.9, 56.1, 92, 94)] == [
+    assert [ticked(free) for free in (20, 38, 55.9, 56.1, 60.9, 61.1)] == [
         (False, False), (False, False), (False, False), (True, False), (True, False), (True, True)]
     assert ticked(500, fitted=6, usable=5.9) == (False, False)
     # An 8 GB laptop is one, whatever Windows has of it

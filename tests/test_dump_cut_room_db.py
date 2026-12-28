@@ -122,16 +122,12 @@ def load(request, monkeypatch):
     f.empty()
     f.publish(f.new)
     archives = sum(p.stat().st_size for p in f.data.iterdir())
-    before, sizes = takes(f.tables), f.loader.SIZES
+    sizes = f.loader.SIZES
     f.loader.download_and_load(hold=f.steps)
     whole = f.loader.stats()["size_bytes"]
     of_tables, of_files = sizes.tables * GB / whole, sizes.archive * GB / archives
     if f.largest:
         sizes = sizes._replace(twice=takes(f.largest) * of_tables / GB)
-    else:
-        # The staging tables are of a few listeners here: as much as they took, and the old ones beside the new
-        staged = max(0, f.steps.peak - before - whole)
-        sizes = sizes._replace(working=staged * of_tables / GB + sizes.tables + sizes.spare)
     monkeypatch.setattr(f.loader, "SIZES", sizes)
 
     def bytes_of(folder, pattern, count=dump_common.bytes_of):
@@ -141,7 +137,7 @@ def load(request, monkeypatch):
         name: {**t, "bytes": int(t["bytes"] * of_tables)} for name, t in real["table_stats"](tables).items()})
 
     def used():
-        return int(takes(f.tables) * of_tables) + bytes_of(str(f.data), "*.tar.*") + bytes_of(str(f.data), "spool*")
+        return int(takes(f.tables) * of_tables) + bytes_of(str(f.data), "*.tar*") + bytes_of(str(f.data), "spool*")
     f.steps, f.disk = Steps(used), {}
     monkeypatch.setattr(dump_common, "free_beside", lambda folder: f.disk["size"] - used())
     monkeypatch.setattr(dump_common, "free_in_database", lambda: f.disk["size"] - used())
@@ -298,8 +294,9 @@ def test_nobody_waits_for_a_key_to_be_built(request, load, table, key):
         step, n))
     sql("CREATE SEQUENCE steps_of_a_key")
     sql(f"""CREATE FUNCTION at_a_step() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN
-              IF EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
-                          WHERE object_identity IN ('public.{table}', 'public.{key}'))
+              IF to_regclass('{key}') IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM pg_event_trigger_ddl_commands()
+                              WHERE object_identity IN ('public.{table}', 'public.{key}'))
               THEN PERFORM pg_advisory_xact_lock_shared({step}, nextval('steps_of_a_key')::int); END IF; END $$""")
     sql("CREATE EVENT TRIGGER at_a_step ON ddl_command_end WHEN TAG IN ('CREATE INDEX', 'ALTER TABLE') "
         "EXECUTE FUNCTION at_a_step()")

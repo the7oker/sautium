@@ -7,8 +7,8 @@ guard are family-agnostic; only the loader module, the settings prefix and
 the post-load hook differ.
 
 Jobs run ONE AT A TIME on a single worker thread: the wizard can tick both
-downloads, and two bulk loads on one volume (8 GB + 25 GB archives, index
-builds fighting for maintenance memory) is the failure mode, not a feature.
+downloads, and two bulk loads on one volume (index builds fighting for
+maintenance memory) is the failure mode, not a feature.
 The second job waits in the queue and the Library block says "Queued…".
 
 The automatic update runs at night (DUMP-NIGHT-1, B-205): one window for
@@ -38,7 +38,7 @@ import logging
 import queue
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
@@ -217,7 +217,7 @@ class DumpJob:
     loaders implement."""
 
     _IDLE_PHASES: FrozenSet[str] = frozenset({"done", "", "queued", "error"})
-    _TABLE_PHASES: FrozenSet[str] = frozenset({"loading", "aggregating", "indexing", "analyzing"})
+    _TABLE_PHASES: FrozenSet[str] = frozenset({"loading", "indexing", "analyzing"})
     # What a job that ended with nothing to say leaves in `state`
     _ENDED = {"running": False, "phase": "", "progress": "", "pct": None, "waiting": False,
               "finishes_cut": False, "cancelling": False}
@@ -306,8 +306,6 @@ class DumpJob:
         elif phase == "loading":
             pct = update.get("pct", 0)
             text = f"Loading database… {pct}%{suffix}"
-        elif phase == "aggregating":
-            text = "Aggregating…"
         elif phase == "indexing":
             pct = update.get("pct", 0)
             text = f"Building indexes… {pct}%{suffix}"
@@ -722,6 +720,16 @@ class DumpJob:
         self._write(self._wish_key, False)
         return self.loader.delete_dump()
 
+    def _clear_unclaimed(self, st: Dict[str, Any]) -> None:
+        """The archives beside a whole, current database go where no record
+        speaks of them: neither a load that was cut (`st` has none), nor a
+        refusal that keeps one, nor a download asked for."""
+        if (st.get("kept_bytes") and not self._read(f"{self.prefix}.dump_refused")
+                and not self._read(self._wish_key)):
+            with suppress(DumpBusy):                # a load runs: they are its own
+                logger.info("%s: %.1f GB of archives nothing speaks of are removed",
+                            self.family, self.delete_kept() / 1e9)
+
     def delete_kept(self) -> int:
         """What a download brought and no load has taken, without the database
         beside it; under the lock, so that none begins on it meanwhile."""
@@ -799,15 +807,16 @@ class DumpJob:
             if ((loader.loaded_version() or "") >= version and st.get("loaded")
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
+                self._clear_unclaimed(st)
                 return False
             bad = self._read(f"{self.prefix}.dump_refused")
-            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else bad["version"] >= version):
-                # Its archive was no good (dump_common.refusing): not 25 GB of
-                # it each night, nor the one kept for a second try twice in a
+            refused = bool(bad) and loader.refused(bad, version)
+            if bad and (until - bad["at"] < _ONE_NIGHT_S if bad["kept"] else refused):
+                # Its archive was no good (dump_common.refusing): not gigabytes
+                # of it each night, nor the one kept for a second try twice in a
                 # night. A person's Update tries it again. One kept of an
-                # older version stops the night too, and the newest was not tried.
-                # Newer than the mirror's: had from MetaBrainz's own server
-                self._record_check("refused" if bad["version"] >= version else "failed")
+                # older version stops the night too, and the newest was not tried
+                self._record_check("refused" if refused else "failed")
                 return False
             # Said before the job is queued: what becomes of it (a window
             # that ends before it begins) is the job's to write after

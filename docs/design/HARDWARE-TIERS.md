@@ -30,7 +30,7 @@ plus user-facing minimum/recommended configurations.
 | HF model cache (`data/cache`) | **11.3 GB** | NLLB 4.7 + BGE-M3 4.3 + CLAP 1.2 + AST 0.33 + PaSST(torch hub) 0.33 + 2×MiniLM 0.55 — as measured; the translator has since become MADLAD-400 in a CTranslate2 int8 build (~3 GB, §6.17), so the cache is smaller today |
 | Database total | **32 GB** | for ~37k analyzed tracks |
 | — of which `mb_*` dump | ~19 GB | **optional layer** (API fallback / P2P slices) |
-| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics dump / P2P slices per artist; ~25 GB archive + 5 GB staging while it installs) |
+| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics / P2P slices per artist; a ~0.2 GB archive of ready tables since 2026-12-27, ~25 GB + 5 GB of staging before) |
 | — `embedding_segments` | 3.36 GB | 451,693 rows; HNSW index alone 1.18 GB |
 | — phantom surface | ~2.5 GB | `tracks` = **3.0M rows** (879 MB) + `album_tracks` 1.13 GB + `albums` 274k rows — phantom minting, not owned files |
 | — text stack | ~1.9 GB | text/lyrics/bio embeddings + HNSW |
@@ -1242,9 +1242,10 @@ table nothing. An update asks the disk for the room its largest table takes twic
 
 **A ListenBrainz load is finished the same way** (since 2026-12-25,
 DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
-left, its archive of 25 GB and up to 6 GB of working tables, was said by
+left, then an archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
-once, so the older statistics stand whole and are served to peers all the while.
+once, so the older statistics stand whole and are served to peers all the while;
+since 2026-12-28 their version changes in the same transaction.
 Of a cut update whose archive is gone the row said nothing until 2026-12-26; it
 says that the older ones are still in use, and Update or the night's check
 finishes it. A
@@ -1253,6 +1254,17 @@ database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete
 removes it. No start goes on with a download by itself: until its load begins
 there is no record of it.
+
+**The statistics' newest version is the one the tree names** (since 2026-12-27,
+LB-READY-1; `desktop/lb_tables.json`, RELEASING § The listening statistics): the
+night's check asks nobody for it, and a newer one comes with a newer Sautium. A
+node that holds an older dump's tables is behind until then: Update takes the
+package, the night's check too where Automatic update is on. One that holds the
+same dump's, or a later one it took from MetaBrainz's server itself, has
+nothing to do. A load of the 25 GB archive that a Sautium of before was cut in
+is not finished: the next start drops its staging tables, the row says that it
+was cut, and Update, Download or the night's check removes the archive and
+takes the package.
 
 **A person's Cancel cuts a job as the machine's end does, and puts it right at
 once** (since 2026-12-26, DUMP-CANCEL-1; `DumpJob.cancel`; until then nothing
@@ -1340,7 +1352,12 @@ goes, its tables in use were never touched. The version, when it failed and
 whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
 is the ListenBrainz account's) until a load ends well, Delete or a restore, and
 the night's check does not fetch a removed one again, nor the mirror's older one
-in its place; a person's Update does. A
+in its place; a person's Update does. The statistics' package is held by its sum
+beside its version (2026-12-27): the next release may name the same dump's
+package mended, and what a Sautium of before refused was the dump's archive. One
+that fails its checksum is no refusal there (2026-12-28): it is 0.2 GB, stands
+for a whole release, and is asked for again another night. An archive no record
+speaks of, beside a whole and current database, goes at the night's check. A
 full disk, the database's
 too, or a database that went away is no fault of the archive, and it stays. An
 unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many

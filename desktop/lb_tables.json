@@ -1,0 +1,18 @@
+{
+  "version": "20261215-000003",
+  "computed": "2026-10-25",
+  "url": "https://github.com/the7oker/sautium/releases/download/lb-tables-20261215-000003/listenbrainz-statistics-tables-20261215-000003.tar",
+  "size": 165386240,
+  "sha256": "61d4c7a4ceb0c43e119a7dc3fc63ee01c2665952386e6393d1d7f1725617f6b8",
+  "archive_sha256": "a1d6cd324dc86210b7bb7b2869b5d3fc81534e5af2e45ec2a62d0f2c2057b98b",
+  "artists": {
+    "rows": 702561,
+    "listens": 2518964450,
+    "sha256": "7f71ba42c80fed138e018f9aa94db93e5545d97edf998b231124dcb3b068b73c"
+  },
+  "recordings": {
+    "rows": 5306788,
+    "listens": 1225083741,
+    "sha256": "8323651049490cbfaf92dedf17bc29bad3698e39ad2ad2ce9bf0a92e7ba3841f"
+  }
+}

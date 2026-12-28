@@ -170,44 +170,44 @@ def line(monkeypatch):
 
 def test_the_second_of_two_leaves_the_first_its_room(monkeypatch, disks, line, tmp_path):
     """Both asked for on a disk that takes either: the second was let in, and
-    met it full hours later, with 26 GB of the first's tables in."""
+    met it full hours later, with the first's tables in."""
     catalogue, statistics = line
-    disks.update(archive=60 * GB, database=60 * GB)
-    assert statistics.disk_budget()["can_fit"]              # alone
-    catalogue.start()
-    with pytest.raises(dump_job.InsufficientDisk) as refused:
-        statistics.start()
-    assert str(refused.value) == ("Not enough room on the disk: this needs about 37 GB, and 32.1 GB are free "
-                                  "once the music catalogue has its room.")
-    assert catalogue.disk_budget()["kept_for"] == []        # which counts nobody behind it
-    # Its archive goes as it ends, and what is in of its tables is in
-    folder = Path(mb._DATA)
-    folder.mkdir()
-    with open(folder / "mbdump-20261215-000000.tar.bz2", "wb") as archive:
-        archive.truncate(8 * GB)
-    monkeypatch.setattr(mb, "stats", lambda: {**NOTHING, "size_bytes": 15 * GB})
-    assert statistics.disk_budget()["kept_gb"] == 4.8
+    disks.update(archive=int(42.5 * GB), database=int(42.5 * GB))
+    assert catalogue.disk_budget()["can_fit"]               # alone
     statistics.start()
-    assert dump_job._line == [catalogue, statistics]
+    with pytest.raises(dump_job.InsufficientDisk) as refused:
+        catalogue.start()
+    assert str(refused.value) == ("Not enough room on the disk: this needs about 42 GB, and 41.4 GB are free "
+                                  "once the listening statistics have their room.")
+    assert statistics.disk_budget()["kept_for"] == []       # which counts nobody behind it
+    # Its package goes as it ends, and what is in of its tables is in
+    folder = Path(lb._DATA)
+    folder.mkdir()
+    with open(lb._package_path("20261215-000000"), "wb") as package:
+        package.truncate(GB // 10)
+    monkeypatch.setattr(lb, "stats", lambda: {**NOTHING, "size_bytes": GB * 9 // 10})
+    assert catalogue.disk_budget()["kept_gb"] == 0
+    catalogue.start()
+    assert dump_job._line == [statistics, catalogue]
 
 
 @pytest.mark.parametrize("on_disk", [False, True])
 def test_a_starts_job_that_only_mends_keeps_no_room_from_the_other(monkeypatch, disks, line, on_disk):
-    """It writes nothing: 32.1 GB were kept from the statistics for a catalogue nobody was loading."""
+    """It writes nothing: room was kept from the one for tables of the other that nobody was loading."""
     catalogue, statistics = line
-    disks.update(archive=60 * GB, database=60 * GB)
+    disks.update(archive=int(42.5 * GB), database=int(42.5 * GB))
     for name in ("cut_short", "to_mend"):
-        monkeypatch.setattr(mb, name, lambda: True)
-    monkeypatch.setattr(mb, "cut_on_disk", lambda: {"version": "20261215-000000"} if on_disk else None)
-    catalogue.finish_cut()
-    assert catalogue.state["running"] and statistics.disk_budget()["can_fit"] is not on_disk
-    catalogue.start()                                       # asked for: it is to download, and takes its room
-    assert not statistics.disk_budget()["can_fit"]
+        monkeypatch.setattr(lb, name, lambda: True)
+    monkeypatch.setattr(lb, "cut_on_disk", lambda: {"version": "20261215-000000"} if on_disk else None)
+    statistics.finish_cut()
+    assert statistics.state["running"] and catalogue.disk_budget()["can_fit"] is not on_disk
+    statistics.start()                                      # asked for: it is to download, and takes its room
+    assert not catalogue.disk_budget()["can_fit"]
 
 
 def test_the_archive_that_goes_before_the_second_begins_is_its_room(monkeypatch, disks, line):
-    """60 GB were free: 24.9 are the statistics' archive, which goes as their load ends. The catalogue was
-    refused for its 42."""
+    """60 GB were free: 24.9 are the statistics' archive of a Sautium of before, which goes as their load begins.
+    The catalogue was refused for its 42."""
     catalogue, statistics = line
     disks.update(archive=60 * GB, database=60 * GB)
     statistics.start()
@@ -231,7 +231,7 @@ def test_the_firsts_tables_are_kept_on_the_disk_they_go_to(monkeypatch, disks, l
     assert (budget["where"], budget["free_gb"], budget["kept_for"], budget["can_fit"]) == (
         "database", 2.1, ["musicbrainz"], False)
     monkeypatch.setattr("ml_stack.to_write", lambda: 1 * GB)
-    disks.update(archive=60 * GB, database=60 * GB)
+    disks.update(archive=32 * GB, database=32 * GB)
     with pytest.raises(dump_job.InsufficientDisk, match="GB are free once the AI models and the music catalogue "
                                                         "have their room\\.$"):
         statistics.start()

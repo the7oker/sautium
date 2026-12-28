@@ -65,10 +65,11 @@ A. Outbound destinations. List every host the software can connect to, with
    the file that does it, what triggers the connection (always at start / a
    user action / an opt-in setting / only with a key the user supplies), and
    what data leaves the machine. Start with:
-     backend/mb_dump_load.py and backend/lb_dump_load.py (MusicBrainz and
-       ListenBrainz dump downloads — opt-in dump nodes; MusicBrainz's from the
-       project's mirror, the Cloudflare Worker in worker/mirror.js, checked by
-       backend/metabrainz_key.py),
+     backend/mb_dump_load.py and backend/lb_dump_load.py (MusicBrainz dump and
+       ListenBrainz statistics downloads — opt-in dump nodes; MusicBrainz's from
+       the project's mirror, the Cloudflare Worker in worker/mirror.js, checked
+       by backend/metabrainz_key.py; the statistics from the project's GitHub,
+       checked by the sum in desktop/lb_tables.json),
      backend/lrclib.py (lyrics), backend/lastfm.py,
        backend/lastfm_auth.py and backend/lastfm_history.py (the owner's
        Last.fm sign-in and the import of their own scrobble history),

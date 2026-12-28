@@ -949,9 +949,8 @@ def lb_dump_status() -> str:
     running — the disk budget (its keys as in mb_dump_status) for offering
     lb_dump_download. Separate from the MusicBrainz dump: a node without it
     still gets per-artist statistics from the network, so its absence is never
-    a reason to offer the download unprompted. Duration discipline: the
-    aggregation after the download takes tens of minutes; NEVER estimate
-    remaining time from download numbers — report phase + pct."""
+    a reason to offer the download unprompted. Duration discipline: NEVER
+    estimate remaining time from download numbers — report phase + pct."""
     try:
         st = _backend_get("/api/settings/listenbrainz/status", {})
         upd = st.get("update") or {}
@@ -961,9 +960,7 @@ def lb_dump_status() -> str:
             "update": upd,
         }
         if upd.get("running"):
-            out["note"] = ("operation in progress; the aggregation phase takes "
-                           "tens of minutes — report progress, never promise "
-                           "quick completion")
+            out["note"] = "operation in progress — report progress, never promise a time"
         else:
             out["disk"] = st.get("disk")
         return json.dumps(out, ensure_ascii=False)
@@ -975,11 +972,11 @@ def lb_dump_status() -> str:
 
 @mcp.tool()
 def lb_dump_download(confirm: bool = False) -> str:
-    """Start the background ListenBrainz statistics download+load (~25 GB
-    download, ~37 GB free disk during the install, ~1 GB kept, about half an
-    hour on a fast line). Fire-and-forget: returns immediately — NEVER wait for
-    completion in the same reply; progress lives in More → Offline
-    databases, or via lb_dump_status. Call
+    """Start the background ListenBrainz statistics download+load (~0.2 GB
+    download, ~5 GB free disk during the install, ~1 GB kept, a few minutes).
+    Fire-and-forget: returns immediately — NEVER wait for completion in the
+    same reply; progress lives in More → Offline databases, or via
+    lb_dump_status. Call
     ONLY with confirm=true, ONLY after the user explicitly agreed in this
     conversation to the quoted size, and never when the disk budget said
     can_fit=false (the backend refuses then anyway) or named an obstacle.

@@ -10,15 +10,17 @@ stranger's claimed version could otherwise freeze every node's asking.
 Each listing is read at most once a day per node (`newest`, cached in
 user_settings with the time it was read), and a listing that could not be
 read is not asked again for an hour (RETRY), however often the cycles run.
-The request carries no name, no MBID and no taste. The ListenBrainz listing's parsing is the dump loader's too
-(backend/lb_dump_load.py imports it).
+The request carries no name, no MBID and no taste. The ListenBrainz listing's
+parsing is also what looks for a dump to make the ready tables of
+(scripts/lb-tables.py).
 """
 
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 from desktop import tls_trust
 
@@ -27,6 +29,8 @@ logger = logging.getLogger(__name__)
 USER_AGENT = "Sautium/1.0 ( https://sautium.net )"
 MB_LATEST = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport/LATEST"
 LB_FULLEXPORT = "https://data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport"
+# The ready ListenBrainz tables this tree's release vouches for
+LB_PACKAGE = Path(__file__).resolve().parent.parent / "lb_tables.json"
 REFRESH = timedelta(days=1)
 RETRY = timedelta(hours=1)
 _VERSION = re.compile(r"^\d{8}-\d{6}$")
@@ -37,6 +41,12 @@ _VERSION = re.compile(r"^\d{8}-\d{6}$")
 DIR_RE = re.compile(r'href="(listenbrainz-dump-(\d+)-\d{8}-\d{6}-full)/?"')
 ARCHIVE_RE = re.compile(r'href="(listenbrainz-statistics-dump-(\d{8}-\d{6})\.tar\.zst)"')
 SHA_RE = re.compile(r'href="listenbrainz-statistics-dump-(\d{8}-\d{6})\.tar\.zst\.sha256"')
+
+
+def lb_package() -> Dict:
+    """The package of ready ListenBrainz tables this tree names: {version, url,
+    sha256, …} (docs/RELEASING.md § The listening statistics)."""
+    return json.loads(LB_PACKAGE.read_text(encoding="utf-8"))
 
 
 def parse_listing(html: str) -> List[Tuple[int, str]]:
@@ -92,22 +102,25 @@ def newest(conn, family: str) -> Optional[Tuple[str, datetime]]:
     that cannot be read leaves the record's version as it was and is not
     asked again before RETRY has passed. The version never moves back: a dump
     MetaBrainz withdrew after publishing it was published, and the nodes that
-    loaded it are no forgers (P1 is judged against this)."""
+    loaded it are no forgers (P1 is judged against this). Nor is it ever before
+    the dump our own ready tables were made from: a node that comes after such
+    a withdrawal would convict every node that holds them."""
     key = f"{family}_slice.published"
     with conn.cursor() as cur:
         cur.execute("SELECT value FROM user_settings WHERE key = %s", (key,))
         row = cur.fetchone()
     held = row[0] if row and isinstance(row[0], dict) else None
     read_at, failed_at = _when(held, "read_at"), _when(held, "failed_at")
-    kept = (held["version"], read_at) if held and held.get("version") else None
+    vouched = lb_package()["version"] if family == "lb" else ""
+    kept = (max(held["version"], vouched), read_at) if held and held.get("version") else None
     now = datetime.now(timezone.utc)
     if kept and read_at > now - REFRESH:
         return kept
     if failed_at and failed_at > now - RETRY:
         return kept
     version = fetch(family)
-    if version is not None and kept and _VERSION.match(kept[0] or "") and kept[0] > version:
-        version = kept[0]
+    if version is not None:
+        version = max(version, vouched, kept[0] if kept and _VERSION.match(kept[0]) else "")
     record = ({"version": version, "read_at": now.isoformat()} if version is not None else
               {**({"version": held["version"], "read_at": held["read_at"]} if kept else {}),
                "failed_at": now.isoformat()})

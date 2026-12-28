@@ -155,9 +155,16 @@ popularity left Last.fm on 2026-09-20 (migration 020 dropped
 listener counts aggregated from the ListenBrainz statistics dump (CC0).
 They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
 not every listen — so consumers rank by them and never quote them as
-totals. A dump node (`backend/lb_dump_load.py`, opt-in like the MB
+totals. The project sums them once (`scripts/lb-tables.py`) and a node
+loads the ready rows (since 2026-12-27, LB-READY-1: one package of 165 MB,
+its sum pinned in `desktop/lb_tables.json`, so the signed release vouches for
+it; RELEASING § The listening statistics); until then each dump node took the
+archive of 25 GB and summed it itself. A recording's credit (`artist_mbids`,
+what a slice finds it by) is the one most of its listeners' lists have, else
+the item's own `artists` (since 2026-12-28; PROGRESS). A dump node
+(`backend/lb_dump_load.py`, opt-in like the MB
 dump, its own `listenbrainz.db_version` marker, a load that was cut
-finished at the next start where its archive is on the disk: HARDWARE-TIERS
+finished at the next start where its package is on the disk: HARDWARE-TIERS
 § A dump's automatic update runs at night) serves per-artist-MBID
 signed slices (`desktop/p2p/lb_slice_queries.py`, context
 `sautium-lb-slice-v1:`); every other node runs the shared cycle
@@ -3239,7 +3246,7 @@ feeds none of the Last.fm tables above. Sources still open (2026-12-05):
 ## Key modules
 
 - `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` — MusicBrainz's web service by MBID only (one pace, the persistent cooldown, the project's User-Agent), its answers kept by MBID with the queue that asks for them, and the premises every irreversible canon decision of a node without the dump is re-made on
-- `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (stream the archive once, COPY two members into staging, `GROUP BY` into `lb_recording`/`lb_artist`, swap), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
+- `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (the package the tree names, COPY its two texts into new tables, index, swap; made by `scripts/lb-tables.py`), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
 - `backend/play_stats.py` — `local_play_stats` is DERIVED from `listening_history` — the one statement the play tracker and the merge share; never increment those counters in place. Also the one "same listen" rule (`same_listen`, `LISTENS_LOCK_KEY`) and the repair of pre-2026-09-24 naive listen starts
 - `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --gap` measure it read-only, never asking Last.fm)
 - `backend/artist_kin.py` — Our own similar artists (`artist_kin`): the formula and its named constants, the round that brings the table to the node's data (marks, diff writes, the event-driven worker), a not-owned artist's first open, and `KIN_SQL`, the one fragment radio's kin arm and Discovery's `seed_kin` read.
