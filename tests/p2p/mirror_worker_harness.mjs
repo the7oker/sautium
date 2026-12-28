@@ -38,6 +38,7 @@ patch('import { WorkflowEntrypoint } from "cloudflare:workers";',
 patch('import { NonRetryableError } from "cloudflare:workflows";',
       "class NonRetryableError extends Error { nonRetryable = true; }");
 patch("const PART = 64 * 1024 * 1024;", `const PART = ${PART};`);
+patch("new Uint8Array(1024 * BLOCK)", "new Uint8Array(4 * BLOCK)");     // as a real part, more than is held at once
 const tmp = mkdtempSync(join(tmpdir(), "sautium-mirror-"));
 writeFileSync(join(tmp, "mirror.mjs"), src);
 const { default: worker, MirrorCopy } = await import(pathToFileURL(join(tmp, "mirror.mjs")).href);
@@ -47,17 +48,6 @@ const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const clock = { offset: 0 };
 const machineNow = Date.now.bind(Date);
 Date.now = () => machineNow() + clock.offset;
-
-crypto.DigestStream = class extends WritableStream {
-  constructor(algorithm) {
-    if (algorithm !== "SHA-256") throw new Error(algorithm);
-    const hash = createHash("sha256");
-    let done;
-    const digest = new Promise((r) => { done = r; });
-    super({ write: (chunk) => { hash.update(chunk); }, close: () => done(new Uint8Array(hash.digest()).buffer) });
-    this.digest = digest;
-  }
-};
 
 // ---------------------------------------------------------------------------
 // R2
@@ -75,8 +65,19 @@ async function bytesOf(value) {
   throw new TypeError("not a value R2 takes");
 }
 
+function uneven(bytes) {
+  // As a network gives them: no chunk owes anything to a block of a hash
+  let at = 0, n = 0;
+  return new ReadableStream({ pull(controller) {
+    if (at === bytes.length) return controller.close();
+    const chunk = bytes.subarray(at, at + [1, 63, 64, 200, 0, 700][n++ % 6]);
+    at += chunk.length;
+    controller.enqueue(new Uint8Array(chunk));
+  } });
+}
+
 function newBucket() {
-  const objects = new Map(), uploads = new Map(), counts = { get: 0, put: 0 };
+  const objects = new Map(), uploads = new Map(), counts = { get: 0, put: 0, most: 0 };
   const ended = new Set();
   let serial = 0;
   const seen = (key) => {
@@ -120,7 +121,8 @@ function newBucket() {
       if (!objects.has(key)) return null;
       const { bytes } = objects.get(key);
       const slice = range ? bytes.subarray(range.offset, range.offset + range.length) : bytes;
-      return { ...seen(key), body: new Blob([slice]).stream(), json: async () => JSON.parse(bytes.toString()),
+      counts.most = Math.max(counts.most, slice.length);
+      return { ...seen(key), body: uneven(slice), json: async () => JSON.parse(bytes.toString()),
                text: async () => bytes.toString() };
     },
     async put(key, value, { onlyIf } = {}) {
@@ -307,10 +309,37 @@ const scenarios = {
       truth(env);
       offered.push((await get(env, "/musicbrainz/LATEST")).status);
     } });
+    const mostRead = env.MIRROR.counts.most;
     const latest = await (await get(env, "/musicbrainz/LATEST")).text();
-    return { before, latest, run, offered, keys: keys(env), asked: source.seen, uploads: env.MIRROR.uploads.size,
+    return { before, mostRead, part: PART, latest, run, offered, keys: keys(env), asked: source.seen, uploads: env.MIRROR.uploads.size,
              sizes: Object.fromEntries(Object.entries(pointed(env).files).map(([n, f]) => [n, f.size])),
              core: source.files.get(`${V1}/mbdump.tar.bz2`).length };
+  },
+
+  async every_tail() {
+    // An archive that ends anywhere in a block of the hash, at a part's end and before the first one's
+    const seen = {};
+    for (const size of [1, 55, 56, 63, 64, 65, 119, 120, PART - 1, PART, PART + 1, 2 * PART + 55, 2 * PART + 56, 2 * PART + 64]) {
+      afresh();
+      publish(V1, randomBytes(size));
+      const env = newEnv(), run = await runs(env, { after: () => truth(env) });
+      seen[size] = [run.error, pointed(env)?.files["mbdump.tar.bz2"].size];
+    }
+    return seen;
+  },
+
+  async read_back_short() {
+    // R2's answer ends before the range does: the part is read again, and the sum is right
+    const env = newEnv(), { get: whole } = env.MIRROR;
+    publish(V1);
+    let short = 0;
+    env.MIRROR.get = async (key, options) => {
+      const object = await whole(key, options);
+      if (!options?.range || short++ % 2) return object;
+      return whole(key, { range: { ...options.range, length: options.range.length - 64 } });
+    };
+    const run = await runs(env, { after: () => truth(env) });
+    return { error: run.error, waits: run.waits, version: pointed(env)?.version };
   },
 
   async interrupted() {

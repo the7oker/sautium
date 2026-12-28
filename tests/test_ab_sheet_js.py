@@ -651,6 +651,20 @@ def test_the_bar_never_goes_back_and_two_plays_alike_are_two():
     assert again == [2, 0.05] and old == [2, 0.06] and gone is None
 
 
+def test_a_play_said_again_with_a_truer_moment_moves_its_bar():
+    """AB-DELAY-1: Status gave the output delay of the filter before at the
+    play's start, 2.3 s more than its own (2026-12-27: the bar that late
+    through the whole play). Said again, the
+    bar goes where the sound is — and one said too early waits for it."""
+    known = [104000, _says(3, 99.0), 104000]
+    late, mended, on = _bar(known, [105500, _says(4, 100.5, 1, 102.3), None],
+                            [106500, _says(5, 101.5, 1, 100.0), None], [109000, None, None])[1:]
+    assert late == [1, 0.0] and mended == [1, 0.15] and on == [1, 0.4]
+    early, waits, there = _bar(known, [106000, _says(4, 101.0, 1, 100.0), None],
+                               [106200, _says(5, 101.2, 1, 102.3), None], [109300, None, None])[1:]
+    assert early == [1, 0.1] and waits == [1, 0.1] and there == [1, 0.2]
+
+
 def test_a_page_whose_clock_parted_from_the_nodes_believes_the_reading_at_hand():
     """The laptop slept, or the two clocks run at different rates: what an
     earlier reading bounded no longer holds."""

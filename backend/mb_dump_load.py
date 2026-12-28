@@ -995,7 +995,7 @@ def _load_newest(newest: Callable[[], Optional[str]], progress_cb: ProgressCb, f
     cut, here = load_cut(), cut_on_disk()
     version = here["version"] if here else answered(newest, hold)
     if not version:
-        raise ConnectionError("could not reach the MusicBrainz mirror")
+        raise ConnectionError("could not reach a server that has the MusicBrainz database")
 
     # "Up to date" keys on the VERSION marker + DB contents, NOT the archive —
     # which is deleted after each successful load — so a re-"Update" on the

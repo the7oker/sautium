@@ -705,6 +705,28 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   no confidence whose slots are one release's whole tracklist — each its
   track at its place, the release no other — under that release's one
   group, as the mint wrote it.
+- **A card of no release goes with its songs** (since 2026-12-27,
+  DISC-LEFT-1, B-727). A few albums hold slots and no release group: rows the
+  materialiser wrote of a copy's tags, which delta 093 took for
+  MusicBrainz's (the copy's row was younger than they, or a length differed),
+  or a mint's whose group an apply of before cleared. Left by its files such
+  a card was offered as a missing album with the owner's own songs on it
+  ("Disc 10" of a box he has). When its last copy moves
+  (`scanner.move_albums`) an album stays behind only as a record that stands
+  without one (`scanner.ALBUM_STANDS`): a tracklist, and a release group,
+  another node's word or a pick of the seed's — or a song of it no file here
+  has and that somebody heard or analysed. Any other goes into the album its
+  files go to, its slots dropped. Where the files come to another card by
+  another copy (a removal, and the folder read again beside the discs of its
+  box) nothing moves, so whatever changes which files an album holds folds
+  what it leaves (`scanner.name_by_discs` → `canon.identity.fold_left_cards`),
+  and the artist's reconcile does first of all: a card with no release group,
+  no copy and every song of it in the files of other cards goes into the one
+  with most of them, its sessions, rating, descriptions and refusals with it;
+  its slots, credits, genres, year and cover, which say another record, do
+  not. A card short of any of the three stays, and so do a pick and another
+  node's; no file, track, analysis or listen is touched. `left_cards_v1` does
+  it once for the cards a node had (HARDWARE-TIERS § 7, the owner's yes).
 - **A seed pick's tracklist is MusicBrainz's as the master derives it**
   (since 2026-12-08, CARRY-BY-ID-1). The master writes it; a receiver takes
   it whole from the seed and never re-mints it — a re-mint would re-key the

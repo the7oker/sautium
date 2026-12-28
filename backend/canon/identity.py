@@ -7,13 +7,14 @@ imports nothing from the other canon modules (it is the base of the DAG).
 """
 import logging
 from collections import defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from credits import lock_credits
+from db_pool import id_batches
 from desktop.p2p import material
 from desktop.p2p.mb_slice_queries import clean_artist_name
 from not_analysed import readable_sql
@@ -807,6 +808,61 @@ def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> s
                             f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": left})
 
     return new_str
+
+
+# A card with nothing of its own: no release of MusicBrainz's, no file on it,
+# and every song of its tracklist in the files of other cards (an `albums` row
+# aliased al). All three, and never a pick of the seed's or another node's
+# record: anything short of it stays.
+_LEFT_CARD = """al.musicbrainz_id IS NULL AND NOT al.imported
+       AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = al.id)
+       AND EXISTS (SELECT 1 FROM album_tracks s WHERE s.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM album_tracks s WHERE s.album_id = al.id
+                          AND NOT EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = s.track_id))"""
+
+
+# The cards fold_left_cards asks: those of some albums and those that list a
+# song of their files, or those of an artist
+_LEFT_OF_ALBUMS = """AND al.id IN (
+                SELECT unnest(CAST(:of AS uuid[])) UNION
+                SELECT s.album_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+                  JOIN album_tracks s ON s.track_id = f.track_id WHERE v.album_id = ANY(CAST(:of AS uuid[])))"""
+_LEFT_OF_ARTIST = "AND al.id IN (SELECT album_id FROM album_artists WHERE artist_id = CAST(:of AS uuid))"
+
+
+def fold_left_cards(db: Session, files_of: Optional[Iterable[str]] = None, artist: Optional[str] = None) -> int:
+    """The cards with nothing of their own (_LEFT_CARD) go into the cards their
+    songs are on, each into the one with most of them: listed, one is a record
+    offered as missing whose every song the owner has (B-727, "Disc 10" of a
+    box). His things go along — sessions, rating, descriptions, refusals; what
+    says which record it was does not, for the other is another: its slots,
+    credits, genres, year and cover. No file, track, analysis or listen is
+    touched. Among the albums of ``files_of`` and those that list a song of
+    their files, or the ``artist``'s, or all. Idempotent. Returns how many."""
+    if files_of is not None:
+        return sum(_fold_left(db, _LEFT_OF_ALBUMS, part) for part in id_batches(sorted({str(a) for a in files_of})))
+    return _fold_left(db, _LEFT_OF_ARTIST, str(artist)) if artist is not None else _fold_left(db)
+
+
+def _fold_left(db: Session, scope: str = "", of=None) -> int:
+    left = db.execute(text(f"""
+        SELECT al.id::text AS id, al.title, k.id AS into, k.title AS called
+          FROM albums al JOIN LATERAL (
+               SELECT t.id::text AS id, t.title FROM album_tracks s
+                 JOIN owned_files f ON f.track_id = s.track_id
+                 JOIN album_variants v ON v.id = f.album_variant_id JOIN albums t ON t.id = v.album_id
+                WHERE s.album_id = al.id GROUP BY t.id
+                ORDER BY count(DISTINCT s.track_id) DESC, t.loose, t.musicbrainz_id IS NULL, t.id LIMIT 1) k ON TRUE
+         WHERE {_LEFT_CARD} {scope}
+         ORDER BY al.id"""), {"of": of} if scope else {}).all()
+    for card in left:
+        for t in ("album_tracks", "album_artists", "album_genres"):
+            db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": card.id})
+        db.execute(text("UPDATE albums SET release_year = NULL, cover_url = NULL WHERE id = :a"), {"a": card.id})
+        _update_album_uuid(db, card.id, card.into)
+        logger.info("card %r had no release, no file and no song of its own: its songs are on %r", card.title, card.called)
+    return len(left)
 
 
 def rename_albums(db: Session, to: Dict[str, Tuple[str, str]], retagged: bool = False) -> Set[str]:

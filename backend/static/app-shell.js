@@ -595,17 +595,16 @@
       cover: '/api/covers/own-album/' + encodeURIComponent(artistId), attrs: 'loading="lazy"' });
   }
 
-  // An artist's name under his picture, the one way everywhere. A name in
-  // another script has its Latin form after it (`latin`, the node's word:
-  // sql_queries.ARTIST_LATIN), in brackets and dimmed — on the same line where
-  // the two fit there, else under it: the name gives up no room for it. Each
-  // keeps its own direction (<bdi>). `cls` is the tile's own class for a name.
+  // An artist's name, the one way everywhere. A name in another script has its
+  // Latin form (`latin`, the node's word: sql_queries.ARTIST_LATIN), smaller
+  // and dimmed: under it on a tile, after it in the filter's list. Each keeps
+  // its own direction (<bdi>). `cls` is the tile's own class for a name.
   function artistNameHtml(cls, name, latin) {
     if (!latin) return `<div class="${cls}">${escapeHtml(name || '')}</div>`;
     return `<div class="name-pair"><div class="${cls}"><bdi>${escapeHtml(name)}</bdi></div>`
-      + ` <div class="latin-name">(<bdi>${escapeHtml(latin)}</bdi>)</div></div>`;
+      + ` <div class="latin-name"><bdi>${escapeHtml(latin)}</bdi></div></div>`;
   }
-  // On his own page the form is a line under the name, with no brackets
+  // On his own page the form is a line of the name's own heading
   function pageNameHtml(name, latin) {
     return latin
       ? `<bdi>${escapeHtml(name)}</bdi><span class="latin-line"><bdi>${escapeHtml(latin)}</bdi></span>`
@@ -14517,7 +14516,8 @@
     ab.soundSeq = said.seq;
     const snd = ab.sounding = said.sounding;
     if (!snd || !snd.which) { ab.sound = null; return; }
-    if (!ab.sound || ab.sound.play !== snd.play) ab.sound = { ...snd, share: 0 };
+    // the same play said again: its moment is a truer one, what was drawn stays
+    ab.sound = { ...snd, share: ab.sound && ab.sound.play === snd.play ? ab.sound.share : 0 };
     if (!ab.heard.includes(snd.which)) ab.heard.push(snd.which);
   }
 
@@ -23405,7 +23405,7 @@
   function _dumpStopped(copy, d) {
     if (d.load_cut) return d.loaded ? copy.stoppedUpdate : 'You stopped the loading. Download finishes it.';
     const button = d.loaded ? 'Update' : 'Download';
-    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept: ${button} goes on from there, or starts again if there is a newer version by then.`
+    return d.kept_bytes ? `You stopped the download. ${fmtBytes(d.kept_bytes)} is kept: ${button} goes on from there, or starts again if another version is offered by then.`
       : `You stopped the download. ${button} starts it again.`;
   }
 

@@ -683,7 +683,14 @@ A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
 that named step, clears what was never a bio — Last.fm's link and
 licence stored as one — and its embeddings, a row of no counts with them:
 the node's own copy of Last.fm, asked again by the bio step.
-A third, a background step at each pass, not a start-up one: "the Last.fm
+A third, `left_cards_v1` (DISC-LEFT-1, B-727), at his yes of 2026-12-27
+that Sautium takes such cards away by itself: an album with no release
+group, no file on it and every song of it in the files of other albums goes
+into the one that holds them, with its sessions, rating and descriptions.
+All three, or it stays; the files, their analysis and the listens are as
+they were. The same rule holds from then on wherever files change albums
+(`canon.identity.fold_left_cards`).
+A fourth, a background step at each pass, not a start-up one: "the Last.fm
 layer's cap" (`lastfm_layer.keep_to_cap`, LASTFM-WORKER-2, at his yes on
 the slice's numbers, which its merge is) removes the node's copy of Last.fm
 that no one here engages with, whose page no one opened within 30 days and
@@ -1158,14 +1165,25 @@ are not the version's are thrown away and fetched whole in the same run, the
 last time from MetaBrainz's server alone; not even those, and the version is
 refused as below.
 
-**How the mirror takes a version** (`MirrorCopy`, a Workflow): by parts of 64 MB
-over one connection, resting between them, each part a step whose result is
+**How the mirror takes a version** (`MirrorCopy`, a Workflow): by parts of 64
+MB over one connection, resting between them, each part a step whose result is
 kept, so a copy goes on where it was cut. What lies in R2 is read back and
 hashed against MetaBrainz's sums, and only then does the pointer move
 (`musicbrainz/current.json`), the one object that says what is offered; each
-copy writes into a folder of its own. A copy that fails removes what it brought
-and leaves the version offered as it was; the next week's takes the newest. It
-copies nothing it holds already.
+copy writes into a folder of its own. The reading back is by the same parts
+(since 2026-12-28), a step's result being the hash's own state, which the next
+goes on from: the first real copy (2026-12-27) brought both archives in 2 h 47
+min and fell seven times of seven at the 7.9 GB one read into a `DigestStream`
+in one pipe, "Worker exceeded memory limit". An isolate has 128 MB
+(Cloudflare's Workers limits, 2026-12-22), and such a pipe keeps a hundred
+bytes and more for each 4 KB it has passed until it ends
+(cloudflare/workerd#8901; about 30 MiB a GB in the runtime run here).
+`DigestStream` gives its state to nobody, so the Worker has a SHA-256 of its
+own. **A deploy is not known to reach a copy under way**: Cloudflare's
+documents do not say (2026-12-28), and each instance names the version it began
+with; a mended Worker needs a copy begun after it. A copy that fails removes
+what it brought and leaves the version offered as it was; the next week's takes
+the newest. It copies nothing it holds already.
 
 ### A dump's automatic update runs at night
 

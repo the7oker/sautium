@@ -438,6 +438,17 @@ already — the release group's phantom, a seed pick — where one does
 (ids_follow_artists). Until then an artist's page showed such an album twice,
 owned and missing. Run again it finds none.
 
+The left cards' step (`left_cards_v1`, 2026-12-27, DISC-LEFT-1 B-727) folds
+once the cards the files of whose songs are all on other cards
+(canon.identity.fold_left_cards): no release of MusicBrainz's, no file on
+them, every song owned elsewhere. An artist's page offered such a card as a
+missing album — "Disc 10" of a box he has. Its sessions, rating and
+descriptions go to the card that holds the songs; no file, track, analysis or
+listen is touched, and a card short of any of the three stays. Rows the owner
+sees go, so it is his yes (2026-12-27, that Sautium takes such cards away by
+itself), and each is named in the log. From then on whatever changes which files an album holds folds
+what it leaves (scanner.name_by_discs), and so does the artist's reconcile.
+
 The first-steps step (`first_run_milestones_v1`, 2026-12-20,
 FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
 node took before the release that reports them (_mark_first_steps): its
@@ -2081,6 +2092,13 @@ def apply_pending() -> dict:
             logger.info("artists of the albums whose id is still their tags', woken once: %s", out["album_ids_woken"])
             _mark(conn, "album_ids_v1")
 
+        # After every step that moves copies between albums
+        if not _marked(conn, "left_cards_v1"):
+            out["left_cards"] = _fold_left_cards()
+            logger.info("cards of no release whose every song is on other cards, folded into them once: %s",
+                        out["left_cards"])
+            _mark(conn, "left_cards_v1")
+
         # After the library's folders (library_folders_v1), whose rows it reads
         if not _marked(conn, "first_run_milestones_v1"):
             out["first_steps"] = _mark_first_steps(conn)
@@ -2332,6 +2350,19 @@ def _name_disc_sets(conn) -> dict:
         named = name_by_discs(db, albums, shared_only=True)
         db.commit()
     return {"asked": len(albums), "named": named}
+
+
+def _fold_left_cards() -> int:
+    """left_cards_v1 (DISC-LEFT-1, B-727), in one transaction. Idempotent: a
+    card folded is there no more."""
+    from canon.identity import fold_left_cards
+    from credits import lock_credits
+    from database import get_db_context
+    with get_db_context() as db:
+        lock_credits(db)
+        folded = fold_left_cards(db)
+        db.commit()
+    return folded
 
 
 def _replay_whole_names(conn) -> dict:

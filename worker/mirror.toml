@@ -23,8 +23,10 @@ invocation_logs = false
 [observability.traces]
 enabled = false
 
-# The whole archive is read back and hashed in one step: about a minute for its
-# 8 GB (8 s a GiB in the local runtime), and an invocation has 30 s by default
+# An archive is read back and hashed a part to a step: some two seconds of CPU
+# each, 260 for all 127 (the local runtime, its R2's own share included,
+# 2026-12-28), and a step has 30 s by default. Room for all, should they be
+# counted together; one that falls is tried again from its own part
 [limits]
 cpu_ms = 300_000
 
