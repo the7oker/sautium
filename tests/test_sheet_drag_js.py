@@ -739,6 +739,8 @@ const vm = require('node:vm');
 const { Window, Ev, finger } = require(process.argv[process.argv.length - 1]);
 const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const flush = () => new Promise(r => setImmediate(r));
+let beginAnew = 'code';                // where an account with no key is begun anew (the status's word)
+const anewAsked = [];
 
 // A page that runs the openers as written; `answers` is the node: a path and
 // what it answers to a request (or a promise of it)
@@ -754,7 +756,8 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
     ADDABLE_CATEGORIES: [{ id: 'headphones', label: 'Headphones' }, { id: 'dac', label: 'DAC' }],
     ALBUMS_SORT_CHECK_SVG: '<svg></svg>', variantLabel: v => v.label,
     mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
-    openCompareByEar() {}, stepUpHostNote: () => '', parseHash: () => 'home', render() {},
+    openCompareByEar() {}, stepUpHostNote: () => '',
+    parseHash: () => 'home', render() {},
     notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
     libraryWake: { on: () => ({ abort: () => aborted.push('library') }),
                    onEvent: (name, fn) => { words[name] = fn; return { abort() {} }; } },
@@ -771,7 +774,9 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
   };
   win.confirmDestructive = async () => false;
   win.Sautium = { auth: {
-    status: async () => ({ password_login: true }),
+    status: async () => ({ password_login: true, begin_anew: beginAnew }),
+    words: () => ({ anew: { ask: 'Password lost?', can: 'Start over.', in_window: 'In its window.' } }),
+    showLoginGate: asked => anewAsked.push(asked),
     passwordField: (v, id, ac, attr) => `<div class="pw-field"><input class="add-gear-input" type="password" ${attr}></div>`,
     NEW_IDENTITY_COSTS: 'A new identity starts with no friends.',
   } };
@@ -994,6 +999,15 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
                        putOff: !!q.document.querySelector('[data-terms-sheet]'),
                        overtaken: await crossing(true), notOvertaken: await crossing(false) };
   }
+  // -- what the asking sheet says he has now: nothing, or the version before
+  {
+    const lead = async terms => {
+      const p = termsPage(refused, { ...TERMS, ...terms });
+      await p.openTermsSheet();
+      return p.document.querySelector('.terms-lead').textContent.replace(/\s+/g, ' ');
+    };
+    out.termsLead = [await lead({}), await lead({ version: 2, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] })];
+  }
   // -- the terms opened from Network once accepted: a drag closes them
   {
     const p = termsPage(refused, { ...TERMS, ask: false, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] });
@@ -1029,6 +1043,20 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     next.querySelector('[data-cancel]').click();
     await p.askAboutTheKey('interrupted');
     const third = p.document.querySelector('.add-gear-overlay');
+    const lost = overlay => ({ says: (overlay.querySelector('[data-lost]') || { textContent: null }).textContent,
+                               door: !!overlay.querySelector('[data-anew]') });
+    const wayOut = { interrupted: lost(third), another: lost(o) };
+    third.querySelector('[data-anew]').click();
+    wayOut.pressed = { asked: anewAsked.slice(), sheets: p.document.querySelectorAll('.add-gear-overlay').length };
+    for (const at of ['window', null]) {
+      beginAnew = at;
+      await p.askAboutTheKey('interrupted');
+      const sheet = p.document.querySelector('.add-gear-overlay');
+      wayOut[at || 'keyLost'] = lost(sheet);
+      sheet.querySelector('[data-cancel]').click();
+    }
+    beginAnew = 'code';
+    out.wayOut = wayOut;
     out.identity = { handle: !!o.querySelector('.sheet-handle'), scrim, field, scrolled, dragged, asked,
                      byX: { closed: !next.parentNode, again: !!third && third !== next } };
   }
@@ -1236,6 +1264,26 @@ def test_the_accepted_terms_leave_by_a_drag(family):
     """Opened from Network after Accept, a drag closes the terms and answers
     nothing."""
     assert family["termsAccepted"] == {**GONE, "classes": "add-gear-overlay terms-overlay", "posts": []}
+
+
+def test_the_terms_say_what_the_node_shares_already(family):
+    """A new version asks an owner whose node shares under the one before."""
+    none, before = family["termsLead"]
+    assert "Accept these terms and this node also shares" in none and "already" not in none
+    assert "You accepted version 1, so this node already shares" in before and "Accept version 2" in before
+    assert "Accept these terms" not in before
+
+
+def test_a_password_lost_before_the_account_had_a_key_begins_it_anew(family):
+    """Finish your identity asked for the one thing the person did not have,
+    and named the removal of the whole node as the way out (B-702). Its door
+    is the setup code's form; a launcher's node names its window; a key that
+    was made and is lost has neither."""
+    door = {"says": "Password lost? Start over.", "door": True}
+    assert family["wayOut"] == {
+        "interrupted": door, "another": door, "pressed": {"asked": [{"anew": True}], "sheets": 0},
+        "window": {"says": "Password lost? Start over. In its window.", "door": False},
+        "keyLost": {"says": None, "door": False}}
 
 
 def test_the_identity_sheets_drag_is_its_x_and_its_scrolled_body_scrolls_first(family):

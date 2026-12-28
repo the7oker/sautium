@@ -7,13 +7,14 @@ imports nothing from the other canon modules (it is the base of the DAG).
 """
 import logging
 from collections import defaultdict
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from credits import lock_credits
+from db_pool import id_batches
 from desktop.p2p import material
 from desktop.p2p.mb_slice_queries import clean_artist_name
 from not_analysed import readable_sql
@@ -581,6 +582,27 @@ def rehome_file_track(db: Session, media_file_id: int, old_track: str, title: st
     return new
 
 
+def keep_marks(db: Session, copy: int, beside: int) -> None:
+    """Before files of `beside` come to lie in `copy`: what is gone stays gone
+    and what is here stays here. A copy that is gone whole bears the mark
+    itself, its files none (scanner._set_aside): where one of the two is here,
+    the other's mark goes to its files, and the copy they are all in is here.
+    Where both are gone it is gone since the later of the two, and the files
+    that went before it say so themselves."""
+    p = {"c": copy, "b": beside}
+    db.execute(text("""
+        UPDATE media_files f SET absent_since = v.absent_since FROM album_variants v, album_variants o
+         WHERE f.album_variant_id = v.id AND f.absent_since IS NULL
+           AND v.id IN (:c, :b) AND o.id IN (:c, :b) AND o.id <> v.id
+           AND v.absent_since IS NOT NULL AND (o.absent_since IS NULL OR o.absent_since > v.absent_since)"""), p)
+    db.execute(text("""
+        UPDATE album_variants c SET absent_since = CASE WHEN b.absent_since IS NOT NULL
+                                                        THEN greatest(c.absent_since, b.absent_since) END
+          FROM album_variants b
+         WHERE c.id = :c AND b.id = :b AND c.absent_since IS NOT NULL
+           AND c.absent_since IS DISTINCT FROM b.absent_since"""), p)
+
+
 def _merge_album_variants(db: Session, new_album_id: str, *,
                           from_album: str = None, variant_ids: List[int] = None,
                           edition: str = None) -> None:
@@ -588,7 +610,8 @@ def _merge_album_variants(db: Session, new_album_id: str, *,
     UNIQUE(directory_path, album_id, endpoint) key. When a variant's directory already
     holds a variant of the target album (a box-split sibling, or a folder whose
     files canon now unifies), fold the moving variant's media_files into that
-    keeper and drop it instead of colliding; otherwise repoint in place.
+    keeper and drop it instead of colliding, each file as here or as gone as it
+    was (keep_marks); otherwise repoint in place.
 
     Source is either every variant of ``from_album`` or an explicit
     ``variant_ids`` list. ``edition`` is stamped on the repoint path."""
@@ -610,6 +633,7 @@ def _merge_album_variants(db: Session, new_album_id: str, *,
             "  AND hqp_endpoint_id IS NOT DISTINCT FROM :e"
         ), {"d": dir_path, "a": new_album_id, "v": vid, "e": endpoint_id}).fetchone()
         if keeper:
+            keep_marks(db, keeper[0], vid)
             for table in ("media_files", "hqp_library_files"):
                 db.execute(text(f"UPDATE {table} SET album_variant_id = :k WHERE album_variant_id = :v"),
                            {"k": keeper[0], "v": vid})
@@ -772,12 +796,73 @@ def _update_album_uuid(db: Session, old_id, new_id, retagged: bool = False) -> s
                                  THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END,
                 user_rating = COALESCE(n.user_rating, o.user_rating)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
+        rated = db.execute(text("""
+            SELECT n.user_rating, o.user_rating FROM albums n, albums o
+             WHERE n.id = :new AND o.id = :old AND n.user_rating <> o.user_rating"""), p).first()
+        if rated:
+            logger.warning("two rows of one album were rated %s and %s: the first stays, that of the row the "
+                           "other goes into (%s)", *rated, new_str)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
         if left:
             db.execute(text("DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) "
                             f"AND {ORPHAN_TRACK_SQL.format(t='t')}"), {"t": left})
 
     return new_str
+
+
+# A card with nothing of its own: no release of MusicBrainz's, no file on it,
+# and every song of its tracklist in the files of other cards (an `albums` row
+# aliased al). All three, and never a pick of the seed's or another node's
+# record: anything short of it stays.
+_LEFT_CARD = """al.musicbrainz_id IS NULL AND NOT al.imported
+       AND NOT EXISTS (SELECT 1 FROM album_variants v WHERE v.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM seed_picks p WHERE p.album_id = al.id)
+       AND EXISTS (SELECT 1 FROM album_tracks s WHERE s.album_id = al.id)
+       AND NOT EXISTS (SELECT 1 FROM album_tracks s WHERE s.album_id = al.id
+                          AND NOT EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = s.track_id))"""
+
+
+# The cards fold_left_cards asks: those of some albums and those that list a
+# song of their files, or those of an artist
+_LEFT_OF_ALBUMS = """AND al.id IN (
+                SELECT unnest(CAST(:of AS uuid[])) UNION
+                SELECT s.album_id FROM album_variants v JOIN owned_files f ON f.album_variant_id = v.id
+                  JOIN album_tracks s ON s.track_id = f.track_id WHERE v.album_id = ANY(CAST(:of AS uuid[])))"""
+_LEFT_OF_ARTIST = "AND al.id IN (SELECT album_id FROM album_artists WHERE artist_id = CAST(:of AS uuid))"
+
+
+def fold_left_cards(db: Session, files_of: Optional[Iterable[str]] = None, artist: Optional[str] = None) -> int:
+    """The cards with nothing of their own (_LEFT_CARD) go into the cards their
+    songs are on, each into the one with most of them: listed, one is a record
+    offered as missing whose every song the owner has (B-727, "Disc 10" of a
+    box). His things go along — sessions, rating, descriptions, refusals; what
+    says which record it was does not, for the other is another: its slots,
+    credits, genres, year and cover. No file, track, analysis or listen is
+    touched. Among the albums of ``files_of`` and those that list a song of
+    their files, or the ``artist``'s, or all. Idempotent. Returns how many."""
+    if files_of is not None:
+        return sum(_fold_left(db, _LEFT_OF_ALBUMS, part) for part in id_batches(sorted({str(a) for a in files_of})))
+    return _fold_left(db, _LEFT_OF_ARTIST, str(artist)) if artist is not None else _fold_left(db)
+
+
+def _fold_left(db: Session, scope: str = "", of=None) -> int:
+    left = db.execute(text(f"""
+        SELECT al.id::text AS id, al.title, k.id AS into, k.title AS called
+          FROM albums al JOIN LATERAL (
+               SELECT t.id::text AS id, t.title FROM album_tracks s
+                 JOIN owned_files f ON f.track_id = s.track_id
+                 JOIN album_variants v ON v.id = f.album_variant_id JOIN albums t ON t.id = v.album_id
+                WHERE s.album_id = al.id GROUP BY t.id
+                ORDER BY count(DISTINCT s.track_id) DESC, t.loose, t.musicbrainz_id IS NULL, t.id LIMIT 1) k ON TRUE
+         WHERE {_LEFT_CARD} {scope}
+         ORDER BY al.id"""), {"of": of} if scope else {}).all()
+    for card in left:
+        for t in ("album_tracks", "album_artists", "album_genres"):
+            db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": card.id})
+        db.execute(text("UPDATE albums SET release_year = NULL, cover_url = NULL WHERE id = :a"), {"a": card.id})
+        _update_album_uuid(db, card.id, card.into)
+        logger.info("card %r had no release, no file and no song of its own: its songs are on %r", card.title, card.called)
+    return len(left)
 
 
 def rename_albums(db: Session, to: Dict[str, Tuple[str, str]], retagged: bool = False) -> Set[str]:

@@ -1079,6 +1079,58 @@ def test_the_shelfs_group_stays_where_no_recording_says_another(scratch_dsn, mon
         assert _slots(node)[0] == before
 
 
+# -- a row another node gave, its group with it -------------------------------------
+
+def _picked(node, title: str, songs) -> str:
+    """The row the seed gave of the band's record: its group and tracklist as their author wrote them."""
+    from uuid_utils import album_uuid, artist_uuid, track_uuid
+    cur, album, artist = node.cur, str(album_uuid(title, BAND)), str(artist_uuid(BAND))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (artist, BAND))
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id, imported) VALUES (%s, %s, %s, TRUE)",
+                (album, title, gid(f"group {title}")))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')", (album, artist))
+    for n, (t, sec) in enumerate(songs, 1):
+        track = str(track_uuid(t, BAND))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, t))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (track, artist))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, recording_mbid, length_ms, imported) "
+                    "VALUES (%s, %s, 1, %s, %s, %s, TRUE)", (album, track, n, gid(f"{title}/{t}"), sec * 1000))
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (album,))
+    return album
+
+
+@pytest.mark.parametrize("beside", (0, 2))
+def test_a_picks_row_takes_the_files_its_songs_say_and_no_others(node, beside):
+    """B-704: three folders of one tag, one of them the seed's pick. The
+    residue bound them by the name and the songs of that one, the deal put them on
+    the pick's row, which keeps no tier's verdict, and took them off it for
+    the songs of the other two: another name and another id at every pass."""
+    songs = [("Movement One", 181), ("Movement Two", 192), ("Movement Three", 243), ("Movement Four", 214)]
+    record(node.mb, node.by(BAND), "Tidewater", songs)
+    pick = _picked(node, "Tidewater", songs)
+    for k in range(1 + beside):
+        node.bring(BAND, "Tidewater", songs if not k else [(f"{t} of {k}", sec + 31 * k) for t, sec in songs], folder=f"Folder {k}")
+
+    def stands() -> list:
+        node.cur.execute("""SELECT al.id::text AS id, al.title, al.mb_match_confidence::text AS tier, al.musicbrainz_id::text AS grp,
+                                   (SELECT count(*) FROM album_variants av WHERE av.album_id = al.id) AS copies
+                              FROM albums al ORDER BY copies, id""")
+        return [tuple(r.values()) for r in node.cur.fetchall()]
+
+    node.canon()
+    first = stands()
+    row = (pick, "Tidewater", None, gid("group Tidewater"))
+    if beside and not node.fake:
+        assert [r[1:] for r in first] == [(*row[1:], 0), ("Tidewater (Alt)", None, None, 3)] and first[0][0] == pick
+    else:       # by slices a group MusicBrainz's answers do not bear out stays as it is
+        assert first == [(*row, 1 + beside)]
+    for _ in range(3):
+        node.cur.execute("SELECT count(*) AS n FROM artists WHERE last_mb_sync IS NULL AND name = %s", (BAND,))
+        assert node.cur.fetchone()["n"] == 0
+        node.whole_pass()
+        assert stands() == first
+
+
 # -- the albums the rules of before named after another (misnamed_albums_v1) --------
 
 LIVE = "Live at the Boiler Room"

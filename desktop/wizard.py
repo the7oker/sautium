@@ -1953,8 +1953,8 @@ class SetupWizard(ctk.CTkToplevel):
                 # retry (or a data-dir wipe) would otherwise collide with it
                 # ("could not bind ... Address already in use").
                 try:
-                    from desktop.db_init import stop_postgres
-                    stop_postgres()
+                    from desktop.restore import stop_server
+                    stop_server(self.config)
                 except Exception as se:
                     logger.warning(f"Cleanup stop_postgres failed: {se}")
                 # Python unbinds `e` at the end of the except block, and the
@@ -1988,7 +1988,7 @@ class SetupWizard(ctk.CTkToplevel):
                 if (made.get("email") or "") != account.get("email", ""):
                     node_identity.correct_email(d, account.get("email", ""))
                 if not account["anonymous"] and not node_identity.has_identity():
-                    self.ui_call(lambda: self.master.make_key(account["username"], account["password"]))
+                    self.ui_call(lambda: self.master.make_key(made, account["password"]))
                 return
             if node_identity.has_identity() or self.master._birth.state() is not None:
                 raise RuntimeError(f"This machine holds the identity {made['username']} already, from the "
@@ -2006,9 +2006,10 @@ class SetupWizard(ctk.CTkToplevel):
                 logger.warning("Birth certificate fetch failed (offline?) — will retry at P2P start")
             return
         progress("Creating account...")
-        node_identity.write_account(d, node_identity.new_account(
-            account["username"], account["password"], source="wizard", email=account.get("email", "")))
-        self.ui_call(lambda: self.master.make_key(account["username"], account["password"]))
+        made = node_identity.new_account(account["username"], account["password"], source="wizard",
+                                         email=account.get("email", ""))
+        node_identity.write_account(d, made)
+        self.ui_call(lambda: self.master.make_key(made, account["password"]))
         logger.info("Account created: %s — its key is made in the background", account["username"])
 
     def _init_failed(self, message: str):

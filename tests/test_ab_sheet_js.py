@@ -584,3 +584,90 @@ def test_the_pairs_result_says_what_became_of_his_filter():
     assert "The comparison ended: HQPlayer was changed or taken elsewhere." in _text(left)
     assert "Yours stays." not in _text(left) and adopt not in left
     assert "The comparison stopped: HQPlayer refused the filter (busy)" in _text(stopped) and adopt in stopped
+
+
+_RUN_BAR = r"""
+const fs = require('node:fs');
+const shell = fs.readFileSync(process.argv[process.argv.length - 2], 'utf8');
+const cut = (from, to) => {
+  const a = shell.indexOf(from), b = shell.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error('marker not found: ' + (a < 0 ? from : to));
+  return shell.slice(a, b);
+};
+let now = 0;
+const performance = { now: () => now };
+eval(cut('  // How far this page', '  function abDraw'));
+const ab = { sounding: null, soundSeq: -1, sound: null, apart: null, heard: [] };
+const out = [];
+for (const [at, said, asked] of JSON.parse(process.argv[process.argv.length - 1])) {
+  now = at;
+  if (said) abSound(ab, said, at, asked == null ? undefined : asked);
+  out.push(ab.sound ? [ab.sound.play, +abShare(ab, ab.sound).toFixed(4)] : null);
+}
+console.log(JSON.stringify(out));
+"""
+
+
+def _bar(*steps):
+    """The bar under the sheet's own words: [(the page's clock, ms; what
+    came then, or None: a frame; when it was asked for)]. The play and the
+    share of it drawn at each."""
+    out = subprocess.run([NODE, "-e", _RUN_BAR, str(REPO_ROOT / "backend" / "static" / "app-shell.js"),
+                          json.dumps(steps)], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def _says(seq, clock_s, play=None, at_s=None, which="A"):
+    return {"seq": seq, "clock_s": clock_s,
+            "sounding": None if play is None else {"which": which, "play": play, "at_s": at_s, "length_s": 10}}
+
+
+def test_the_bar_stands_where_the_sound_is_whenever_what_says_it_came():
+    """AB-BAR-1 (2026-12-26). The page's clock runs 5000 ms ahead of the
+    sitting's; the sound left the output at 100.0 s there, 105000 here. A
+    status 300 ms late, then a view asked for and answered in 400 ms: the
+    bar is off by the way's half at most, and by nothing where an earlier
+    view already said how far apart the clocks are."""
+    # a sheet opened in the middle of a fragment (its view alone, 100 ms on the way each way)
+    assert _bar([107100, _says(4, 102.0, 1, 100.0), 106900]) == [[1, 0.21]]
+    # the status alone: late by its own way, never by more; the view after it mends that
+    late, mended = _bar([105300, _says(4, 100.0, 1, 100.0), None], [105700, _says(4, 100.5, 1, 100.0), 105300])
+    assert late == [1, 0.0] and mended == [1, 0.07]
+    # clocks known from before: a status 600 ms late still stands on the sound
+    known = [104000, _says(3, 99.0), 104000]
+    assert _bar(known, [106600, _says(4, 101.0, 1, 100.0), None])[1] == [1, 0.16]
+
+
+def test_the_bar_never_goes_back_and_two_plays_alike_are_two():
+    known = [104000, _says(3, 99.0), 104000]
+    first, frame, moved, over, again, old, gone = _bar(
+        known, [106000, _says(4, 101.0, 1, 100.0), None], [108000, None, None],
+        [108000, _says(5, 103.0, 1, 100.5), None],       # said to have begun later: the bar stays where it was
+        [116000, None, None],
+        [120500, _says(6, 115.5, 2, 115.0), None],       # the same side again, alike but for its number
+        [120600, _says(5, 103.0, 1, 100.0), 107900],     # an older view landing late changes nothing
+        [131000, _says(7, 126.0), 131000])[1:]
+    assert first == [1, 0.1] and frame == [1, 0.3] and moved == [1, 0.3] and over == [1, 1.0]
+    assert again == [2, 0.05] and old == [2, 0.06] and gone is None
+
+
+def test_a_play_said_again_with_a_truer_moment_moves_its_bar():
+    """AB-DELAY-1: Status gave the output delay of the filter before at the
+    play's start, 2.3 s more than its own (2026-12-27: the bar that late
+    through the whole play). Said again, the
+    bar goes where the sound is — and one said too early waits for it."""
+    known = [104000, _says(3, 99.0), 104000]
+    late, mended, on = _bar(known, [105500, _says(4, 100.5, 1, 102.3), None],
+                            [106500, _says(5, 101.5, 1, 100.0), None], [109000, None, None])[1:]
+    assert late == [1, 0.0] and mended == [1, 0.15] and on == [1, 0.4]
+    early, waits, there = _bar(known, [106000, _says(4, 101.0, 1, 100.0), None],
+                               [106200, _says(5, 101.2, 1, 102.3), None], [109300, None, None])[1:]
+    assert early == [1, 0.1] and waits == [1, 0.1] and there == [1, 0.2]
+
+
+def test_a_page_whose_clock_parted_from_the_nodes_believes_the_reading_at_hand():
+    """The laptop slept, or the two clocks run at different rates: what an
+    earlier reading bounded no longer holds."""
+    known = [104000, _says(3, 99.0), 104000]
+    # the page's clock stood still for 60 s
+    assert _bar(known, [47000, _says(4, 102.0, 1, 100.0), 47000])[1] == [1, 0.2]

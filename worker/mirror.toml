@@ -1,0 +1,57 @@
+# sautium-mirror: the project's mirror of the MusicBrainz dump (mirror.js,
+# DB-MIRROR-1). Deployed by the owner alone: `npx --yes wrangler@latest deploy
+# -c worker/mirror.toml`, after `npx --yes wrangler@latest r2 bucket create
+# sautium-mirror`. By the newest wrangler: an old one (4.90) only warns that it
+# does not know `schedules` below and deploys without the weekly copy.
+# It has no secret. Its workers.dev address is what a node asks
+# (backend/mb_dump_load._MIRROR).
+name = "sautium-mirror"
+main = "mirror.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+# Workers Logs, invocation logs and traces off: who downloads the catalogue is
+# written nowhere. How a copy went is the Workflow's own page.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+# An archive is read back and hashed a part to a step: some two seconds of CPU
+# each, 260 for all 127 (the local runtime, its R2's own share included,
+# 2026-12-28), and a step has 30 s by default. Room for all, should they be
+# counted together; one that falls is tried again from its own part
+[limits]
+cpu_ms = 300_000
+
+# Private: no r2.dev address, no public access. This Worker is the one door
+[[r2_buckets]]
+binding = "MIRROR"
+bucket_name = "sautium-mirror"
+
+# Sundays, 03:17 UTC. MetaBrainz makes a dump on Wednesday and on Saturday,
+# from about 00:20 to 05:15 UTC. This is the night after Saturday's: no dump is
+# being made, whoever waits for one has fetched it, it is Sunday before dawn in
+# Europe, and the version lies there until Wednesday's, longer than a copy's
+# tries last. (SUN by name: Cloudflare counts the days from Sunday = 1.) A week
+# whose copy failed is made good by the next: a node takes a mirror's version
+# for three weeks (mb_dump_load.MIRROR_DAYS). By hand:
+# `npx --yes wrangler@latest workflows trigger sautium-mirror-copy -c worker/mirror.toml`
+[[workflows]]
+name = "sautium-mirror-copy"
+binding = "COPY"
+class_name = "MirrorCopy"
+schedules = ["17 3 * * SUN"]
+
+# The per-address brake, counted by Cloudflare per location and stored nowhere:
+# a whole load is eight requests, one more for each line that drops
+[[ratelimits]]
+name = "BRAKE_ADDRESS"
+namespace_id = "1005"
+simple = { limit = 120, period = 60 }

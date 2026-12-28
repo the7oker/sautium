@@ -605,6 +605,7 @@ def _keep(cur, template, files, rip, title, how):
     rest = more(3) if how == "in part" else []
     album = str(album_uuid(title, BAND))
     if how == "listed":
+        cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified' WHERE id = %s", (album,))
         cur.execute("INSERT INTO album_tracks (album_id, disc, position, track_id) SELECT %s, 1, row_number() OVER (), f.track_id "
                     "FROM media_files f JOIN album_variants av ON av.id = f.album_variant_id WHERE av.album_id = %s", (album, album))
     elif how == "at an HQPlayer":

@@ -155,9 +155,16 @@ popularity left Last.fm on 2026-09-20 (migration 020 dropped
 listener counts aggregated from the ListenBrainz statistics dump (CC0).
 They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
 not every listen — so consumers rank by them and never quote them as
-totals. A dump node (`backend/lb_dump_load.py`, opt-in like the MB
+totals. The project sums them once (`scripts/lb-tables.py`) and a node
+loads the ready rows (since 2026-12-27, LB-READY-1: one package of 165 MB,
+its sum pinned in `desktop/lb_tables.json`, so the signed release vouches for
+it; RELEASING § The listening statistics); until then each dump node took the
+archive of 25 GB and summed it itself. A recording's credit (`artist_mbids`,
+what a slice finds it by) is the one most of its listeners' lists have, else
+the item's own `artists` (since 2026-12-28; PROGRESS). A dump node
+(`backend/lb_dump_load.py`, opt-in like the MB
 dump, its own `listenbrainz.db_version` marker, a load that was cut
-finished at the next start where its archive is on the disk: HARDWARE-TIERS
+finished at the next start where its package is on the disk: HARDWARE-TIERS
 § A dump's automatic update runs at night) serves per-artist-MBID
 signed slices (`desktop/p2p/lb_slice_queries.py`, context
 `sautium-lb-slice-v1:`); every other node runs the shared cycle
@@ -208,7 +215,8 @@ the id), each folder one copy (`album_variants.raw_title` = `#loose`). Every
 rule that recomputes an album id from a row takes the kind
 (`album_uuid(title, artist, loose)`): the scanner's mint and mover, the
 artist rename (it re-keys the album under the new name), the compound
-split, `_renormalize_albums`, `_verify_identities`; the album renames and
+split, `_renormalize_albums`, `_verify_identities`, the settle's
+`ids_follow_artists` ("A card takes the id its artist makes" below); the album renames and
 the edition reset (`mb_split_editions`) leave it as it is. It holds no
 release group (`chk_albums_loose_ungrouped`): no canon tier gives it one,
 it is never arriving, and an album that goes into it whole leaves its
@@ -699,6 +707,28 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   no confidence whose slots are one release's whole tracklist — each its
   track at its place, the release no other — under that release's one
   group, as the mint wrote it.
+- **A card of no release goes with its songs** (since 2026-12-27,
+  DISC-LEFT-1, B-727). A few albums hold slots and no release group: rows the
+  materialiser wrote of a copy's tags, which delta 093 took for
+  MusicBrainz's (the copy's row was younger than they, or a length differed),
+  or a mint's whose group an apply of before cleared. Left by its files such
+  a card was offered as a missing album with the owner's own songs on it
+  ("Disc 10" of a box he has). When its last copy moves
+  (`scanner.move_albums`) an album stays behind only as a record that stands
+  without one (`scanner.ALBUM_STANDS`): a tracklist, and a release group,
+  another node's word or a pick of the seed's — or a song of it no file here
+  has and that somebody heard or analysed. Any other goes into the album its
+  files go to, its slots dropped. Where the files come to another card by
+  another copy (a removal, and the folder read again beside the discs of its
+  box) nothing moves, so whatever changes which files an album holds folds
+  what it leaves (`scanner.name_by_discs` → `canon.identity.fold_left_cards`),
+  and the artist's reconcile does first of all: a card with no release group,
+  no copy and every song of it in the files of other cards goes into the one
+  with most of them, its sessions, rating, descriptions and refusals with it;
+  its slots, credits, genres, year and cover, which say another record, do
+  not. A card short of any of the three stays, and so do a pick and another
+  node's; no file, track, analysis or listen is touched. `left_cards_v1` does
+  it once for the cards a node had (HARDWARE-TIERS § 7, the owner's yes).
 - **A seed pick's tracklist is MusicBrainz's as the master derives it**
   (since 2026-12-08, CARRY-BY-ID-1). The master writes it; a receiver takes
   it whole from the seed and never re-mints it — a re-mint would re-key the
@@ -766,9 +796,10 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   tracks nothing refers to go. No file's track changes: the state of a rip
   that landed on its phantom's id. An edition the owner holds stays a row of
   its own, a row another author gave and a seed pick (the seed's export
-  finds it by its id) are never folded (where no copy holds the group and
-  two authors' rows do, the group stays as it is), and a row the AI canon
-  grouped is none of the group's. It runs where a group meets an owned
+  finds it by its id) are never folded: the copy's card goes into such a row
+  where it has the row's title and artist (the next rule), and where no copy
+  holds the group and two authors' rows do, the group stays as it is; a row
+  the AI canon grouped is none of the group's. It runs where a group meets an owned
   album: at the end of the editions step, over the groups its albums hold
   (on a node fed by slices as MusicBrainz confirms them), after the
   residue's binds, and in the seed's and a share's import
@@ -784,6 +815,38 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   split recorded is confirmed by its members' bindings
   (`content._confirmed_group`: its row holds no MBID of its own, so until
   then its album kept the slice's group and never took MusicBrainz's title).
+- **A card takes the id its artist makes** (since 2026-12-26, CANON-WHOLE-1;
+  `occurrence.ids_of_a_tag`, `ids_follow_artists`). The scanner has the tag's
+  credit alone and makes the id with it. A reading that puts the files under a
+  name inside that credit ("Vesper Lane, Ingrid Moss & Harbour Choir" is
+  Vesper Lane) or under MusicBrainz's own moved the album's artist and left
+  the id, so the album of the right id — a seed pick, which no fold takes —
+  stood beside the owned card as a record he lacks: four of 48 picks on a node
+  with such files. No id is computed otherwise (`IDENTITY_RULE` stays): the
+  card gets the one it should have had, as an artist's rename always gave it.
+  The settle does it for the copies it settled, in its transaction, and the
+  residue tier for the albums it binds: a card with MusicBrainz's group, under
+  one artist who is somebody (no special-purpose one), whose id is not the one
+  its title and he make; into the row of that id where it is of the same group
+  (`_update_album_uuid`: copies, evenings, genres, descriptions, a rating
+  where the row has none, else the row's own stays and the log says both),
+  else as that id. An owned album's artists are its files'
+  (`_artists_of_files`): MusicBrainz's others, met on the phantom it goes into
+  or came to by its own id, go to `album_credits` — the deal took the first of
+  them by id for the album's artist —, but on a pick or another node's row,
+  whose artists are the author's. A row of another group, or of none, keeps
+  the id and the card its own. A card with no group stays, for its next copy
+  is found by the tag's id, unless the copies of that tag have gone to the
+  other row already: it follows. Untouched: loose tracks, an album of several
+  first artists, a row another node gave, a pick. The artists of the files are
+  due once more, so that the deal of names sees the joined card; and so are
+  those of a card the settle's reading of the credit puts under another artist
+  (since 2026-12-27), whose cards were dealt without it. What names an
+  album by an id it no longer has reads it from the file: the queue's archive
+  (`playback.sessions`) and an old backup's evenings
+  (`life_merge._ALBUM_FOR`). `db_migrate`'s `album_ids_v1` wakes the artists
+  of the cards that stood so, under a second artist no file credits too. A card under another member of the collaboration
+  than the pick's artist, and one of another title, stay beside it.
 - **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
   the earlier `demo_plays` row of the two on the survivor; and an A/B
   sitting's passage (`hqp_ab_sittings`) and the gate's refusals
@@ -984,7 +1047,9 @@ A row known elsewhere by its id (another author's, a seed pick's) keeps it and
 its title: it is of the edition of that name, and the copies are what moves,
 the last of them too (it is a listed record then). A card that keeps its name
 to the letter keeps its id, whoever's credit it was made with, while no other
-card needs it; any other gets the id of its name and its artist. An id that is
+card needs it (the settle after gives it its artist's where that is free or its
+own group's: "A card takes the id its artist makes" above); any other gets the
+id of its name and its artist. An id that is
 not to be moved makes its name not to be had. An artist is one transaction,
 under the derives' lock: what leaves a group goes with the group's genres,
 tracklist, cover address and year taken off, and the genres of the group it has
@@ -1014,15 +1079,54 @@ holds. The files' own numbers stand where they tell the discs apart; else the
 medium of MusicBrainz's release, else the folder's number, else the tag's; and
 what nothing tells apart is counted on. It is the file's and not its copy's,
 for two discs in one folder are one copy of an album (`_merge_album_variants`),
-each known by its files' tag. An album's songs are in its order, then the
-file's own disc number, then the track's, on the page, in the queue and in a
-session kept (`sql_queries.song_order`): two folders of a set whose tags both
-say disc 1 were listed and played 1, 1, 2, 2. A list has a row for a song **on
+each known by its files' tag. **A file that is gone gives an album whose files
+are here no disc and no title** (2026-12-26, GONE-DISC-1): tags put right by a
+tagger that renames the files too left the old names beside the new ones, and a
+CD was "Disc 2", a set 1 and 3. A gone disc is the one whose files are in its
+place where every song of it has one there at its number with its length, whose
+row is no older than the walk that missed it, and their tags say no other
+number (`card_names._in_their_place`); it is numbered with that one. A copy
+whose title only gone files had is called by those it has
+(`album_identity.tag_left`), in its row from their removal on. Where they
+lay beside each other once, or a length is another, it is a disc that is away
+(a drive unplugged, a folder moved), and the discs that are here keep their
+numbers beside it until it is removed. The removal, and a Rescan once it has
+marked what is gone, have the canon deal those albums at once
+(`scanner._deal_again`), and ask before that whether a copy that lost files
+stands whole at an edition by those it has. From the scan that missed it a
+gone file has no say in what its folder is, a compilation or one album
+(`LibraryScanner._missed`): its mark comes only at that scan's end. **It goes
+where its copy goes** (`scanner._with_the_gone`, since 2026-12-27): an artist
+or a title put right and the files renamed gave the folder a new copy, and the
+old one, all of it gone, kept the evening, the rating and the "Not this one"
+until the removal took them. A copy no file of the folder is of any more goes
+to the album its songs are on, by the files it has here and by those in the
+place of its gone ones (`card_names.in_its_place`, the discs' own test): half
+of it at least, and three songs or an album of no more than twice as many; a
+single's two by their titles too. A gone disc whose songs are nowhere in the
+folder goes nowhere. Two copies that come to be one keep of each file whether
+it is here (`canon.identity.keep_marks`): the mark of a copy that is away goes
+to its files before they lie beside another's, and off the copy that has files
+here. An album all of whose files are gone is as it was. An album's songs are in its order,
+then the file's own disc number, then the track's, on the page, in the queue
+and in a session kept (`sql_queries.song_order`): two folders of a set whose
+tags both say disc 1 were listed and played 1, 1, 2, 2. A list has a row for a song **on
 each disc it is on** (`sql_queries.song_place`): a file's track is its artist's
 and its title's and does not hang on its card, so the songs of an album and of
 its concert on one card are the same tracks, and by the track alone the
 concert's were not listed. The page calls a disc by what its files' tag says
 and the other discs' do not ("Disc 2 · Sunrise", `card_names.disc_names`).
+
+**What the files call the album** (since 2026-12-27, ALBUM-WORD-1, B-666): the
+tags are never written, so where a person would take their name for another
+one than the card's the page says it, "In your files: …"
+(`album_identity.files_name`, over the files the page lists: another copy
+picked says its own). Not said for case, punctuation, accents, a misspelt
+letter, a disc's mark, a format's word, the artist's own name, or more said
+beside the same name; nor where one listed file is called as the card is, or
+where they agree on no name (the disc headers say those). In a library of about
+4,000 albums one in thirty has the line; by `release_match_key` one in six
+would. Nothing is stored, and the canon does not read it.
 
 **What goes by the card's name elsewhere.** A tile of several editions, and
 their page, are called as their group (`release_groups._group_names`), none of
@@ -1298,7 +1402,19 @@ say who writes, so only a change since the walk is seen there, and that was
 not tested on a Mac. A `.fla` is a FLAC where it holds one and is on the list
 as a format not read where it does not (`scanner.not_flac`, since 2026-12-24).
 A path that is no Unicode is
-kept with each such byte as `//xE9`. The table holds the owner's file names:
+kept with each such byte as `//xE9`. Since 2026-12-27 (SCAN-ORDER-1, B-589,
+B-698, migration 148) a folder no scan went into is a row too, `folder` its
+parent: closed to the node, gone when its turn came, failed with an error
+(`why_not_listed`, by the system's own reason) — until a walk lists it — and a
+link to a folder outside the library's, which no scan follows. A folder of the
+library itself makes none: it has its state (`scanner.folder_refused`). Nor does a
+folder a disk, a system or a NAS keeps for itself (`backend/system_folders.py`,
+since 2026-12-27): `lost+found`, a bin, snapshots, an index, told by the whole
+name. A scan does not go in, the watcher asks none for a change in it, the
+picker's count and `./sautium --steps` pass it over. Until then music thrown
+into the bin of a disk whose root is a music folder came back into the library;
+its rows are not met any more, so they are in Away, for the owner to remove.
+The table holds the owner's file names:
 local only, not in his backup, and a support bundle carries its counts.
 
 ### What cannot be analysed as it is
@@ -1317,7 +1433,9 @@ the walk looked at — a folder that does not answer, one refused, one the walk
 could not read, a scan cancelled or cut at a number of files mark nothing —
 and only of what is missing still when the disk is asked again, right before
 the mark (`_looked_again`; the Removal's own look, `_DiskNow`): a tagger may
-write a file anew while the walk goes on. Both go when a walk meets the file.
+write a file anew while the walk goes on. The time is the walk's beginning
+(since 2026-12-26), so a file the same walk added is no older than what it did
+not find. Both go when a walk meets the file.
 A file is here where neither is set: each reader asks for both in one term.
 Its removal is the Away question's.
 
@@ -1629,7 +1747,9 @@ pass. The mark (`artists.last_mb_sync`) is the last thing a batch writes,
 and it says the time read before the batch read its artists' files, or the
 start of the oldest transaction open then, whose files carry that time and
 are not seen yet: what an import brings while the pass runs is due. An album
-still arriving (`content.arriving_albums`) is left by a watcher's pass and
+still arriving (`content.arriving_albums`: a total its files' tags say that is
+not all here, "of N" being the disc's own count or, since 2026-12-27, one
+through all the discs: 13 songs and 9 of "of 22") is left by a watcher's pass and
 the trigger's, and taken as it stands by a whole pass a person's scan, the
 start, a Rescan or a loaded dump runs: once, and again when that changed
 (`_ask_the_arriving`, since 2026-12-26, SCAN-CANON-1; until then every such
@@ -1754,6 +1874,41 @@ neighbour edition's only where its title names no version that group has none
 of. A title of marks alone is itself ("?" is never "*"; before, each of them
 was the empty string, and one another's exact match).
 
+**A copy that stands whole at an edition is of that edition**
+(`canon.whole_copies`, since 2026-12-26, CANON-WHOLE-1). The matcher takes each
+file alone, so an album whose songs the group holds in several takes was bound
+to several pressings by whichever title read closest, and a song an edition
+prints in other words to none. A copy of three files or more, each with its
+place and its length, whose every file lies at its place of one edition of the
+album's own group within two seconds, and that edition has no place more, takes
+that edition's recordings. Shorter copies prove little (their lengths meet by
+chance), and at three seconds and more the recording the matcher had is the
+nearer one oftener than the edition's. Of several editions that fit: those of
+the files' versions, of the disc's number, then those nearest in length (within
+0.02 s a file of the nearest) where the nearest is the copy's to 0.1 s a file,
+then in titles, then the one whose recordings the most releases of the group
+carry (a "clean" edition is as long as the "explicit" one and prints the same;
+asked song by song, 18 of the 28 copies that stand between such editions were a
+mixture of two). Where none is exact, the nearest says nothing: "Purple Rain",
+half a second a file off the album 466 releases carry, was a third off its
+Dolby Atmos mix. The places that editions carried alike answer differently stay
+the matcher's, and so do a song short, a song over, one length off, and a title
+that names another song of the edition. A file that is gone and has another in its
+place is none of the copy's. It reads files, groups and MusicBrainz's rows,
+never a binding, so no pass undoes another's. The writers of bindings leave
+those files to it (`content.apply_artist`, the track layer), the settle asks it
+for the rest. The editions and the deal of names read recordings before both, so
+whoever's files the settle or the track layer wrote is due once more: his disc
+may be, song for song, a record of its own. A file's track, listens, lyrics and
+analysis stay where they are; the binding of a recording no file carries any
+more goes, its new one is sealed at the next signing, and a peer's copy of the
+old one says of a recording what it said before. So `MATCHER_VERSION` stays 5:
+which recording a file has moved, not whose a recording is, and a gate of an
+older release takes the bindings as they are. The files that carry a recording
+MBID of their own agree with it: 203 of 214 have the edition's, and in none of
+the rest was the matcher's the tag's. `db_migrate`'s `whole_copies_v1` wakes the
+artists of the copies it would change.
+
 **An artist only near in name** (`canon.match.bearers`, `content._whom`,
 `_borne_out`; since 2026-12-25, CANON-MEND-3). A name written with other
 marks, spaces, case or accents is the name ("Dr Elm", "O.A.K. Unit"). The
@@ -1779,6 +1934,15 @@ one on two nodes with the same files, whatever came first: the track of an
 artist the recording is credited to (by more than a near name), then the
 one titled as the recording, then as a release prints it, the nearest in
 length, the least id. The other's files keep the recording on their rows.
+
+**Files that part keep their recordings** (`occurrence._move`, since
+2026-12-27, CANON-LOWS-3). One song on two discs that were an album each is one
+track with two recordings; when the discs become one album its files part into
+the song's two places, and each takes the recording it carries along. Only what
+nothing says goes, and the canon binds it anew: a recording that files at two
+positions of the copy carry both, and a binding of the old track that no file
+on it carries. Until then every binding of such a track went with the stamps of
+all its files: 22 right ones, on 10 copies, when one library's cards were dealt.
 
 **A pass drops only the bindings it weighed** (`_UNCONFIRMED_BINDINGS`). The
 cascade weighs an artist's own albums, so since 2026-12-25 a binding whose
@@ -1810,7 +1974,12 @@ group, with the
 recordings they are about to write; and the cards' deal asks it of the groups
 the cards have, so that a pass over an artist takes a group back that is not
 good enough any more, for what the tiers find is written over what is held and
-finding nothing takes nothing away. The card is called by its tag then, what
+finding nothing takes nothing away. The tiers ask the deal's other question
+too where the deal would put the album on the row another node gave of that
+group (a seed pick's): that row keeps no tier's verdict, so there it is the
+songs that say whether they are the group's (`_Weights.leave`; since
+2026-12-27, CANON-LOWS-3; until then such an album was bound, joined to the
+row and taken off it again at every pass). The card is called by its tag then, what
 came with the group goes with it ("Whose the plain title is"), the group is one
 the artist lacks, and his next pass may find the album another. The songs keep
 the recordings they are found to be, and no track's id hangs on it. Where the
@@ -3088,7 +3257,7 @@ feeds none of the Last.fm tables above. Sources still open (2026-12-05):
 ## Key modules
 
 - `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` — MusicBrainz's web service by MBID only (one pace, the persistent cooldown, the project's User-Agent), its answers kept by MBID with the queue that asks for them, and the premises every irreversible canon decision of a node without the dump is re-made on
-- `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (stream the archive once, COPY two members into staging, `GROUP BY` into `lb_recording`/`lb_artist`, swap), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
+- `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (the package the tree names, COPY its two texts into new tables, index, swap; made by `scripts/lb-tables.py`), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
 - `backend/play_stats.py` — `local_play_stats` is DERIVED from `listening_history` — the one statement the play tracker and the merge share; never increment those counters in place. Also the one "same listen" rule (`same_listen`, `LISTENS_LOCK_KEY`) and the repair of pre-2026-09-24 naive listen starts
 - `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --gap` measure it read-only, never asking Last.fm)
 - `backend/artist_kin.py` — Our own similar artists (`artist_kin`): the formula and its named constants, the round that brings the table to the node's data (marks, diff writes, the event-driven worker), a not-owned artist's first open, and `KIN_SQL`, the one fragment radio's kin arm and Discovery's `seed_kin` read.

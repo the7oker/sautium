@@ -931,6 +931,25 @@ def test_the_newest_published_version_never_moves_back(conn, monkeypatch):
     assert published.newest(conn, "mb")[0] == "20261104-000000"
 
 
+@pytest.mark.parametrize("read_before", [False, True], ids=["a listing never read", "one read before the dump"])
+def test_a_slice_of_the_ready_tables_convicts_nobody_whatever_metabrainz_lists(conn, scratch_dsn, monkeypatch,
+                                                                              read_before):
+    """Every node that took the statistics signs under one version. Its dump may leave MetaBrainz's listing before
+    an older one does, and a node that comes after that would have convicted them all."""
+    author, artist, ours = _key(), str(uuid.uuid4()), published.lb_package()["version"]
+    assert _offer_lb(scratch_dsn, author, {artist: {"dump_version": ours, "artist": [10, 3], "recordings": [],
+                                                    "truncated": False}}, _key())["imported"] == 1
+    with conn.cursor() as cur:
+        cur.execute("UPDATE lb_slice_blobs SET created_at = now() - interval '7 hours'")
+        if read_before:
+            cur.execute("INSERT INTO user_settings (key, value) VALUES ('lb_slice.published', %s::jsonb)",
+                        (json.dumps({"version": "20260915-000002", "read_at": datetime.now(timezone.utc).isoformat()}),))
+    monkeypatch.setattr(published, "fetch", lambda family: "20260915-000002")
+    assert lb_slice_cycle.published_newest(scratch_dsn, "lb")[0] == ours
+    assert _penalties(conn) == {} and _count(conn, "lb_slice_blobs") == 1
+    assert read_before or slice_checks.version_ok(ours, slice_checks.version_bound(conn, "lb"))
+
+
 def test_an_event_past_the_lookup_window_is_not_one_every_check_met(conn, scratch_dsn):
     """A group past the first GROUP_LOOKUPS the subject is credited with may
     not be among another node's lookups — its MusicBrainz list may have held

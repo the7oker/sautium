@@ -1026,11 +1026,12 @@ async def lifespan(app: FastAPI):
     # node key; load both now so the first request never reads the
     # DB on the event loop (the auth middleware runs there).
     await asyncio.to_thread(device_auth.prime)
-    await asyncio.to_thread(device_auth.prepare_setup)
     # The key this node signs with on record — or, with none, whether the
     # database says it had one (the account setup's question)
     await asyncio.to_thread(device_auth.record_identity_state)
     await asyncio.to_thread(device_auth.say_key_at_start)
+    # After it: an account with no password has its key by now, and no code
+    await asyncio.to_thread(device_auth.prepare_setup)
 
     # Resolve the hardware profile (full/standard/lite — HARDWARE-TIERS.md).
     # Drives the pre-warm set below plus pool sizes, phantom minting and
@@ -1262,23 +1263,6 @@ async def lifespan(app: FastAPI):
             _p2p_identity = await asyncio.to_thread(resolve_identity, settings)
         except Exception as e:
             logger.warning(f"P2P identity derivation failed: {e}")
-
-    # Identity registry schema (idempotent) — the peer surface's identity gate
-    # writes p2p_identities / p2p_node_bans; a node updated in place gains
-    # the table without a manual migration.
-    try:
-        from desktop.p2p import identity_registry
-        from db_pool import get_conn as _get_conn
-
-        def _registry_schema():
-            from desktop.p2p import contact_log, gate_pool
-            with _get_conn() as conn:
-                identity_registry.ensure_schema(conn)
-                contact_log.ensure_schema(conn)
-                gate_pool.ensure_schema(conn)
-        await asyncio.to_thread(_registry_schema)
-    except Exception as e:
-        logger.warning(f"identity registry schema init failed: {e}")
 
     # Load meter: this process tree's CPU against the profile ceiling +
     # playback as a priority signal — headroom/dormancy for everything
@@ -2618,10 +2602,10 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         left_note = left_out.said(result.get("left_out") or {})
         left_note = f" — {left_note}" if left_note else ""
 
-        # Paths the walk could not read are named in the log; the outcome says
-        # how many, and a prune keeps what lies under them.
-        unread_note = (f" — {result['unread']} folder(s) could not be read"
-                       if result["unread"] else "")
+        # Folders the walk could not read and the list does not say are named
+        # in the log; a prune keeps what lies under each.
+        unsaid = left_out.unsaid(result["unread"], result.get("left_out") or {})
+        unread_note = f" — {unsaid} folder(s) could not be read" if unsaid else ""
         # The folders of the scope that did not answer: not walked, their
         # albums not connected — never missing (LIBRARY-FOLDERS-1 §3.4)
         out_note = "".join(f" — {_folder_said(path)} was not scanned: "
@@ -2656,6 +2640,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                         disk_paths=scanner.last_disk_paths,
                         unread=scanner.last_unread,
                         uncut=scanner.last_uncut,
+                        began=scanner.last_began,
                     )
                     file_ids = prune_stats.pop("file_ids")
                     result["prune"] = prune_stats
@@ -2673,7 +2658,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                 # judges only the folders it walked.
                 result["away"], result["files_away"] = set_aside_missing(
                     scanner.last_scopes, scanner.last_disk_paths,
-                    scanner.last_unread, scanner.last_gone,
+                    scanner.last_unread, scanner.last_gone, scanner.last_began,
                     lambda msg: state.update(progress=msg), cancel_check)
 
             kept = (result.get("prune") or {}).get("kept_unread")

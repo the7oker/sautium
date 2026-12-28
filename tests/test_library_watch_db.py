@@ -207,6 +207,22 @@ def test_an_overflow_scans_the_whole_library(library, monkeypatch, cur):
         library_watch.stop()
 
 
+def test_a_change_in_the_disks_own_bin_asks_no_scan(library, monkeypatch, cur):
+    """As ReadDirectoryChangesW and FSEvents tell it, one watch on the whole tree."""
+    asked = []
+    monkeypatch.setattr(library_watch, "mount_kind", lambda root: None)
+    library_watch.start(lambda scopes, **kw: asked.append(scopes))
+    try:
+        asked.clear()
+        for own in ("$RECYCLE.BIN", "$RECYCLE.BIN/S-1-5-21-1-2-3-1001/$RABCDEF", ".Trashes/501", "LP/@eaDir"):
+            _source().on_dirty(f"{library}/{own}", True)
+        assert asked == []
+        _source().on_dirty(f"{library}/LP", False)      # what the file was thrown away from
+        assert asked == [{f"{_folder()}/LP": False}]
+    finally:
+        library_watch.stop()
+
+
 def test_a_hard_link_is_imported_and_an_overflow_forgets_the_files_in_writing(
         cur, library, template, watching, main_module, tmp_path):
     """A hard link (an import by link, `cp -l`) raises IN_CREATE and nothing

@@ -11,7 +11,7 @@ be refused as it was.
 
 import ipaddress
 import platform
-from typing import Optional
+from typing import Callable, Optional
 
 from desktop.console_command import BY_HAND, INSTALLED_FOLDER, LINUX, Place, console_command
 from desktop.home_network import TAILNET_RANGE
@@ -49,19 +49,20 @@ def _code(text: str) -> str:
     return f"<code>{text}</code>"
 
 
-def _start_again() -> str:
+def start_again(code: Callable[[str], str] = str) -> str:
     """The command that has a compose file read .env again (docs/DOCKER.md
-    § Start services). The Linux file's node with the host agent was set up by
-    ./sautium, which names its files in .env; which of the two files of an
-    x86 node set up by hand it is, nothing inside the container tells."""
+    § Start services), `code` marking what is typed. The Linux file's node
+    with the host agent was set up by ./sautium, which names its files in
+    .env; which of the two files of an x86 node set up by hand it is, nothing
+    inside the container tells."""
     import host_channel
     from config import settings
     if settings.sautium_host_network:
-        return _code("docker compose up -d" if host_channel.available()
-                     else "docker compose -f docker-compose.pi.yml up -d")
+        return code("docker compose up -d" if host_channel.available()
+                    else "docker compose -f docker-compose.pi.yml up -d")
     if platform.machine().lower() in ("arm64", "aarch64"):
-        return _code("docker compose -f docker-compose.mac.yml up -d")
-    return f"{_code('docker compose up -d')}, with the same {_code('-f')} file if you started it with one."
+        return code("docker compose -f docker-compose.mac.yml up -d")
+    return f"{code('docker compose up -d')}, with the same {code('-f')} file if you started it with one."
 
 
 def _setting_for(host: str) -> Optional[tuple]:
@@ -98,5 +99,5 @@ def page(host: str, port: str) -> str:
     use = _setting_for(host)
     if use:
         paragraphs.append(f"To use this {use[0]}, add it to {_code(use[1])} in the node’s {_code('.env')} file, "
-                          f"then run {_start_again()}")
+                          f"then run {start_again(_code)}")
     return _page(paragraphs)

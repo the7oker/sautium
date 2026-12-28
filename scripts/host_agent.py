@@ -181,7 +181,7 @@ KEPT_TAIL = 5000
 KEPT_MAX = 1024 * 1024
 KEPT_LOGS = 3
 KEPT_NAME = re.compile(r"backend-\d{8}-\d{6}-(?:update|undo|setup)\.log")
-# The setup code a node logs at each start until its account exists
+# The setup code a node logs at each start until its account has its key
 # (backend/device_auth._SETUP_CODE_FORM, held to it by a test; the console
 # setup reads the code by this same form): never in a diagnostics report or a
 # kept log. What stands in its place is not of the code's form — the letters

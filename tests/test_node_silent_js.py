@@ -17,6 +17,7 @@ import subprocess
 
 import pytest
 
+from playback.base import SlotPlays
 from tests.conftest import REPO_ROOT
 
 NODE = shutil.which("node")
@@ -409,15 +410,15 @@ process.on('unhandledRejection', reason => heard({ reason }));
 class NodeSilent extends Error {
   constructor(change) { super(input.words); this.nodeSilent = true; this.change = change; }
 }
-// the node: each request takes the next answer; 'gone' is none
+// the node: each request takes the next answer, a status or [status, its detail]; 'gone' is none
 const sent = [];
 let answers = [];
 const fetch = (url, opts = {}) => {
   const change = !!opts.method && opts.method !== 'GET';
   sent.push([opts.method || 'GET', url, opts.body ? JSON.parse(opts.body) : null]);
-  const a = answers.length ? answers.shift() : 'gone';
+  const [a, detail = 'Refused here.'] = [answers.length ? answers.shift() : 'gone'].flat();
   return new Promise((resolve, reject) => setImmediate(() => (a === 'gone' ? reject(new NodeSilent(change))
-    : resolve({ ok: a === 200, status: a, json: async () => ({ detail: 'Refused here.' }), text: async () => '{}' }))));
+    : resolve({ ok: a === 200, status: a, json: async () => ({ detail }), text: async () => '{}' }))));
 };
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const el = (html) => { const d = document.createElement('div'); d.innerHTML = html; document.body.appendChild(d); return d; };
@@ -427,8 +428,8 @@ eval(input.code + '\n;(' + input.run + ')()').then(out => process.stdout.write(J
 """
 
 
-def _page(run: str, *code: str):
-    return _run(DRIVER, str(PAGE), data={"code": "\n".join([CORE, *code]), "run": run, "words": WORDS})
+def _page(run: str, *code: str, **data):
+    return _run(DRIVER, str(PAGE), data={"code": "\n".join([CORE, *code]), "run": run, "words": WORDS, **data})
 
 
 SAID = ["node.silent", None, WORDS]
@@ -450,6 +451,19 @@ def test_a_silent_change_or_tap_that_nobody_caught_is_said_and_the_pages_own_rea
     }""")
     assert out == {"change": [SAID], "read": [], "tappedRead": [SAID], "latchGone": True, "chained": [SAID],
                    "both": [SAID], "caught": [], "bug": [], "chainsLeft": 0}
+
+
+def test_the_page_under_the_sign_in_is_no_error_of_the_nodes():
+    """Behind the first dialog of a new node the page said "The node answered
+    with an error (HTTP 401)" (B-703)."""
+    out = _page(r"""async () => {
+      const words = status => unreachableCopy(httpError({ status }), 'Not found.');
+      const out = [401, 404, 500].map(words);
+      window.Sautium.auth.clocksApart = () => 'The clocks are apart.';
+      return [...out, words(401)];
+    }""")
+    assert out == ["This browser is not signed in.", "Not found.", "The node answered with an error (HTTP 500).",
+                   "The clocks are apart."]
 
 
 def test_a_switch_goes_back_to_what_the_node_last_said():
@@ -576,7 +590,8 @@ def test_a_databases_download_never_heard_gives_its_button_back_and_it_still_wor
     assert out["auto"] == [True, [SAID], False]
 
 
-DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpBlockHTML"),
+DUMP_BLOCK = [_between("  const DUMP_FAMILIES = {", "\n  };\n") + "\n  };", _function("_dumpFailed"), _function("_dumpCancelHTML"),
+              _function("_dumpStopped"), _function("_dumpBlockHTML"),
               _function("_wireDump"),
               _between("  let _dumpStreamCtrl = null;", "\n  /* This machine's Hardware group"),
               "const _browserZone = () => 'UTC', _dumpWindowHTML = () => '', _dumpCheckHTML = () => '', _wireDumpWindow = () => {},"
@@ -617,23 +632,110 @@ def test_a_databases_download_the_node_refuses_says_why_where_it_was_pressed(ord
                    "after": ["Failed: no room Download", [["dump.update", "Could not start", "Refused here."]]]}
 
 
+def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
+    """Nothing in the row stopped a download of 25 GB (B-667)."""
+    out = _page(r"""async () => {
+      const asked = [];
+      let yes = false;
+      window.confirmDestructive = async d => { asked.push([d.title, d.confirmText]); return yes; };
+      const block = (u, d) => ({ loaded: true, auto_update: true, kept_bytes: 0, update: u, size: {}, catalogue: {}, ...d });
+      const state = (u, d) => ({ musicbrainz: block({ running: true, progress: 'Downloading… 4%', error: null, ...u }, d), window: {} });
+      dumps = state({ stops: 'download' });
+      const root = el(`<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`);
+      _wireDump(root, 'mb'); _subscribeDumpStream(root);
+      const q = s => root.querySelector(s), b = () => q('[data-action="mb-cancel"]');
+      const press = async node => { answers = node; b().click(); return [b().textContent, b().disabled, await said(), b().textContent, b().disabled]; };
+      const out = { silent: await press([]), refused: await press([503]), late: await press([409]) };
+      const first = b();
+      dumps = state({ stops: 'download', progress: 'Downloading… 5%' }); await wake();
+      out.kept = b() === first;                                 // a tick draws no button under the finger
+      dumps = state({ stops: 'loading' }); await wake();
+      sent.length = 0;
+      out.loading = [await press([200]), [...sent]];
+      dumps = state({ stops: 'loading', cancelling: true }); await wake();
+      out.cancelling = [b().textContent, b().disabled];
+      dumps = state({ stops: null, progress: 'Matching artist and album names…' }); await wake();
+      out.over = !b();
+      dumps = state({ running: false, progress: '' }, { stopped: true, kept_bytes: 26 }); await wake();
+      const del = q('[data-action="mb-kept-delete"]'), row = q('[data-mb-block]').textContent.replace(/\s+/g, ' ');
+      out.stopped = [!b(), row.includes('26 is kept: Update goes on from there, or starts again'), row.includes('Kept download26 · Delete')];
+      sent.length = 0; answers = [200]; del.click(); await settle(); out.no = [[...sent], drawn];
+      yes = true; answers = [409]; del.click(); out.busy = [await said(), drawn];
+      sent.length = 0; answers = [200]; del.click(); out.gone = [await said(), [...sent], drawn];
+      await wake();
+      out.same = q('[data-action="mb-kept-delete"]') === del;
+      dumps = state({ running: false, progress: '' }, { stopped: true }); await wake();      // deleted on another page
+      out.elsewhere = [!q('[data-action="mb-kept-delete"]'), q('[data-mb-block]').textContent.includes('Update starts it again')];
+      // pressed again over a kept part: it is the job's from its first word on
+      dumps = state({ running: false, progress: '' }, { kept_bytes: 26 }); await wake();
+      root.innerHTML = `<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`;
+      _wireDump(root, 'mb');
+      const offered = !!q('[data-action="mb-kept-delete"]');
+      answers = [200]; q('[data-action="mb-update"]').click(); await settle();
+      dumps = state({ stops: 'download', progress: 'Downloading… 1%' }, { kept_bytes: 26 }); await wake();
+      const line = q('[data-progress-for="mb"]');
+      await wake();
+      out.used = [offered, !q('[data-action="mb-kept-delete"]'), !q('[data-mb-block]').textContent.includes('Kept download'),
+                  line.textContent, q('[data-progress-for="mb"]') === line];
+      return [out, asked];
+    }""", *DUMP_BLOCK, "let drawn = 0; const render = () => { drawn += 1; };", _function("escapeProfileHtml"))
+    out, asked = out
+    was = ["Cancelling…", True]
+    assert out["silent"] == [*was, [SAID], "Cancel download", False]
+    assert out["refused"] == [*was, [["dump.cancel", "Not cancelled", "Refused here."]], "Cancel download", False]
+    assert out["late"][:3] == [*was, []]                        # it ended as they pressed: its end draws the block
+    assert out["kept"] is out["over"] is True
+    assert out["loading"] == [[*was, [], *was], [["POST", "/api/settings/musicbrainz/cancel", None]]]
+    assert out["cancelling"] == was and out["stopped"] == [True, True, True]
+    assert out["same"] and out["elsewhere"] == [True, True]
+    assert out["used"] == [True, True, True, "Downloading… 1%", True]
+    assert out["no"] == [[], 0] and out["busy"] == [[["dump.delete", "Not deleted", "Refused here."]], 0]
+    assert out["gone"] == [[], [["POST", "/api/settings/musicbrainz/kept/delete", None]], 1]
+    assert asked == [["Delete the kept download?", "Delete"]] * 3
+
+
 def test_a_queue_edit_the_node_refuses_is_said_unless_the_queue_itself_says_it():
     """A queue that moved meanwhile is read again and drawn."""
     out = _page(r"""async () => {
       window.fetchPlaylist = () => { reads += 1; };
       let reads = 0;
       const edit = async (node, how) => {
-        const q = { tracks: [1, 2, 3].map(n => ({ track_id: n })), render() {}, _drawAhead, commitReorder, removeAt };
+        const q = { tracks: [1, 2, 3].map(n => ({ track_id: n })), list: {}, render() {}, _drawAhead, commitReorder, removeAt };
         answers = [node]; reads = 0; how(q);
         return [await said(), q.tracks.map(t => t.track_id).join(''), reads];
       };
       const order = q => q.commitReorder(0, 2), gone = q => q.removeAt(2);
       return [await edit(503, order), await edit(409, order), await edit(500, order), await edit(200, order),
-              await edit(503, gone), await edit(409, gone), await edit(500, gone), await edit(200, gone)];
-    }""", _method("async commitReorder(fromIdx, insertIdx)"), _method("async removeAt(index)"), _method("_drawAhead(tracks)"))
+              await edit(503, gone), await edit(409, gone), await edit(500, gone), await edit(200, gone),
+              await edit([409, input.plays], gone)];
+    }""", _method("async commitReorder(fromIdx, insertIdx)"), _method("async removeAt(index)"), _method("_drawAhead(tracks)"),
+                plays={"reason": "playing", "message": str(SlotPlays())})
     order, gone = ["queue.edit", "Order not changed", "Refused here."], ["queue.edit", "Not removed", "Refused here."]
+    plays = ["queue.edit", "Not removed", "This track is playing. Next skips it."]
     assert out == [[[order], "123", 1], [[], "123", 1], [[order], "123", 1], [[], "231", 1],
-                   [[gone], "123", 1], [[], "123", 1], [[gone], "123", 1], [[], "13", 1]]
+                   [[gone], "123", 1], [[], "123", 1], [[gone], "123", 1], [[], "13", 1],
+                   [[plays], "123", 1]]
+
+
+def test_the_row_of_the_track_that_plays_comes_back_where_it_stood():
+    """The list a row shorter, one scrolled to its end moves by a row; a
+    refusal put the row back and left the list where the shorter one ended."""
+    out = _page(r"""async () => {
+      const ROW = 60, SEEN = 120, rows = [1, 2, 3, 4].map(n => ({ track_id: n }));
+      const refused = async (scroll, meanwhile = () => {}) => {
+        const q = { tracks: rows, list: { scrollTop: scroll }, _drawAhead, removeAt,
+                    render() { this.list.scrollTop = Math.min(this.list.scrollTop, this.tracks.length * ROW - SEEN); } };
+        answers = [[409, input.plays]]; q.removeAt(4);
+        const ahead = q.list.scrollTop;
+        meanwhile(q.list);
+        await said();
+        return [ahead, q.list.scrollTop, q.tracks === rows];
+      };
+      window.fetchPlaylist = () => {};
+      return [await refused(120), await refused(20), await refused(120, list => { list.scrollTop = 10; })];
+    }""", _method("async removeAt(index)"), _method("_drawAhead(tracks)"),
+                plays={"reason": "playing", "message": str(SlotPlays())})
+    assert out == [[60, 120, True], [20, 20, True], [60, 10, True]]
 
 
 def test_a_wish_from_the_registry_the_node_refuses_says_why():
@@ -680,6 +782,72 @@ def test_a_friend_a_history_and_a_backup_say_the_nodes_refusal():
                    "stop": [[["backup.cancel", "Not stopped", "Refused here."]], 0], "stopped": [[], 1]}
 
 
+def test_a_change_whose_answer_was_lost_is_never_said_undone():
+    """The answer may be lost on its way back, the thing done: the title names
+    the thing and the text says it may have happened. A refusal keeps the
+    title that says what did not (B-593)."""
+    out = _page(r"""async () => {
+      const out = {}, rows = el('<i class="request-row" data-request-id="7"><b data-request-add></b><b data-request-dismiss></b></i>');
+      const reqList = rows, reqItems = [{ id: 7, username: 'Ann' }], acted = new Map();
+      const paintRequests = () => {}, refreshFriends = () => {};
+      REQUESTS
+      window.Sautium.auth.boxed = async () => {
+        const r = await fetch('/api/p2p/email/send-code', { method: 'POST' });
+        return { ok: false, error: (await r.json()).detail };
+      };
+      const row = { dataset: { udn: 'u' }, innerHTML: '' }, root = { querySelectorAll: () => [row] };
+      const forget = () => {
+        const flow = _forgetRenderer(root, row);
+        const held = _outputForgets.get('u'); held.answer(true);
+        return flow;
+      };
+      const tell = async (name, node, run) => {
+        answers = [...node]; run(); out[name] = (await said()).map(t => t.slice(1));
+      };
+      for (const [how, node] of [['lost', []], ['refused', [503]]]) {
+        await tell(how + ' bench', node, () => runHqpBenchmark({}, null, null, { asked: true }));
+        await tell(how + ' setting', node, () => postHqpChange('/api/hqplayer/config', {}));
+        await tell(how + ' photo', node, () => photoAct('a', 'automatic'));
+        await tell(how + ' seed', node, () => _loadSeed());
+        await tell(how + ' code', node, () => _openEmailVerifyFlow());
+        await tell(how + ' add', node, () => rows.querySelector('[data-request-add]').click());
+        await tell(how + ' dismiss', node, () => rows.querySelector('[data-request-dismiss]').click());
+        await tell(how + ' renderer', node, forget);
+        _outputForgets.clear();
+      }
+      // the one tap of a disk: a refusal is given back, a silence is the common toast's
+      let given;
+      answers = [503]; given = await addLibraryFolder('/music');
+      addLibraryFolder('/music'); out.folder = [given, await said()];
+      return out;
+    }""".replace("REQUESTS", _between("    reqList.addEventListener('click', e => {", "    refreshFriends();\n    refreshRequests();")),
+                _function("unansweredChange"), _function("runHqpBenchmark"), _function("postHqpChange"),
+                _function("photoRefused"), _function("photoAct"), _function("_loadSeed"),
+                _function("_openEmailVerifyFlow"), _function("_forgetRenderer"), _function("addLibraryFolder"),
+                "const HQP_OWN_LIST_GOES = '', fmtAbout = String, _outputForgets = new Map(), _outputRenderers = new Map();"
+                "const _redrawRendererRow = () => {}, _listedAgain = () => false;")
+    may = "The node is not answering right now. It may have %s all the same."
+    assert {k[5:]: v for k, v in out.items() if k.startswith("lost ")} == {
+        "bench": [["Benchmark", may % "started the benchmark"]],
+        "setting": [["HQPlayer settings", may % "changed the setting"]],
+        "photo": [["Artist photo", may % "changed the photo"]],
+        "seed": [["The curated albums", may % "loaded them"]],
+        "code": [["Verification code", may % "sent the code"]],
+        "add": [["Friend request", may % "added Ann back"]],
+        "dismiss": [["Friend request", may % "dismissed the request"]],
+        "renderer": [["Audio output", may % "forgotten the renderer"]]}
+    assert {k[8:]: v for k, v in out.items() if k.startswith("refused ")} == {
+        "bench": [["The benchmark did not start", "Refused here."]],
+        "setting": [["HQPlayer did not take the change", "Refused here."]],
+        "photo": [["Photo not changed", "Refused here."]],
+        "seed": [["The curated albums could not be loaded", "Refused here."]],
+        "code": [["Verification code not sent", "Refused here."]],
+        "add": [["Not added back", "The node did not take it. Try again."]],
+        "dismiss": [["Not dismissed", "The node did not take it. Try again."]],
+        "renderer": [["Renderer not forgotten", "Refused here."]]}
+    assert out["folder"] == ["Refused here.", [SAID]]
+
+
 def test_no_press_throws_the_nodes_answer_away():
     """Read from the source, the three ways it was done: a change sent as a
     statement, its answer looked at by nobody; one whose answer is looked at
@@ -702,7 +870,7 @@ def test_no_press_throws_the_nodes_answer_away():
 
 def test_the_queue_goes_back_unless_the_nodes_own_word_came():
     out = _page(r"""async () => {
-      const queue = () => ({ tracks: [1, 2, 3].map(n => ({ track_id: n })), drawn: [],
+      const queue = () => ({ tracks: [1, 2, 3].map(n => ({ track_id: n })), list: {}, drawn: [],
                              render() { this.drawn.push(this.tracks.map(t => t.track_id).join('')); }, _drawAhead, commitReorder, removeAt });
       const out = {};
       let q = queue(); q.commitReorder(0, 2); out.order = [await said(), q.drawn];

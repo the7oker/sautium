@@ -66,9 +66,44 @@ EMAIL_ROAD = ("This machine cannot compute its network identity: a verified emai
 # and why, in sight
 EMAIL_SUMMARY = "Verify it after setup in the Web UI (More › Profile) to invite friends by email."
 
+# An account started over, its password lost before it had a key (B-702):
+# what stays and what goes, said before the press by the launcher's window
+# and the Web UI's form
+ANEW_ASK = "Password lost?"
+ANEW_CAN = "This account has no key yet, so you can start over, and your library stays."
+ANEW_LOST = f"{ANEW_ASK} {ANEW_CAN}"
+ANEW_IN_WINDOW = ("Press “Start over…” in Sautium's window, on the computer that runs it: Settings & Tools › "
+                  "Backup & Restore.")
+ANEW_TITLE = "Start the account over"
+ANEW_WHY = ("“{username}” has no key yet: nothing was signed with it, and nobody in the network knows it. A new "
+            "account can take its place.")
+ANEW_STAYS = ("What stays: your library and its analysis, listening history, playlists and chats, settings, music "
+              "folders, HQPlayer.")
+ANEW_GOES = ("What goes: this account's nickname and password, its unfinished key, and every browser signed in to "
+             "it.")
+ANEW_NAMED = ("This node's records were signed by an identity that is gone. Its nickname and password bring it "
+              "back. Any other pair makes a new identity, and you are asked before this node takes it.")
+# Why an account was not started over after all, each where it is what happened
+ANEW_TOO_LATE = ("The key of “{username}” was finished meanwhile, so the account stays. Sign in with its nickname "
+                 "and password.")
+ANEW_MEANWHILE = "This account was started over meanwhile. Sign in with the new nickname and password."
+ANEW_TAKEN_BACK = "This account was taken back meanwhile, so there is nothing to start over: set Sautium up again."
+# The same, said where a key made for the account waits for the owner's word
+ANEW_KEY_UNUSED = "This account was started over meanwhile, so the key just made is not used."
+ANEW_HAD_KEY = ("“{username}” had a key before, so the account stays. Sautium asks for its password again at its "
+                "next start.")
+
 # The summary's name of each AI provider the wizard offers
 PROVIDERS = {"none": "None (built-in search)", "claude_code": "Claude Code", "codex": "OpenAI Codex",
              "anthropic": "Anthropic API", "openai": "OpenAI API"}
+
+
+def anew_refused(error: Exception, username: str) -> str:
+    """Why the account was not started over, by node_identity's refusal."""
+    from desktop.node_identity import AccountGone, KeyExists
+    if isinstance(error, KeyExists):
+        return ANEW_TOO_LATE.format(username=username)
+    return ANEW_TAKEN_BACK if isinstance(error, AccountGone) else ANEW_MEANWHILE
 
 
 def random_key(where: str) -> tuple:
@@ -92,4 +127,7 @@ def page_words(launcher: bool) -> dict:
         "email": [EMAIL_PAGE, email_more(where)],
         "email_road": list(EMAIL_ROAD),
         "email_sender": EMAIL_SENDER,
+        "anew": {"ask": ANEW_ASK, "can": ANEW_CAN, "in_window": ANEW_IN_WINDOW, "title": ANEW_TITLE,
+                 "why": ANEW_WHY, "stays": ANEW_STAYS, "goes": ANEW_GOES, "named": ANEW_NAMED,
+                 "too_late": ANEW_TOO_LATE},
     }

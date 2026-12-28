@@ -752,9 +752,11 @@
     // once and its key follows (SEC-S5): this browser pins the node at its
     // first signed answer; whether the pair is the identity the node's
     // records name is asked when the key is made (askAnotherIdentity).
-    async createAccount(username, password, setupCode, keep = false, email = "") {
+    // `anew`: which account goes (the status's begin_anew_of), one whose key
+    // was never made; why it stays after all is a 409 in the node's words.
+    async createAccount(username, password, setupCode, keep = false, email = "", anew = "") {
       const r = await boxedPost("/api/auth/create-account",
-                                { username, password, setup_code: setupCode, keep, email });
+                                { username, password, setup_code: setupCode, keep, email, anew });
       if (r.ok && r.data.password) return { weak: r.data.password };
       if (r.ok) {
         setToken(r.data.token);
@@ -769,7 +771,7 @@
         }
         return true;
       }
-      if (r.status === 409) return "This node already has an account — reload.";
+      if (r.status === 409 && !anew) return "This node already has an account — reload.";
       if (r.status === 403) return `That is not this node's setup code. ${setupCodePlace()}`;
       if (r.status === 429 && r.resp.headers.get("X-Sautium-Auth-Error") === "shut") {
         return `Too many wrong setup codes — the next try is taken in ${r.resp.headers.get("Retry-After")} s.`;
@@ -1156,7 +1158,9 @@
   // node answering is not the one this browser knows. The gate opens on the
   // question, and "Continue" pins the new node and redeems the code.
   // `notice`: why the code in the URL did not sign this browser in.
-  function showLoginGate({ changed, retry, notice } = {}) {
+  // `anew`: a signed-in page asks to begin the account anew (its key never
+  // made, its password lost); Back leaves the page as it was.
+  function showLoginGate({ changed, retry, notice, anew = false } = {}) {
     if (document.getElementById("auth-gate")) return;
 
     const overlay = document.createElement("dialog");
@@ -1168,6 +1172,7 @@
         <p class="confirm-message" id="auth-gate-msg">Checking…</p>
         <div id="auth-gate-fields"></div>
         <div class="confirm-actions single" id="auth-gate-form-actions">
+          <button class="profile-btn secondary" type="button" id="auth-gate-back" hidden>Back</button>
           <button class="profile-btn primary" type="button" id="auth-gate-submit">Continue</button>
         </div>
         <div class="confirm-actions" id="auth-gate-node-actions" hidden>
@@ -1194,6 +1199,7 @@
     const formActions = overlay.querySelector("#auth-gate-form-actions");
     const nodeActions = overlay.querySelector("#auth-gate-node-actions");
     const submit = overlay.querySelector("#auth-gate-submit");
+    const back = overlay.querySelector("#auth-gate-back");
     // `tight`: a sentence follows the field (said) and keeps the gap below
     const input = (id, type, ph, value, tight = false) =>
       `<input class="add-gear-input" id="${id}" type="${type}" placeholder="${ph}"
@@ -1206,24 +1212,45 @@
     let newPass = null;
     let unnamedKey = false;
     let older = false;
+    let missing = false;
     let username = "";
     let emailRoad = false;
+    // Where an account whose key was never made is begun anew: "code", this
+    // form, "window", the launcher's, or null (routers/auth's status)
+    let anewAt = null;
+    let anewOf = "";                      // that account, as the request that replaces it names it
+    const overPage = anew;
     // The setup code the address carried (#setup=, the QR on the setup's
     // last screen): the field is filled, nobody types it
     const setupFromUrl = takeFragmentSetup();
 
     function showForm() {
-      title.textContent = mode === "create" ? "Set up Sautium"
+      title.textContent = anew ? pageWords.anew.title : mode === "create" ? "Set up Sautium"
         : mode === "restore" ? "Bring this node's identity back" : "Sign in";
       fields.hidden = false;
       formActions.hidden = mode === "none";
+      formActions.classList.toggle("single", !anew || mode === "late");
+      back.hidden = !anew;
+      submit.hidden = mode === "late";
       nodeActions.hidden = true;
       const first = fields.querySelector("input");
       if (first) first.focus();
     }
 
+    // What the account begun anew leaves and takes, before the press
+    function sayAnew() {
+      const w = pageWords.anew;
+      msg.innerHTML = say(named(w.why)) + say(w.stays) + say(w.goes, "", { warn: true }) +
+        (mode === "restore" ? say(w.named, "", { warn: true }) : "");
+      submit.textContent = "Start over";
+    }
+    const named = (words) => words.replace("{username}", username);
+
     function buildForm() {
-      if (mode === "create") {
+      if (mode === "late") {
+        msg.textContent = named(pageWords.anew.too_late);
+        fields.innerHTML = "";
+      } else if (mode === "create") {
         // No identity at all — a fresh node. What is created here is the P2P
         // account (username+password -> Argon2id -> Ed25519), not a local
         // login, so it also switches on sync, chat and analysis signing.
@@ -1257,6 +1284,7 @@
           fields.querySelector(beside).addEventListener("change", newPass.refresh);
         }
         submit.textContent = "Create account";
+        if (anew) sayAnew();
       } else if (mode === "restore") {
         // No key, while the database says the node had one: the same
         // nickname and password derive the same key. The nickname the
@@ -1280,12 +1308,23 @@
                                     { about: "the setup code" }));
         groupSetupCode(fields.querySelector("#auth-setup"));
         submit.textContent = "Bring it back";
+        if (anew) sayAnew();
       } else if (mode === "password") {
         // The username is shown, not asked for — a node has one account.
         msg.textContent = username
           ? `Signing in as ${username}. Enter the account password.`
           : "Enter the account password.";
-        fields.innerHTML = passwordField("auth-pass", "password", "current-password");
+        fields.innerHTML = passwordField("auth-pass", "password", "current-password") +
+          (!anewAt ? "" : said(htmlText(`${pageWords.anew.ask} ${pageWords.anew.can} `) + (anewAt === "code"
+            ? '<button type="button" class="pw-link" id="auth-gate-anew">Start over</button>'
+            : htmlText(pageWords.anew.in_window))));
+        submit.textContent = "Continue";
+        const lost = fields.querySelector("#auth-gate-anew");
+        if (lost) lost.addEventListener("click", () => {
+          anew = true;
+          mode = missing ? "restore" : "create";
+          buildForm();
+        });
       } else if (mode === "none") {
         // Nothing here can sign this browser in: a key with no account beside
         // it, or an identity made before SEC-S5, whose password nothing checks
@@ -1352,7 +1391,12 @@
     window.Sautium.auth.status().then((st) => {
       unnamedKey = !!st.unnamed_key;
       older = !!st.older_identity;
-      mode = st.onboarding ? (st.identity_missing ? "restore" : "create") : st.password_login ? "password"
+      missing = !!st.identity_missing;
+      anewAt = st.begin_anew || null;
+      anewOf = st.begin_anew_of || "";
+      if (st.onboarding) anew = false;     // the account was taken back meanwhile: a first run
+      mode = (anew ? anewAt === "code" : st.onboarding) ? (missing ? "restore" : "create")
+        : anew ? "late" : st.password_login ? "password"
         : (unnamedKey || older) ? "none" : "pin";
       username = st.username || "";
       emailRoad = !!st.email_road;
@@ -1384,8 +1428,16 @@
       msg.textContent = typeof res === "string" ? res : "That code is wrong or has expired — get a new one on the host.";
     }
 
+    back.addEventListener("click", () => {
+      if (submit.disabled) return;           // the form is with the node
+      // The page under it is the signed-in one still; else the boot shows the
+      // sign-in, of the account the node holds by now
+      if (overPage && storedToken()) overlay.remove(); else location.reload();
+    });
+
     async function attempt() {
-      if (submit.disabled || !nodeActions.hidden || mode === "none") return;   // Enter arrives here too
+      // Enter arrives here too
+      if (submit.disabled || !nodeActions.hidden || mode === "none" || mode === "late") return;
       submit.disabled = true;
       const prev = submit.textContent;
       submit.textContent = "Checking…";
@@ -1415,7 +1467,7 @@
           // on the create form, the restore form's own once a door asked
           const keepBox = fields.querySelector("[data-pw-keep]");
           const keep = newPass ? newPass.keep() : !!(keepBox && keepBox.checked);
-          let res = await window.Sautium.auth.createAccount(...given, keep, email);
+          let res = await window.Sautium.auth.createAccount(...given, keep, email, anew ? anewOf : "");
           if (res && res.weak) {
             // Nothing was made: the door's words where the time is shown
             if (newPass) newPass.said(res.weak);

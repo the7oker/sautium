@@ -5,6 +5,7 @@ Shows service status, QR code for mobile access, and controls.
 Minimizes to system tray on close.
 """
 
+import gc
 import logging
 import os
 import queue
@@ -13,6 +14,7 @@ import sys
 import threading
 import tkinter
 import webbrowser
+from contextlib import closing
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import filedialog
@@ -58,8 +60,9 @@ def models_stage_line(answer: dict) -> str:
 # 636 = the 606 the buttons and QR block needed, plus the folder caption
 # (11 px label + 14 px gap) under "Choose Music Folder…"; + 32 for the two
 # lines under the QR that say what pairing gives (PAIRED_DEVICE; measured
-# drawn, 2026-12-01: the lowest widget 558 → 590 px).
-WINDOW_WIDTH, WINDOW_HEIGHT = 480, 668
+# drawn, 2026-12-01: the lowest widget 558 → 590 px); + 16 for the firewall's
+# words and button with three lines of progress below them (FIREWALL_WORDS).
+WINDOW_WIDTH, WINDOW_HEIGHT = 480, 684
 # 150, not 180: the window is a fixed height and the Quit button is the
 # thing that falls off the bottom. Horizontal room is what we have to
 # spend, and a ~30-module code at 150px is still 5px per module — well
@@ -75,12 +78,25 @@ WINDOW_SIZE = f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}"
 PAIRED_DEVICE = ("A paired device can do everything you can here. Pair your own devices, "
                  "and those of people you trust as yourself.")
 
-# Under the codes while it holds: the code is drawn, and leads nowhere. The
-# firewall rule of the web port is for Private networks alone
-# (service_manager._firewall_rules). It goes by itself once Windows says so.
+# Under the codes while it holds: who the code leads to on the network this
+# computer is on, by Windows' firewall (windows_firewall.player_word), and the
+# button under the words. It goes by itself once Windows says so.
 NETWORK_IS_PUBLIC = (
     "Windows treats this network as Public, so phones and other devices on it cannot open Sautium. "
     "If it is your home network, set it to Private: Settings › Network & internet › Properties.")
+FIREWALL_WORDS = {
+    "": ("", ""),
+    "cancelled": ("Windows' firewall blocks Sautium, so phones and players cannot reach it. "
+                  "This comes of “Cancel” in Windows' question about “Python”.", "Let devices in…"),
+    "blocked": ("Windows' firewall blocks Sautium, so phones and players cannot reach it.", "Let devices in…"),
+    "closed": ("Windows' firewall is not open for Sautium, so phones and players cannot reach it.", "Let devices in…"),
+    "shut": ("Windows' firewall blocks every incoming connection on a private network, so phones and players cannot "
+             "reach Sautium. The tick is in Windows Security › Firewall & network protection › Private network.", ""),
+    "public": (NETWORK_IS_PUBLIC, ""),
+    "public, open": ("Windows treats this network as Public, and devices on it can open Sautium's sign-in page. "
+                     "If it is not your home network, close it.", "Close it here…"),
+    "work": ("Windows says this is a work network. Other devices on it cannot open Sautium.", ""),
+}
 NO_NETWORK = "This computer is not connected to a network, so no other device can reach it."
 
 # pystray's notification: the body, then the title
@@ -338,9 +354,12 @@ class LauncherApp(ctk.CTk):
         # services came up. One blank column, the shape _draw_pairing_qr
         # builds, until it rebuilds the row with the real ones.
         self._code_column("", "")
-        # What keeps other devices from this computer's address, while something does
+        # What keeps other devices from this computer's address, while
+        # something does, and the way to mend it where Sautium has one
         self._network_words = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11),
                                            wraplength=WINDOW_WIDTH - 60, justify="center")
+        self._network_button = ctk.CTkButton(self, text="", width=130, height=22, font=ctk.CTkFont(size=11),
+                                             command=self._let_devices_in, fg_color="transparent", border_width=1)
         # Whoever scans a code here is this node's owner to it (STEP-UP-PIN-1
         # §7.3): said once, under the codes, whatever their count
         ctk.CTkLabel(self, text=PAIRED_DEVICE, text_color="gray", font=ctk.CTkFont(size=11),
@@ -429,14 +448,34 @@ class LauncherApp(ctk.CTk):
             ctk.CTkLabel(column, text=text, height=QR_LINE, font=ctk.CTkFont(size=11), **look).pack()
         return picture
 
-    def _say_network(self, words: str) -> None:
+    def _say_network(self, words: str, button: str = "") -> None:
         """Between the codes and what pairing gives; no room is taken while
         there is nothing to say."""
         self._network_words.configure(text=words)
+        self._network_button.configure(text=button)
+        self._network_button.pack_forget()
+        self._network_words.pack_forget()
         if words:
             self._network_words.pack(after=self._qr_frame, padx=20, pady=(0, 4))
-        else:
-            self._network_words.pack_forget()
+        if button:
+            self._network_button.pack(after=self._network_words, pady=(0, 6))
+
+    def _let_devices_in(self) -> None:
+        """Windows' firewall, by the administrator's prompt a press asks for.
+        The words above the button go by the firewall's own change
+        (_network_moved)."""
+        self._network_button.configure(state="disabled")
+
+        def _done(said: str):
+            self._network_button.configure(state="normal")
+            if said:
+                self._progress_text.configure(text=said)
+
+        def _run():
+            said = self.service_manager.let_devices_in()
+            self.ui_call(lambda: _done(said))
+
+        threading.Thread(target=_run, daemon=True, name="firewall").start()
 
     def ui_call(self, fn):
         """THE way a worker thread touches the UI. Tcl binds its interpreter
@@ -460,6 +499,7 @@ class LauncherApp(ctk.CTk):
                 fn()
             except Exception:
                 logger.error("ui_call callback failed", exc_info=True)
+        self._collect_garbage()
         # The pump outlives _shutting_down ON PURPOSE: the quit worker's
         # LAST act is ui_call(self._final_quit) — a pump that stopped on the
         # flag left that callback queued forever and the window hung on Quit
@@ -469,6 +509,18 @@ class LauncherApp(ctk.CTk):
                 self.after(100, self._drain_ui_queue)
         except Exception:
             pass                       # Tcl interp already torn down
+
+    def _collect_garbage(self):
+        """Python's cyclic collector, on the Tk thread alone: _run turns the
+        automatic one off, which works on whichever thread's allocation comes
+        next. There it met what a closed window left, a variable or an image
+        whose __del__ calls Tcl and so waits for this thread — while that
+        thread held the import lock and this one was importing: a window that
+        never answered again (a Mac, 2026-12-27). By its own thresholds."""
+        for generation, (count, threshold) in reversed(list(enumerate(zip(gc.get_count(), gc.get_threshold())))):
+            if threshold and count > threshold:
+                gc.collect(generation)
+                return
 
     def report_callback_exception(self, exc, val, tb):
         """Tk prints a callback's error to stderr, which a launch from Finder
@@ -748,12 +800,12 @@ class LauncherApp(ctk.CTk):
         keeps it until the download begins (dump_job._wished), hours of music
         and a restart away as that may be. One the node refused (no room, say)
         is asked again at the next start."""
-        for section, ask, name in (
-                ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
-                ("lb_slice", self.api_client.lb_dump_start, "listening statistics")):
-            if not self.config.get(section, {}).get("download_dump"):
-                continue
-            answer = ask() or {}
+        wished = [(section, ask, name) for section, ask, name in (
+            ("mb_slice", self.api_client.mb_dump_start, "music catalogue"),
+            ("lb_slice", self.api_client.lb_dump_start, "listening statistics"))
+            if self.config.get(section, {}).get("download_dump")]
+
+        def answered(section: str, name: str, answer: dict):
             if answer.get("success"):
                 self.config[section]["download_dump"] = False
                 self._keep_config()
@@ -763,6 +815,15 @@ class LauncherApp(ctk.CTk):
                 logger.warning("The %s did not start downloading: %s", name, why)
                 self._progress_text.configure(
                     text=f"The {name} did not start downloading: {why.rstrip('.')}. Sautium asks again at its next start.")
+
+        def asking():
+            # Off the Tk thread: the node looks at its disks and its database first
+            for section, ask, name in wished:
+                answer = ask() or {}
+                self.ui_call(lambda s=section, n=name, a=answer: answered(s, n, a))
+
+        if wished:
+            threading.Thread(target=asking, daemon=True, name="wished-downloads").start()
 
     def _start_event_streams(self):
         """Subscribe to the backend's wake channels — once per process, not
@@ -814,9 +875,9 @@ class LauncherApp(ctk.CTk):
             self._refresh_scan()
 
     def _network_moved(self):
-        """The system's word that a network came, went or changed
-        (home_network.watch, on its thread): the codes are drawn again where
-        they are not what they were."""
+        """The system's word that a network came, went or changed, or Windows'
+        firewall did (home_network.watch, on its thread): the codes are drawn
+        again where they are not what they were."""
         if self._shutting_down or not self._services_ready:
             return                          # the next services-ready draws them
         seen = self._reach()
@@ -836,9 +897,11 @@ class LauncherApp(ctk.CTk):
         def _fetch():
             # Both halves off the Tk thread: asking Tailscale whether it is up
             # spawns a process, and a frozen window is a worse bug than a
-            # slightly late QR.
-            info = self.api_client.request_pairing_code() or {}
+            # slightly late QR. The code last: its life runs from here, and
+            # the firewall's word waits for as long as Windows' prompt stands
+            # (firewall_word).
             reach = seen or self._reach()
+            info = self.api_client.request_pairing_code() or {}
             if self._shutting_down:
                 return
             try:
@@ -869,7 +932,7 @@ class LauncherApp(ctk.CTk):
             self._qr_labels = {ip: self._code_column(caption, f"http://{ip}:{port}") for ip, caption in targets}
             if not targets:
                 self._code_column("", "")
-            self._say_network(words)
+            self._say_network(*words)
             self._qr_drawn = reach
 
         for ip, widget in self._qr_labels.items():
@@ -885,7 +948,7 @@ class LauncherApp(ctk.CTk):
 
     def _reach(self) -> tuple:
         """The ways other devices reach this node, [(address, caption), …],
-        and what keeps them from it, "" for nothing.
+        and what keeps them from it: words and a button's, "" for none.
 
         Tailscale is offered only when it is actually up, so the second code
         appears for the people who set it up and for nobody else — which is
@@ -894,12 +957,12 @@ class LauncherApp(ctk.CTk):
         devices, including the ones with no Tailscale at all."""
         home = home_network.reach()
         if home.address is None:
-            return [], NO_NETWORK
+            return [], (NO_NETWORK, "")
         targets = [(home.address, "In this network")]
         ts = get_tailscale_ip()
         if ts:
             targets.append((ts, "From anywhere (Tailscale)"))
-        return targets, NETWORK_IS_PUBLIC if home.public else ""
+        return targets, FIREWALL_WORDS[self.service_manager.firewall_word(home.network)]
 
     def _identity_ready(self):
         """An identity is on disk: the notice has nothing left to say, the
@@ -916,24 +979,31 @@ class LauncherApp(ctk.CTk):
             self._progress_text.configure(text="")
         self._start_p2p()
 
-    def make_key(self, username: str, password: str) -> bool:
-        """The account's key, derived in the background and placed beside its
-        account file (Tk thread). False when one is being made already. The
-        password's edge is read now, while it is in hand: a key that turns
-        out another identity than the records name is made only on the
-        owner's word, and not from a password under the setup's edge."""
+    def make_key(self, account: dict, password: str) -> bool:
+        """The key of `account`, whose password `password` is, derived in the
+        background and placed beside its file (Tk thread). False when one is
+        being made already. The password's edge is read now, while it is in
+        hand: a key that turns out another identity than the records name is
+        made only on the owner's word, and not from a password under the
+        setup's edge."""
         from desktop import node_identity, password_strength
-        account = node_identity.read_account(node_identity._identity_dir())
+        username = account["username"]
         verdict = password_strength.verdict(password, (username, account.get("email") or ""))
         weak = verdict if (verdict["zone"] == "refused"
                            or (verdict["zone"] == "word" and not account.get("kept"))) else None
         return self._birth.start(
             username, password, purpose="create",
-            done=lambda seed: self._key_derived(node_identity.key_from_seed(seed), weak),
+            done=lambda seed: self._key_derived(node_identity.key_from_seed(seed), weak, account),
             said=lambda state: self.ui_call(lambda: self._key_said(state)),
             failed=lambda e: self.ui_call(lambda: self._key_failed(e)))
 
-    def _key_derived(self, key, weak) -> None:
+    def _make_random_key(self, account: dict) -> None:
+        """The key of an account with no password: at once, off the Tk thread."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        threading.Thread(target=self._key_derived, args=(Ed25519PrivateKey.generate(), None, account),
+                         daemon=True, name="key-random").start()
+
+    def _key_derived(self, key, weak, account: dict) -> None:
         """A key's end, in the worker's thread (or a random key's): placed —
         unless the database names another identity as this node's, which is
         the owner's question first (_ask_another) — then the node settles on
@@ -944,17 +1014,22 @@ class LauncherApp(ctk.CTk):
         d = node_identity._identity_dir()
         if node_identity.another_identity_at(self._get_local_db_dsn(),
                                              node_identity.public_hex(key)):
-            self.ui_call(lambda: self._ask_another(key, weak))
+            self.ui_call(lambda: self._ask_another(key, weak, account))
             return
-        node_identity.place_account_key(d, key, node_identity.read_account(d))
+        try:
+            node_identity.place_account_key(d, key, account)
+        except node_identity.AccountReplaced:
+            logger.info("The account was started over while its key was being made: the key is dropped")
+            return
         self.ui_call(self._key_placed)
 
-    def _ask_another(self, key, weak):
+    def _ask_another(self, key, weak, account: dict):
         """The key made is not the identity this node's database names: made
         on the owner's word (the records the lost one signed become another
         author's), or the account taken back — the identity notice offers
-        the ways in again."""
-        from desktop import node_identity
+        the ways in again. An account begun anew meanwhile (Settings &
+        Tools), or one that had a key before, stays, and the window says so."""
+        from desktop import node_identity, setup_words
         self._key_words = ""
         dialog = ctk.CTkToplevel(self)
         dialog.title("Another identity")
@@ -973,15 +1048,34 @@ class LauncherApp(ctk.CTk):
         btns = ctk.CTkFrame(dialog, fg_color="transparent")
         btns.pack(fill="x", padx=18, pady=(4, 14))
 
+        def stays(words: str):
+            body.configure(state="normal")
+            body.delete("1.0", "end")
+            body.insert("1.0", words)
+            body.configure(state="disabled")
+            for button in btns.winfo_children():
+                button.destroy()
+            ctk.CTkButton(btns, text="Close", width=140, command=dialog.destroy).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
         def again():
-            dialog.destroy()
-            (node_identity._identity_dir() / node_identity.ACCOUNT_FILENAME).unlink(missing_ok=True)
-            self._identity.check()
+            d = node_identity._identity_dir()
+            if node_identity.take_account_back(d, account["account_id"]):
+                dialog.destroy()
+                self._identity.check()
+                return
+            held = node_identity.read_account(d)
+            stays(setup_words.ANEW_HAD_KEY.format(username=account["username"])
+                  if held is not None and held["account_id"] == account["account_id"]
+                  else setup_words.ANEW_KEY_UNUSED)
 
         def make():
+            try:
+                node_identity.place_account_key(node_identity._identity_dir(), key, account)
+            except node_identity.AccountReplaced:
+                stays(setup_words.ANEW_KEY_UNUSED)
+                return
             dialog.destroy()
-            d = node_identity._identity_dir()
-            node_identity.place_account_key(d, key, node_identity.read_account(d))
             logger.warning("A new identity was made on the owner's word, over records the identity "
                            "of record signed")
             self._key_placed()
@@ -998,10 +1092,55 @@ class LauncherApp(ctk.CTk):
             self._progress_text.configure(text="")
         if not self._services_ready:
             return                     # the services' next start settles it
-        threading.Thread(target=self._tell_backend_key, daemon=True, name="key-born").start()
+        threading.Thread(target=self._tell_backend, daemon=True, name="key-born").start()
         self._identity.check()
 
-    def _tell_backend_key(self) -> None:
+    def begin_anew(self):
+        """The password of an account whose key was never made is lost ("Finish
+        your identity", Settings & Tools): another account in its place, at
+        this window — which is the machine itself, so no code is asked. The
+        database is read first: where its records name an identity, the form
+        brings that one back. Tk thread."""
+        import psycopg2
+
+        from desktop import node_identity, setup_words
+        from desktop.settings import AccountAnewDialog
+
+        def ask():
+            try:
+                named = node_identity.another_identity_at(self._get_local_db_dsn(), "")
+            except psycopg2.Error as e:
+                logger.error("The account was not started over, the database could not be read: %s", e)
+                words = f"This node's database could not be read: {str(e)[:160]}"
+                self.ui_call(lambda: self._progress_text.configure(text=words))
+                return
+            account = node_identity.read_account(node_identity._identity_dir())
+            if account is None:                    # "Another identity" took it back meanwhile
+                self.ui_call(lambda: self._progress_text.configure(text=setup_words.ANEW_TAKEN_BACK))
+                return
+            self.ui_call(lambda: AccountAnewDialog(self, account=account, named=named,
+                                                   ui_call=self.ui_call, on_begun=self._begun_anew))
+
+        threading.Thread(target=ask, daemon=True, name="account-anew").start()
+
+    def _begun_anew(self, account: dict, password: str):
+        """The new account is in the folder: the key being made for the one
+        before is let go, the backend hears that its browsers are signed out,
+        and the new one's key is made."""
+        self._birth.let_go()
+        self._key_asked = True
+        self._key_words = ""
+        self._progress_text.configure(text="")
+        if self._services_ready:
+            threading.Thread(target=self._tell_backend, daemon=True, name="account-anew-said").start()
+        if account["anonymous"]:
+            self._make_random_key(account)
+        else:
+            self.make_key(account, password)
+
+    def _tell_backend(self) -> None:
+        """The backend follows the identity folder as it is now: a key laid,
+        an account begun anew (device_auth._born_elsewhere)."""
         import psycopg2
         conn = psycopg2.connect(self._get_local_db_dsn(), connect_timeout=10)
         try:
@@ -1034,22 +1173,21 @@ class LauncherApp(ctk.CTk):
         from desktop import node_identity
         if self._node_down or self._birth.state() is not None:
             return
-        if node_identity.read_account(node_identity._identity_dir()).get("anonymous"):
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-            key = Ed25519PrivateKey.generate()
-            threading.Thread(target=self._key_derived, args=(key, None), daemon=True,
-                             name="key-random").start()
+        account = node_identity.read_account(node_identity._identity_dir())
+        if account.get("anonymous"):
+            self._make_random_key(account)
             return
         if not self._key_asked:
             self._key_asked = True
             self._ask_key_password()
 
     def _ask_key_password(self):
-        from desktop import node_identity
+        from desktop import node_identity, setup_words
         account = node_identity.read_account(node_identity._identity_dir())
         dialog = ctk.CTkToplevel(self)
         dialog.title("Finish your identity")
-        dialog.geometry("480x260")
+        anew = node_identity.key_never_existed(node_identity._identity_dir())
+        dialog.geometry("480x340" if anew else "480x260")
         dialog.resizable(False, False)
         dialog.transient(self)
         ctk.CTkLabel(dialog, wraplength=430, justify="left", text=(
@@ -1072,7 +1210,7 @@ class LauncherApp(ctk.CTk):
                 caption.configure(text="That is not this account's password.")
                 return
             dialog.destroy()
-            self.make_key(account["username"], password)
+            self.make_key(account, password)
 
         def finish():
             password = field.get()
@@ -1088,6 +1226,15 @@ class LauncherApp(ctk.CTk):
         go.pack(side="right", padx=4)
         ctk.CTkButton(btns, text="Later", width=100, command=dialog.destroy,
                       fg_color="transparent", border_width=1).pack(side="right", padx=4)
+        if anew:
+            def lost():
+                dialog.destroy()
+                self.begin_anew()
+
+            ctk.CTkLabel(dialog, wraplength=430, text_color="gray", font=ctk.CTkFont(size=12),
+                         text=setup_words.ANEW_LOST).pack(padx=20, pady=(2, 4))
+            ctk.CTkButton(dialog, text="Start over…", width=140, command=lost,
+                          fg_color="transparent", border_width=1).pack()
         field.bind("<Return>", lambda _e: finish())
         field.focus()
 
@@ -1216,9 +1363,6 @@ class LauncherApp(ctk.CTk):
                 node_id = get_node_id() or ""
 
                 sync_port = settled_port(self.config)
-                if sync_port != self.config["p2p"]["listen_port"]:
-                    # A spare drawn just now has no rule in Windows' firewall yet
-                    self.service_manager._open_firewall(progress)
                 with self._p2p_lifecycle:
                     if self._shutting_down:
                         return
@@ -1520,7 +1664,7 @@ class LauncherApp(ctk.CTk):
             on_merge=self._merge_life,
             subscribe_job=self._subscribe_job,
             identity_ops={"ui_call": self.ui_call, "another_identity": self._another_identity,
-                          "place": self._place_identity})
+                          "place": self._place_identity, "begin_anew": self.begin_anew})
 
     def _subscribe_job(self, cb):
         """`cb(kind, event)` on the Tk thread for every event of a running
@@ -1572,7 +1716,7 @@ class LauncherApp(ctk.CTk):
             dispatch({"phase": "error", "message": f"could not start: {e}"})
 
     def _create_backup(self):
-        """Settings & Tools › Backup & Restore › Create backup…: the CLI on the backend
+        """Settings & Tools › Backup & Restore › Create backup: the CLI on the backend
         interpreter, its events in the tab's row and on the progress line.
         The backend keeps serving — pg_dump reads a snapshot."""
         from desktop.backup_task import CliRun
@@ -1682,7 +1826,8 @@ class LauncherApp(ctk.CTk):
         the backup's — a backup of this node's identity, opened by the keys
         it holds. The database is renamed under whoever holds a connection
         to it, so everything that talks to it stops first — P2P, the backend
-        — and comes back on the restored database."""
+        — and comes back on the restored database. Beside another restore of
+        it, a console's, this one is refused with nothing stopped."""
         if any(run.running for run in self._jobs.values()):
             self._progress_text.configure(text=WAIT_FOR_JOB)
             return
@@ -1693,34 +1838,49 @@ class LauncherApp(ctk.CTk):
         def progress(msg):
             self.ui_call(lambda: self._progress_text.configure(text=msg))
 
+        def _refused(why):
+            self._set_status("error", "Restore failed")
+            self._progress_text.configure(text=why)
+            for btn in (self._btn_open, self._btn_scan):
+                btn.configure(state="normal" if self._services_ready else "disabled")
+            self._btn_settings.configure(state="normal")
+
         def _run():
             from desktop import node_backup
-            from desktop.restore import restore_launcher_node
-            if self.p2p_manager:
-                try:
-                    self.p2p_manager.stop()
-                except Exception as e:
-                    logger.debug(f"P2P stop error: {e}")
-                self.p2p_manager = None
-            self.service_manager.stop_backend()
-            failure = None
+            from desktop.restore import launcher_target, restore_launcher_node
             try:
-                result = restore_launcher_node(path, config=self.config, replace=True,
-                                               progress=progress)
-            except Exception as e:
-                logger.error(f"Restore failed: {e}", exc_info=True)
-                failure = node_backup.said_failure(e, "read", path)[:200]
-                self.ui_call(lambda: self._set_status("error", "Restore failed"))
-                self.ui_call(lambda: self._progress_text.configure(text=failure))
-            else:
-                who = manifest["node"]["username"]
-                note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
-                        + (" — the previous database is kept as sautium__previous"
-                           if result.get("previous") else ""))
-                logger.info(note)
-                self.ui_call(self._forget_unfinished_restore)
-                self.ui_call(lambda: self._progress_text.configure(text=note))
-                self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
+                place = node_backup.hold_restore(launcher_target(self.config))
+            except node_backup.FAILURES as e:
+                logger.error(f"Restore refused: {e}")
+                why = node_backup.said_failure(e, "read", path)[:200]
+                self.ui_call(lambda: _refused(why))
+                return
+            failure = None
+            with closing(place):
+                if self.p2p_manager:
+                    try:
+                        self.p2p_manager.stop()
+                    except Exception as e:
+                        logger.debug(f"P2P stop error: {e}")
+                    self.p2p_manager = None
+                self.service_manager.stop_backend()
+                try:
+                    result = restore_launcher_node(path, config=self.config, replace=True,
+                                                   progress=progress, place=place)
+                except Exception as e:
+                    logger.error(f"Restore failed: {e}", exc_info=True)
+                    failure = node_backup.said_failure(e, "read", path)[:200]
+                    self.ui_call(lambda: self._set_status("error", "Restore failed"))
+                    self.ui_call(lambda: self._progress_text.configure(text=failure))
+                else:
+                    who = manifest["node"]["username"]
+                    note = (f"Restored {who}'s node from {manifest['created_at'][:10]}"
+                            + (" — the previous database is kept as sautium__previous"
+                               if result.get("previous") else ""))
+                    logger.info(note)
+                    self.ui_call(self._forget_unfinished_restore)
+                    self.ui_call(lambda: self._progress_text.configure(text=note))
+                    self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
             if failure:
                 # Whatever the restart made of the window, the restore's own
@@ -2427,6 +2587,7 @@ def _run(one: OneLauncher, data_dir: Path) -> None:
     from desktop.icon import brand_windows
     brand_windows(data_dir)
 
+    gc.disable()        # LauncherApp._collect_garbage is the collector here
     app = LauncherApp(one)
     try:
         app.mainloop()

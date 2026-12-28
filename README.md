@@ -47,7 +47,7 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   OpenAI-compatible endpoints).
 - **Metadata enrichment** — Last.fm bios, tags, similar artists and genre
   descriptions in normalized tables (node-local: Last.fm's terms don't allow
-  redistributing its answers); ListenBrainz listening statistics from the
+  redistributing its answers); ListenBrainz listening statistics made from the
   public CC0 dump, whole on a dump node or as signed per-artist slices over
   P2P; an optional local MusicBrainz dump as the canonicalization spine;
   bio-derived classifiers (gender, vocalist). Idempotent and incremental.
@@ -179,8 +179,8 @@ itself (`docs/RELEASING.md` § The installers' checksums).
 The app detects the tier itself at every start (`docs/design/HARDWARE-TIERS.md`)
 — there is nothing to choose. Nano is chosen by the console setup of a Linux
 node from the machine it is born on (`./sautium setup --preset full` changes
-it). A tier decides what the node computes locally, never what it stores or
-plays.
+it, with the last step in More › This machine › AI models › Turn on). A tier
+decides what the node computes locally, never what it stores or plays.
 
 | Tier | Machine | What you get |
 |---|---|---|
@@ -214,7 +214,7 @@ line below says. What leaves, and where:
   looks up to answer them. It can read the catalogue, the paths of your files and folders, your listening history,
   the lyrics your node fetched, what Last.fm answered, your gear and your notes on it, HQPlayer's settings and
   measurements, and which tracks you auditioned. It cannot read a key, a password, a friend, a message or another
-  conversation. Nothing goes without a provider.
+  conversation. Nothing goes until you set up a provider: a sign-in, a key, or a service of your own.
   **AI canonization** sends what the matcher could not settle: an artist's name with some of his album and track
   titles, genres and one folder path below the library folder; an album's title, artist, year, folder paths below
   the library folder, and its tracks' titles and lengths. It is on by default with a Claude Code sign-in, off with
@@ -222,9 +222,10 @@ line below says. What leaves, and where:
   Anthropic key, and only while Claude Code is signed in.
   **A mix's name**: when a queue that is not one album, track or radio ends or is replaced, the artists and titles of up
   to 30 of its tracks go there, for the name in Listening history. It has no switch.
-  **Gear research** sends Anthropic (through Claude Code or an Anthropic key) the brand, model and kind of a device in
-  **More → My gear** that the catalogue does not know, and the web is searched for it; a headphone or an in-ear you add
-  as wanted goes together with each amplifier and player you own. It has no switch either.
+  **Gear research** sends Anthropic (through Claude Code or an Anthropic key, whichever provider you chose, or none) the
+  brand, model and kind of a device in **More → My gear** that the catalogue does not know, and the web is searched for
+  it; a headphone or an in-ear you add as wanted goes together with each amplifier and player you own. It has no switch
+  either.
 - **The public BitTorrent DHT** — nodes find each other through it. Whatever **P2P sharing** says, a node's address is
   announced there, until it finds that it cannot be reached, under the network's key and one derived from its invite
   code, so friends and peers find it, and anyone can look it up; under the key of each dump it holds only while it
@@ -267,6 +268,11 @@ line below says. What leaves, and where:
   is in that node's share — the level their counts leave it and, once the node has spent its share, the first
   day one of their 32 days ends that would give it more — and in an answer it kept: that the artist or tag was
   asked before, and on which day; never whose.
+  And the offline MusicBrainz catalogue, if you download it or leave its automatic update on (**More → Offline
+  databases**): the project's copy of it lies there, so that it takes minutes, not hours. The request carries nothing
+  of your node but the address it comes from, which is counted for a minute against misuse and kept nowhere; who
+  downloaded is not recorded. Where the copy cannot be had, your node asks MetaBrainz's own server, which sees your
+  address as any website does.
   Cloudflare processes it all as the maintainer's processor, also outside the EEA, under its
   data-processing addendum (the EU's standard contractual clauses and the Data Privacy Framework). Why: to
   serve Last.fm's data within Last.fm's limits under one key, and your plays because you connected your account.
@@ -285,7 +291,8 @@ line below says. What leaves, and where:
   Wikimedia Commons (artist photos: the node fetches the picture of an artist you look at, once; which
   artist has one it knows from a list it downloads whole, from this project's GitHub) and LRCLIB (the lyrics of
   each track you play, by its title, artist, album and length — of every track in your library once you switch
-  **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
+  **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz dump and the ListenBrainz listening
+  statistics, ready tables from this project's GitHub, are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
 - **Beyond your library** — music you do not own plays through the demo channel, YouTube, a Google service: one full
   listen a track, then it does not stream again. Opening the page of an album you do not own already searches YouTube

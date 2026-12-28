@@ -15,11 +15,17 @@ Tk keep running beside it, and the password never crosses a pipe; a stop of
 the process ends it, and the account file says so (no `pubkey`): the next
 sign-in, its password checked by the hash, starts it again.
 
+Nor can the one C call be stopped: a derivation whose account was begun anew
+(node_identity.begin_account_anew, since 2026-12-27) is let go (`let_go`) and
+runs to its end for nobody; the next one waits for that end — the thread's,
+joined — so two never hold the memory of two, and its estimate counts both.
+
 Its progress is one estimate said at the start and one event at its end —
 Argon2 has no callback in between, and a tick would be a timer: the page says
 the estimate and the start's time, once.
 """
 
+import contextlib
 import datetime
 import logging
 import threading
@@ -64,12 +70,27 @@ class Birth:
     def __init__(self):
         self._lock = threading.Lock()
         self._state: Optional[dict] = None
+        self._thread: Optional[threading.Thread] = None
+        # A run let go that may still be in its C call: the next one waits for it
+        self._left: Optional[threading.Thread] = None
+        self._call: Optional[tuple] = None           # the C call running now: (its end, its seconds)
+        # A state is said while it is still the state: a run let go never
+        # says its own over the next one's
+        self._saying = threading.Lock()
 
     def state(self) -> Optional[dict]:
         """The derivation running now ({"status": "deriving", "purpose",
         "username", "started_at", "expected_s"}), or None."""
         with self._lock:
             return dict(self._state) if self._state else None
+
+    def let_go(self) -> None:
+        """The account the running derivation is for is gone: its seed is
+        dropped at its end, nothing more is said of it, and another may
+        start."""
+        with self._lock:
+            if self._state is not None:
+                self._state, self._left = None, self._thread
 
     def start(self, username: str, password: str, *, purpose: str,
               done: Callable[[bytes], None], said: Callable[[dict], None],
@@ -80,30 +101,56 @@ class Birth:
         that thread at its end; `failed(error)` for a derivation that failed
         (logged). `slot`, held for the whole derivation: the memory bound the
         caller shares with its other Argon2 calls. False when one runs."""
-        with self._lock:
-            if self._state is not None:
-                return False
-            self._state = {"status": "deriving", "purpose": purpose, "username": username}
+        mine = {"status": "deriving", "purpose": purpose, "username": username}
+
+        def current() -> bool:
+            with self._lock:
+                return self._state is mine
+
+        def say(expected: float) -> None:
+            with self._saying:
+                with self._lock:
+                    if self._state is not mine:
+                        return
+                    mine.update(started_at=_now(), expected_s=round(expected))
+                    state = dict(mine)
+                logger.info("The account's key is being derived (%s, %s): about %d s",
+                            purpose, username, expected)
+                said(state)
+
+        def derived() -> Optional[bytes]:
+            takes = None
+            if left is not None:
+                if call is not None:
+                    # The same derivation on the same machine: its measure is this one's
+                    ends, takes = call
+                    say(max(0.0, ends - time.monotonic()) + takes)
+                left.join()
+                if not current():
+                    return None
+            with slot if slot is not None else contextlib.nullcontext():
+                if takes is None:
+                    takes = expected_seconds()
+                    say(takes)
+                    if not current():
+                        return None
+                t0 = time.monotonic()
+                with self._lock:
+                    self._call = (t0 + takes, takes)
+                try:
+                    seed = node_identity.derive_seed(username, password)
+                finally:
+                    with self._lock:
+                        self._call = None
+                logger.info("The account's key is derived (%s): %.0f s", purpose, time.monotonic() - t0)
+            return seed if current() else None
 
         def run():
             try:
-                if slot is not None:
-                    slot.acquire()
-                try:
-                    expected = expected_seconds()
-                    with self._lock:
-                        self._state.update(started_at=_now(), expected_s=round(expected))
-                        state = dict(self._state)
-                    logger.info("The account's key is being derived (%s, %s): about %d s",
-                                purpose, username, expected)
-                    said(state)
-                    t0 = time.monotonic()
-                    seed = node_identity.derive_seed(username, password)
-                    logger.info("The account's key is derived (%s): %.0f s", purpose,
-                                time.monotonic() - t0)
-                finally:
-                    if slot is not None:
-                        slot.release()
+                seed = derived()
+                if seed is None:
+                    logger.info("The account a key was being made for was started over: it is dropped")
+                    return
                 # The state stays "deriving" through the key's placement: a
                 # sign-in meanwhile must not take the account for one whose
                 # making stopped, and start a second derivation
@@ -111,12 +158,25 @@ class Birth:
             except BaseException as e:
                 logger.error("The account's key could not be made (%s): %s", purpose, e,
                              exc_info=True)
-                with self._lock:
-                    self._state = None
-                failed(e)
+                if self._over(mine):
+                    failed(e)
             else:
-                with self._lock:
-                    self._state = None
+                self._over(mine)
 
-        threading.Thread(target=run, name="identity-birth", daemon=True).start()
+        with self._lock:
+            if self._state is not None:
+                return False
+            left = self._left if self._left is not None and self._left.is_alive() else None
+            call = self._call if left is not None else None
+            self._state, self._left = mine, None
+            self._thread = threading.Thread(target=run, name="identity-birth", daemon=True)
+            self._thread.start()
         return True
+
+    def _over(self, mine: dict) -> bool:
+        """The run `mine` ended: its state goes, unless it was let go."""
+        with self._lock:
+            if self._state is not mine:
+                return False
+            self._state = None
+            return True

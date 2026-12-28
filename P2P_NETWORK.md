@@ -399,8 +399,22 @@ its first second as `account.json` beside the identity — its nickname, a
 sign-in hash (Argon2id t=8 over 128 MiB, a salt of its own: what a sign-in
 checks, never the key again) and a random id the device token is derived from
 — and its key is derived once in the background (`desktop/identity_birth`),
-its estimate said at the start and its end an event; P2P, the notary's seals
-and the email's code wait for it, nothing else does. `desktop/node_identity.
+its estimate said at the start and its end an event (the landing's own since
+2026-12-27: said by the identity worker alone, it was never heard with P2P off
+or no certificate service in reach); P2P, the notary's seals
+and the email's code wait for it, nothing else does. **While that key has
+never existed the account may be begun anew** (since 2026-12-27, B-702: a
+password lost in those minutes used to cost the node its library): nothing
+was signed by it and nobody in the network knows it, so another account takes
+its place at the setup code, or at the launcher's own window on the node the
+launcher makes the key of. `node_identity.key_never_existed` is the one
+definition, read from the folder at each ask: `account.json` with a null
+`pubkey` and no key file. `pubkey` is therefore written before the key is
+laid; a stop between the two leaves an account whose key was made, which its
+password makes again and nothing else replaces. The key is laid only beside
+the very account it was derived for; an account is replaced, or taken back,
+only while the definition holds, and only the one the request names; all
+under one lock. `desktop/node_identity.
 derive_seed` is the one derivation every road calls. An account made with no
 password (an empty field at any door — the Web UI's setup, the wizard, a
 change of identity — and the master's) has a random key, made at once: nothing would derive it again, and
@@ -1293,8 +1307,9 @@ them):
 **The launcher's ports.** A peer port the machine refuses at the start
 (another program holds it, Windows keeps its range back) has a spare: drawn
 once, kept beside it in the config (`p2p.spare_port`,
-`p2p_manager.settled_port`) and chosen before the firewall rule, the mapping,
-the DHT, the beacon and the chat name a port. The first stays the node's: the
+`p2p_manager.settled_port`) and chosen before the mapping, the DHT, the beacon
+and the chat name a port; Windows' firewall lets the program in, whatever its
+port (`desktop/windows_firewall.py`). The first stays the node's: the
 next start that finds it free is back on it, so a forward made by hand holds.
 What names the other one lapses by itself, and a peer is known by its key, not
 its port. The LAN
@@ -2225,7 +2240,7 @@ asked. Its own requests carry none and are answered as they were.
 room for the load (~42 GB: the 8.4 GB archive and ~26 GB of tables with half a
 year's growth, the link members' ~2.6 GB spool while it streams, a margin —
 `desktop/dump_sizes.py`, measured 2026-12-25;
-the ListenBrainz statistics are a second box, ~37 GB while they install):
+the ListenBrainz statistics are a second box, ~5 GB while they install):
 the case stated plainly (discographies beyond the
 shelf → streaming and recommendations; exact identity → search, radio,
 duplicates; canonization → what peers can exchange analysis about at all), the
@@ -2254,7 +2269,7 @@ already imported stay (`ON CONFLICT DO NOTHING`), only the url rows are new.
 Serving is gated on the whole wire table set (`local_dump_available`): a
 dump node whose dump predates the tables advertises no dump and answers
 `missing` until `download_and_load` adds them (the same version's archive when
-the mirror still has it, else the next full update), so a requester that
+the mirror or MetaBrainz's server still has it, else the next full update), so a requester that
 updates first simply keeps its names pending. A load's end and a dump's
 deletion serve or withdraw the dump on both runtimes at once (`NOTIFY
 sautium_mb_dump`, since 2026-12-01; the ListenBrainz family's
@@ -2469,7 +2484,13 @@ Track listening statistics left Last.fm (whose terms keep its answers on
 the node that asked) for the ListenBrainz statistics dump (CC0), and the
 layer is built like the MB family: a dump node (`backend/lb_dump_load.py`)
 serves, everyone else pulls per-artist slices. PROGRESS.md § "ListenBrainz
-replaces Last.fm track stats" has the loader; this is the protocol.
+replaces Last.fm track stats" has the loader; this is the protocol. A dump
+node's rows are the project's ready tables since 2026-12-27 (LB-READY-1), and
+its version is still the ListenBrainz dump's they were made from: equal rows
+whether a node summed them itself before or not. That version is never taken
+for a later one than MetaBrainz's newest (`published.newest`): a dump may leave
+the listing while an older one stays, and a node that comes after that would
+convict every node that holds the tables.
 
 - **Keyed by artist MBID, not name.** ListenBrainz speaks MBIDs, the
   requester already holds its artists' MBIDs (canon, carry, seed), and

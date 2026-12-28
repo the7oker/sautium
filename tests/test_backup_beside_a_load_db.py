@@ -308,23 +308,23 @@ def test_a_backup_that_begins_waits_for_a_change_of_place_before_its_snapshot(no
 RECORDING = "11111111-1111-4111-8111-111111111111"
 
 
-def _staged(node):
-    """ListenBrainz's archive read, its counts not made yet; and an older one's row in use."""
+def _filled(node):
+    """ListenBrainz's package read into its new tables; and an older one's row in use."""
     node.cur.execute("INSERT INTO lb_recording (recording_mbid, listen_count, user_count, artist_mbids, dump_version) "
                      "VALUES (%s, 1, 1, '{}', 'old')", (RECORDING,))
-    node.cur.execute("CREATE TABLE lb_stage_recording (recording_mbid uuid, listen_count bigint, artist_mbids uuid[])")
-    node.cur.execute("CREATE TABLE lb_stage_artist (artist_mbid uuid, listen_count bigint)")
-    node.cur.execute("INSERT INTO lb_stage_recording VALUES (%s, 7, '{}')", (RECORDING,))
+    for table in lb.TABLES:
+        node.cur.execute(f"CREATE TABLE {table}_new (LIKE {table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)")
+    node.cur.execute("INSERT INTO lb_recording_new (recording_mbid, listen_count, user_count, artist_mbids, dump_version) "
+                     "VALUES (%s, 7, 1, '{}', %s)", (RECORDING, VERSION))
 
 
 def _listenbrainz():
     with db_pool.get_conn() as conn:
-        lb._aggregate(conn, VERSION, lb._noop)
-    lb._mark_loaded(VERSION)
+        lb._put_in_use(conn, VERSION, lb._noop)
 
 
 def test_both_databases_loads_wait_for_one_backup_and_nobody_for_them(node):
-    _staged(node)
+    _filled(node)
     node.stand_at = "dumping"
     backup = node.backup()
     loads = node.load(), Job(_listenbrainz)

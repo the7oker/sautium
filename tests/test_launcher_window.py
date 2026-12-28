@@ -6,9 +6,11 @@ system's word that a network changed, and the Quit button stays in the window.
 Needs customtkinter and a display (Xvfb on Linux), as test_wizard_layout does:
 the lab image has neither."""
 
+import gc
 import json
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -63,9 +65,11 @@ def _in_window(app, text):
                                         <= app.winfo_rooty() + app.winfo_height())
 
 
-def _draw(app, home, public=False, tailnet=None):
+def _draw(app, home, word="", tailnet=None):
+    """`word`: windows_firewall.player_word's of the network."""
     from desktop.home_network import Reach
-    app.launcher.home_network.reach = lambda: Reach(home, public)
+    app.launcher.home_network.reach = lambda: Reach(home, "Private")
+    app.service_manager.firewall_word = lambda network: word
     app.launcher.get_tailscale_ip = lambda: tailnet
     app._draw_pairing_qr(app.api_client.request_pairing_code(), app._reach())
     _settle(app)
@@ -88,7 +92,7 @@ def test_each_code_has_its_address_beneath_it_and_never_the_pairing_code(app):
 
 def test_a_public_network_is_said_under_the_code_and_goes_by_itself(app):
     _draw(app, HOME)
-    _draw(app, HOME, public=True)
+    _draw(app, HOME, "public")
     assert app.launcher.NETWORK_IS_PUBLIC in _texts(app) and f"http://{HOME}:18000" in _texts(app)
     _draw(app, HOME)
     assert app.launcher.NETWORK_IS_PUBLIC not in _texts(app)
@@ -103,11 +107,56 @@ def test_with_no_network_there_is_no_code_to_scan(app):
     assert list(app._qr_labels) == [HOME] and app.launcher.NO_NETWORK not in _texts(app)
 
 
-def test_quit_stays_in_the_window_with_every_word_said(app):
-    _draw(app, HOME, public=True, tailnet=TAILNET)
-    app._progress_text.configure(text="AI models not installed: see More › This machine in the app. " * 2)
+@pytest.mark.parametrize("word", ["", "cancelled", "blocked", "closed", "shut", "public", "public, open", "work"])
+def test_quit_stays_in_the_window_with_every_word_said(app, word):
+    _draw(app, HOME, word, tailnet=TAILNET)
+    app._progress_text.configure(text="AI models not installed: see More › This machine in the app. " * 3)
     _settle(app)
-    assert _in_window(app, "Quit")
+    words, button = app.launcher.FIREWALL_WORDS[word]
+    assert app.winfo_reqheight() <= app.winfo_height()           # nothing is squeezed: Tk takes it from the last
+    assert _in_window(app, "Quit") and app._network_words.winfo_ismapped() == bool(words)
+    assert app._network_button.winfo_ismapped() == bool(button) and (not button or _in_window(app, button))
+
+
+def test_the_window_has_a_button_where_our_rules_mend_it_and_nowhere_else(app):
+    from desktop.windows_firewall import MENDED_BY_OURS
+    assert {word for word, (_, button) in app.launcher.FIREWALL_WORDS.items() if button} == MENDED_BY_OURS
+
+
+def test_a_code_is_taken_when_the_firewalls_word_is_there_and_never_on_the_windows_thread(app, monkeypatch):
+    """The word waits for as long as Windows' prompt stands: the window would
+    freeze behind it, and a code taken before it was dead when it was drawn."""
+    asked, held = [], []
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(
+        start=lambda: held.append(target)))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    monkeypatch.setattr(app, "_reach", lambda: asked.append("the word") or ([(HOME, "In this network")], ("", "")))
+    monkeypatch.setattr(app.api_client, "request_pairing_code", lambda: asked.append("the code") or {})
+    app._refresh_pairing_qr()
+    [fetch] = held
+    assert asked == []
+    fetch()
+    assert asked == ["the word", "the code"] and list(app._qr_labels) == [HOME]
+
+
+def test_a_press_lets_devices_in_and_the_words_go_by_the_firewalls_own_change(app, monkeypatch):
+    _draw(app, HOME, "cancelled")
+    pressed, held = [], []
+    monkeypatch.setattr(app.launcher.threading, "Thread", lambda target, **kw: types.SimpleNamespace(
+        start=lambda: held.append(target)))
+    monkeypatch.setattr(app, "ui_call", lambda fn: fn())
+    said = ["", "Windows' firewall still says the same about Sautium."]
+    monkeypatch.setattr(app.service_manager, "let_devices_in", lambda: pressed.append(1) or said[len(pressed) - 1])
+    app._network_button.invoke()
+    app._network_button.invoke()                    # one prompt at a time
+    assert len(held) == 1 and pressed == []         # never on the window's own thread: a person answers it
+    held.pop()()
+    assert app._network_button.cget("state") == "normal" and app._progress_text.cget("text") == ""
+    app._network_button.invoke()
+    held.pop()()
+    assert app._progress_text.cget("text") == said[1]
+    _draw(app, HOME)
+    assert not app._network_button.winfo_ismapped() and not app._network_words.winfo_ismapped()
 
 
 def test_the_block_keeps_its_height_from_the_blank_code_to_the_node_down_panel(app):
@@ -129,10 +178,9 @@ def test_a_moved_network_draws_again_and_an_unmoved_one_asks_for_nothing(app):
     app.ui_call = lambda fn: fn()
     app._network_moved()
     assert drawn == []
-    from desktop.home_network import Reach
-    app.launcher.home_network.reach = lambda: Reach(HOME, True)
+    app.service_manager.firewall_word = lambda network: "public"
     app._network_moved()
-    assert drawn == [([(HOME, "In this network")], app.launcher.NETWORK_IS_PUBLIC)]
+    assert drawn == [([(HOME, "In this network")], (app.launcher.NETWORK_IS_PUBLIC, ""))]
     app._services_ready = False
     app._network_moved()
     assert len(drawn) == 1
@@ -268,3 +316,47 @@ def test_a_restore_looks_for_the_backup_where_this_node_puts_them(app, tmp_path,
     dialog._choose()
     dialog.destroy()
     assert asked == [str(tmp_path / "Sautium" / "backup")]
+
+
+class _Left(tkinter.StringVar):
+    """A closed window's variable, in a ring with it, as a dialog leaves one."""
+    ended_on: list = []
+
+    def __del__(self):
+        self.ended_on.append(threading.current_thread())
+        super().__del__()
+
+
+def test_what_a_closed_window_left_is_collected_on_the_tk_thread_alone(app, monkeypatch):
+    """A worker's collection met such a variable, whose __del__ waits for the
+    Tk thread, while the worker held the import lock and the Tk thread was
+    importing: neither went on (a Mac, 2026-12-27)."""
+    monkeypatch.setattr(_Left, "ended_on", [])
+    alive = []
+
+    def run(one=None):                       # the launcher's own start, without its files and signals
+        monkeypatch.setattr(app.launcher, "LauncherApp", lambda one: app)
+        monkeypatch.setattr(app, "mainloop", lambda: alive.append(gc.isenabled()))
+        app.launcher._run(one, app.launcher.Path(os.environ["XDG_DATA_HOME"]))
+
+    monkeypatch.setattr(app.launcher.logging, "basicConfig", lambda **kw: None)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    try:
+        run()
+        assert alive == [False]
+        gc.collect()
+        dialog = tkinter.Toplevel(app)
+        left = _Left(dialog)
+        left.window, dialog.left = dialog, left
+        dialog.destroy()
+        del left, dialog
+        worker = threading.Thread(target=lambda: [[] for _ in range(3 * gc.get_threshold()[0])].append(None))
+        worker.start()
+        worker.join(10)
+        rubbish = [[] for _ in range(3 * gc.get_threshold()[0])]
+        assert not worker.is_alive() and _Left.ended_on == []
+        app._drain_ui_queue()
+        assert _Left.ended_on == [threading.main_thread()] and rubbish
+        assert gc.get_count()[0] <= gc.get_threshold()[0]
+    finally:
+        gc.enable()

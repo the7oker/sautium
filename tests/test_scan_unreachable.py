@@ -703,7 +703,7 @@ def test_a_rescan_keeps_what_it_could_not_read_and_sets_aside_what_is_away(
     prune = state["result"]["prune"]
     assert (prune["pruned"], prune["kept_unread"], prune["away"]) == (1, 1, 1)
     assert state["progress"] == (
-        "Scan complete — 1 folder(s) could not be read; the prune keeps 1 file(s) there"
+        "Scan complete — 1 folder was not scanned: 1 is closed to Sautium; the prune keeps 1 file(s) there"
         " — 1 album cop(ies) set aside as away, their files not found"
         " — 1 missing file(s) wait for your answer")
     assert _away(cur) == ["C"]

@@ -179,7 +179,7 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
     assert "const [email, emailMore] = (emailRoad ? w.email_road : w.email) || [\"\", \"\"];" in AUTH
     assert 'said(say(email, emailMore, { warn: emailRoad, about: "the email" }))' in AUTH
     assert AUTH.index("That email does not look right") < AUTH.index(
-        "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
+        "let res = await window.Sautium.auth.createAccount(...given, keep, email, anew ? anewOf : \"\");")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH
     assert "takeFirstRunEmailGrant" not in SHELL
 
@@ -330,7 +330,9 @@ def test_add_a_device_shows_a_sign_in_link_made_as_it_opens_with_a_copy_per_link
     shown = out["shown"]
     assert shown["copies"] == coded and shown["urls"] == coded and shown["qrs"] == 2
     assert shown["labels"] == ["In this network", "From anywhere (Tailscale)"]
-    line = ("Scan this on the other device — it signs in at once. [It signs in one device, once, within 5 minutes; "
+    line = ("Scan this with the Camera app of the other device — it signs in at once. [On an iPhone, the code scanner in "
+            "Control Centre opens it in a window that goes away, and the code is used up. It signs in one device, once, "
+            "within 5 minutes; "
             "anyone who can read it in that time can sign in. The device must be on the same Wi-Fi — a VPN on it "
             "must allow local network access or be off — or, for the Tailscale address, have Tailscale on (a phone "
             "runs one VPN at a time).]")

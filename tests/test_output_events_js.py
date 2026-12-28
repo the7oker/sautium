@@ -182,8 +182,8 @@ def test_an_event_is_one_toast_that_stays_until_play():
                                ["player.other_app"], [], []]
     assert out["p"][1]["shown"][0] == {
         "key": "player.other_app", "kind": "info", "lasting": True, "taps": True, "buttons": ["Why?", "×"],
-        "title": "Another app took HQPlayer Desktop · study-pc",
-        "text": 'Play takes it back and resumes at <span class="num">3:02</span>.'}
+        "title": "Something else started playing on HQPlayer Desktop · study-pc",
+        "text": 'Play brings your queue back and resumes at <span class="num">3:02</span>.'}
 
 
 def test_a_toast_the_person_closed_stays_closed_and_its_words_follow_the_spot():
@@ -195,7 +195,7 @@ def test_a_toast_the_person_closed_stays_closed_and_its_words_follow_the_spot():
                            _st(TOOK), _st(TOOK, resume=moved)],
                 "moved": [_st(event_floor=10), _st(TOOK), _st(TOOK, resume=moved)]})
     assert _keys(out["closed"]) == [[], ["player.other_app"], [], [], [], []]
-    assert out["moved"][2]["shown"][0]["text"] == 'Play takes it back and resumes at <span class="num">3:20</span>.'
+    assert out["moved"][2]["shown"][0]["text"] == 'Play brings your queue back and resumes at <span class="num">3:20</span>.'
     assert out["moved"][2]["shown"][0]["buttons"] == ["Why?", "×"]
 
 
@@ -277,8 +277,8 @@ def test_a_takeover_stands_in_the_toast_again_once_the_refusal_over_it_ended():
                 "waited_then_refused": [start, _st(TOOK), {"toast": {"kind": "info", "key": "a", "title": "First"}},
                                         _st(REFUSED), _st(TOOK), {"pass": 5_000}]})
     assert [[t["title"] for t in step["shown"]] for step in out["stands"]] == [
-        [], ["Another app took HQPlayer Desktop · study-pc"], ["HQPlayer refused the other app's track"],
-        ["Another app took HQPlayer Desktop · study-pc"], ["Another app took HQPlayer Desktop · study-pc"], []]
+        [], ["Something else started playing on HQPlayer Desktop · study-pc"], ["HQPlayer refused the other app's track"],
+        ["Something else started playing on HQPlayer Desktop · study-pc"], ["Something else started playing on HQPlayer Desktop · study-pc"], []]
     assert out["stands"][3]["shown"][0]["buttons"] == ["Why?", "×"] and out["stands"][3]["shown"][0]["lasting"]
     assert out["stands"][4]["shown"][0]["text"].endswith('<span class="num">3:20</span>.')
     assert _keys(out["closed"]) == [[], ["player.other_app"], ["player.other_app"], [], [], [], []]
@@ -286,19 +286,19 @@ def test_a_takeover_stands_in_the_toast_again_once_the_refusal_over_it_ended():
     assert [[t["title"] for t in step["shown"]] for step in out["closed_before"]][4:] == [
         ["HQPlayer refused the other app's track"], [], [], []]
     assert [[t["title"] for t in step["shown"]] for step in out["reconnected"]] == [
-        []] + [["Another app took HQPlayer Desktop · study-pc"]] * 4 + [[]]
+        []] + [["Something else started playing on HQPlayer Desktop · study-pc"]] * 4 + [[]]
     for gone in ("second_takeover", "stopped_meanwhile", "refused_after_a_stop", "paused_then_taken"):
         assert _keys(out[gone]) == [[], ["player.other_app"], []], gone
     assert _keys(out["parked"])[3:5] == [["hqplayer.diagnosis"], ["hqplayer.diagnosis"]]
     assert [step["waiting"] for step in out["parked"]][3:5] == [["player.other_app"], ["player.other_app"]]
     assert [(t["title"], t["lasting"]) for t in out["parked"][6]["shown"]] == [
-        ("Another app took HQPlayer Desktop · study-pc", True)]
+        ("Something else started playing on HQPlayer Desktop · study-pc", True)]
     # behind news: redrawn as the takeover where it waits, and back in its turn
     assert _keys(out["waiting"])[3:] == [["a"], ["a"], ["player.other_app"]]
     assert out["waiting"][4]["waiting"] == ["player.other_app"]
-    assert out["waiting"][5]["shown"][0]["title"] == "Another app took HQPlayer Desktop · study-pc"
+    assert out["waiting"][5]["shown"][0]["title"] == "Something else started playing on HQPlayer Desktop · study-pc"
     assert [[t["title"] for t in step["shown"]] for step in out["waited_then_refused"]][3:] == [
-        ["First"], ["First"], ["Another app took HQPlayer Desktop · study-pc"]]
+        ["First"], ["First"], ["Something else started playing on HQPlayer Desktop · study-pc"]]
 
 
 def test_a_sound_card_that_went_is_the_output_unavailable_toast_until_play():
@@ -361,9 +361,11 @@ def test_each_event_says_what_happened_and_what_play_does_and_opens_its_sheet():
     assert out["refused:opened"] == [["attempt", 12]] and out["refused:said"] == [12]
     assert out["stopped:opened"] == [["attempt", 13]] and out["stopped:said"] == [13]
     (kind, sheet), = out["took:opened"]
-    assert kind == "sheet" and "Another app took HQPlayer Desktop · study-pc" in sheet
-    assert "Sautium sends HQPlayer Desktop · study-pc nothing while that app plays" in sheet
-    assert "Press Play to take HQPlayer Desktop · study-pc back" in sheet and out["took:said"] == []
+    assert kind == "sheet" and "Something else started playing on HQPlayer Desktop · study-pc" in sheet
+    # HQPlayer's own window is no other app: the person may have picked it there (B-655)
+    assert "from another app, or picked there by hand" in sheet
+    assert "Sautium sends HQPlayer Desktop · study-pc nothing while it plays" in sheet
+    assert "Press Play to bring your queue back" in sheet and out["took:said"] == []
     (kind, sheet), = out["paused:opened"]
     assert kind == "sheet" and "KANN &#60;ULTRA&#62; paused this track by itself" in sheet
     assert "<ULTRA>" not in sheet

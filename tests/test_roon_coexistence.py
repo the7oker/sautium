@@ -948,6 +948,29 @@ def test_the_radios_clear_while_roon_holds_hqplayer_is_the_queues_alone(fake, li
         roon.close()
 
 
+def test_a_radio_right_behind_the_tap_that_takes_hqplayer_back_keeps_its_track(fake, listens, monkeypatch):
+    """The person taps track 3 while Roon holds HQPlayer, then starts the
+    radio before that press began: the tapped track is the seed, and the
+    press hands HQPlayer the radio's queue."""
+    mgr, b, roon, spot = _roon_holds_the_spot(fake, monkeypatch)
+    begin, once = threading.Event(), b._press_once
+
+    def held(press):
+        begin.wait(20)
+        once(press)
+    monkeypatch.setattr(b, "_press_once", held)
+    try:
+        assert b.select(3, "track-3")
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
+        assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3"]
+        begin.set()
+        assert _wait(lambda: fake.state == PLAYING and fake.playlist == [MIRROR[2]], timeout=15), fake.playlist
+    finally:
+        begin.set()
+        b.shutdown()
+        roon.close()
+
+
 def test_a_seek_at_the_spot_moves_it_once_roon_stopped_as_at_any_stopped_spot(fake, listens, monkeypatch):
     """Roon's takeover left the spot, then Roon stopped: HQPlayer rests on
     Roon's entry, the spot stands — and a Seek moves it as at any stopped
@@ -2570,11 +2593,11 @@ def test_p7_the_refusal_of_roons_track_is_said_beside_the_spot_in_the_nodes_word
 
 
 def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, monkeypatch):
-    """The node removed the slot it played (a tail mirror, as any removal of
-    the playing slot leaves) and plays on; Roon takes over with a stream
-    HQPlayer refuses (F7): an entry of another controller's makes the
-    playlist drift, never a tail that holds — so Next there takes HQPlayer
-    back (L11), never only moves the spot."""
+    """HQPlayer holds an entry of its own before the one it plays (a tail
+    mirror); Roon takes over with a stream HQPlayer refuses (F7): an entry
+    of another controller's makes the playlist drift, never a tail that
+    holds — so Next there takes HQPlayer back (L11), never only moves the
+    spot."""
     fake.raw_streams = "uri"
     roon = FakeRoon(fake.port, fake.world.clock)
     mgr, b = _idle_node(fake, monkeypatch, n=4)
@@ -2582,7 +2605,10 @@ def test_f7_under_a_tail_mirror_is_another_controllers_playlist(fake, listens, m
         assert b.select(2)
         assert _wait(lambda: mgr._latest_status.get("track_index") == 2
                      and (mgr._latest_status.get("position") or 0) >= 3, timeout=10)
-        assert mgr.remove(2, "track-2") is True
+        with fake._lock:
+            fake.playlist.insert(1, "file:///E:/Music/X/09.flac")
+            fake.track += 1
+        b.lose_mirror("HQPlayer took 0 of 1 appended tracks")
         assert _wait(lambda: b._mirror == "tail", timeout=5), b._mirror
         fake.end_now()
         assert _wait(lambda: mgr._latest_status.get("track_id") == "track-3"
@@ -2766,6 +2792,12 @@ def _an_owed_add(fake, mgr, b, monkeypatch) -> threading.Event:
     return go
 
 
+def _stopped_by_him(mgr, b):
+    """The track that plays stays in the queue: stopped, every slot may go."""
+    assert b.stop()
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped", 10)
+
+
 @pytest.mark.parametrize("emptied", [False, True])
 def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, listens, monkeypatch, emptied):
     """P1's binding with no reconnect at all (review round 2 of the answers):
@@ -2781,6 +2813,7 @@ def test_p1_an_owed_add_answered_into_roons_playlist_sends_it_nothing(fake, list
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
         if emptied:
+            _stopped_by_him(mgr, b)
             while mgr.queue.snapshot():
                 assert mgr.remove(1)
         n = _mark(fake, roon)
@@ -2816,6 +2849,7 @@ def test_p1_an_owed_add_that_is_all_the_queue_holds_sends_roons_playlist_nothing
     mgr, b = _node_plays_slot_2(fake, monkeypatch)
     try:
         go = _an_owed_add(fake, mgr, b, monkeypatch)
+        _stopped_by_him(mgr, b)
         for _ in range(3):
             assert mgr.remove(1)
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-9"]
@@ -4974,6 +5008,24 @@ def test_p11_the_slot_play_loads_at_no_slot_follows_its_track_through_a_queue_ed
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index >= 1, seconds=10, what="a slot loaded")
     _observed("P11-edit", slot=n.last.queue_index, meta=("Track 2" in r.meta, "Track 9" in r.meta))
     assert "Track 2" in r.meta and n.last.queue_index == 2, "Play loaded the inserted track's slot"
+
+
+def test_p11_the_slot_play_loads_at_no_slot_removed_leaves_play_what_the_queue_has_there(tmp_path, proxy, renderers,
+                                                                                       nodes, quality):
+    """...and with its track gone from the queue too, the last one, Play loads
+    the last there is — its number lay past the queue's end, and Play did
+    nothing — while what sounds at no slot keeps its second and its length."""
+    r, n, q = _removed_tracks_uri_played_again(tmp_path, renderers, nodes, slot=2)
+    plays_until(r, lambda: n.last.extra.get("source") != "external" and n.last.state == "playing"
+                and n.last.queue_index == 0 and n.last.position >= 12, seconds=8, what="ours at no slot")
+    was = n.last
+    q.remove(2)
+    n.backend.queue_changed("remove")
+    assert n.last.state == "playing" and n.last.queue_index == 0
+    assert n.last.position >= was.position and n.last.length == was.length
+    assert n.backend.play()
+    plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1, seconds=10, what="a slot loaded")
+    assert "Track 1" in r.meta
 
 
 def test_b_another_nodes_stream_on_this_host_is_no_uri_of_ours(tmp_path, proxy, renderers, nodes, quality):

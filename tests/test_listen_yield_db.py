@@ -189,8 +189,9 @@ def _stops_in_between(stops, said) -> tuple:
     threads = []
 
     def then():
-        threads.append(threading.Thread(target=stops, daemon=True))
-        threads[0].start()
+        thread = threading.Thread(target=stops, daemon=True)
+        thread.start()
+        threads.append(thread)          # the test joins what it finds here
         assert _until(said)
     return then, threads
 

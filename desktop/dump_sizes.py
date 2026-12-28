@@ -4,8 +4,9 @@ and the Offline databases screen say the same numbers.
 
 Measured 2026-12-25, in GB of 10^9 bytes, on a node that holds both: the
 MusicBrainz dump of 2026-11-21, its archives of 2026-12-10, the ListenBrainz
-dump of 2026-11-01. A release measures them again once that date is older than
-three months (docs/RELEASING.md § Each release has the query). Standard library
+dump of 2026-11-01 (its package: 2026-12-27). A release measures them again
+once that date is older than three months (docs/RELEASING.md § Each release has
+the query). Standard library
 only: the installers are built without the backend's packages.
 """
 
@@ -76,12 +77,12 @@ MUSICBRAINZ = Dump(
 )
 
 LISTENBRAINZ = Dump(
-    archive=24.9,
+    archive=0.17,       # the ready tables (desktop/lb_tables.json)
     tables=0.95,
     twice=0.95,         # both are built whole beside the old ones
     parked=0.0,
-    # The staging tables 6 (5.0 measured, 2026-09-20), the old tables while
-    # the new are built 1, and the spare
-    working=9.0,
+    # The log 1 (0.74 measured at a launcher's stock settings, 2026-12-27;
+    # none under a compose file's wal_level=minimal), and the spare
+    working=3.0,
     spare=2.0,
 )

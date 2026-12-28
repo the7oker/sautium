@@ -80,9 +80,10 @@ def _archive(folder, version, archive):
                           "artist": "".join(_artist(n, version) for n in range(1, ROWS + 1))},
                "mbdump-derived": {"tag": "1\trock\t5\n"}}[archive]
     path = folder / f"{archive}-{version}.tar.bz2"
+    files = {"SCHEMA_SEQUENCE": f"{mb.SCHEMA_SEQUENCE}\n", **{f"mbdump/{name}": text for name, text in members.items()}}
     with tarfile.open(path, "w:bz2") as tar:
-        for name, text in members.items():
-            info = tarfile.TarInfo(f"mbdump/{name}")
+        for name, text in files.items():
+            info = tarfile.TarInfo(name)
             info.size = len(text.encode())
             tar.addfile(info, io.BytesIO(text.encode()))
     return path
@@ -332,7 +333,9 @@ def test_what_a_load_by_hand_loaded_meanwhile_is_not_loaded_again(node, job, mon
 @pytest.mark.parametrize("bad", ["a member missing", "a row short", "a broken stream", "no archive"])
 def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job, monkeypatch, bad):
     """Its checksum is the mirror's. Kept, it was the one each later Update and each start tried, a newer one or
-    none, and nothing but Delete ended that."""
+    none, and nothing but Delete ended that. Seen as it is looked at, before the first table changes place, it
+    leaves the older version whole; in its later rows, two versions."""
+    cut = bad == "a row short"
     path = Path(mb._dump_path("mbdump-derived", NEW))
     sums = node.publish(NEW)
     if bad == "a broken stream":
@@ -351,13 +354,15 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
     job.start()
     # Its bytes are the mirror's: it is given a second try, not this night's again
     assert _ended(job) and job.state["error"] and path.exists() and _failed(node, kept=True) == NEW
-    assert len(fetched) == 2 and _refused(node) is None and job.section()["cut"]
+    assert len(fetched) == 2 and _refused(node) is None and job.section()["cut"] is cut
     assert _night(node, job, "musicbrainz", after=4) == "refused" and not job.state["running"]
     assert _night(node, job, "musicbrainz", after=24) is True
     assert _ended(job) and job.state["error"] and not path.exists() and _refused(node) == NEW
-    assert mb.stats()["cut"] and node.indexes() == node.whole       # of two versions, and said so
+    assert mb.stats()["cut"] is cut and node.indexes() == node.whole
+    assert node.one("SELECT array_agg(DISTINCT right(name, 15)) FROM mb_area") == [NEW if cut else OLD]
     assert _night(node, job, "musicbrainz", after=48) == "refused"   # nor is it fetched anew each night
-    assert len(fetched) == 2 and not job.state["running"]
+    # With no load on record the mirror was asked for what the two archives lack, which is nothing
+    assert len(fetched) == (2 if cut else 4) and not job.state["running"]
 
     _mirror(monkeypatch, NEWER, node.publish(NEWER))
     job.start()
@@ -367,7 +372,9 @@ def test_a_bad_archive_is_removed_and_the_next_update_takes_the_newest(node, job
 
 @pytest.mark.parametrize("columns", [1, -1], ids=["a column more", "a column fewer"])
 def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypatch, columns):
-    """A column MusicBrainz added read as a bad archive: 8 GB fetched and thrown away with each version after it."""
+    """A column MusicBrainz added read as a bad archive: 8 GB fetched and thrown away with each version after it.
+    Here under the number of the schema we know, so nothing sees it before its table is copied
+    (tests/test_dump_cancel_db.py has the look at the columns)."""
     sums, fetched = node.publish(NEW), []
     path = Path(mb._dump_path("mbdump", NEW))
     with tarfile.open(path) as tar:
@@ -410,21 +417,34 @@ def test_a_schema_newer_than_ours_waits_for_a_newer_sautium(node, job, monkeypat
                                                    else "ADD COLUMN comment text"))
 
 
+def test_a_newer_one_loaded_meanwhile_is_not_loaded_over(node, monkeypatch):
+    """Another process of this database took MetaBrainz's newer one while this load waited for the lock."""
+    older = "20250101-000000"
+    assert older < OLD
+    _mirror(monkeypatch, older, node.publish(older))
+    monkeypatch.setattr(mb, "loaded_version", lambda: None)             # this one's own marker says nothing of it
+    mb.download_and_load()
+    assert node.one("SELECT value #>> '{}' FROM user_settings WHERE key = 'musicbrainz.db_version'") == OLD
+    assert not list(node.data.glob("*.tar.bz2"))
+
+
 def test_a_checksum_that_never_matches_is_not_fetched_each_night(node, job, monkeypatch):
-    """A file begun before may have been spoiled on this disk, so it is fetched whole once more."""
+    """A file begun before may have been spoiled on this disk, so it is fetched whole once more, and the last word is
+    MetaBrainz's own server's."""
     sums, fetched = node.publish(NEW), []
     core = Path(mb._dump_path("mbdump", NEW))
     whole = core.read_bytes()
     core.write_bytes(whole[:100])
     _mirror(monkeypatch, NEW, {**sums, "mbdump": "0" * 64})
-    monkeypatch.setattr(mb, "download_resumable",
-                        lambda url, path, *a, **k: (fetched.append(url), Path(path).write_bytes(whole)))
-    for refused in (None, NEW):
-        assert _refused(node) is None
-        job.start()
-        assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
-        assert _refused(node) == refused
-    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 2 and mb.loaded_version() == OLD
+
+    def fetch(url, path, *a, **k):
+        fetched.append((url.startswith(mb._MIRROR), bool(k.get("behind")), os.path.exists(path)))
+        Path(path).write_bytes(whole)
+    monkeypatch.setattr(mb, "download_resumable", fetch)
+    job.start()
+    assert _ended(job) and "checksum mismatch" in job.state["error"] and not core.exists()
+    assert fetched == [(True, True, True), (True, True, False), (False, False, False)] and _refused(node) == NEW
+    assert _night(node, job, "musicbrainz", after=24) == "refused" and len(fetched) == 3 and mb.loaded_version() == OLD
 
 
 @pytest.mark.parametrize("ends", ["kill -9 $$", "exit 1", "head -c 40 \"$1\"; exit 1"],

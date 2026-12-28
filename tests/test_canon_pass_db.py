@@ -872,6 +872,9 @@ def test_two_who_share_an_album_do_not_wake_each_other(node, monkeypatch):
         content.canonicalize_pending()
         cur.execute("INSERT INTO album_artists (album_id, artist_id, role) SELECT al.id, ar.id, 'primary' "
                     "FROM albums al, artists ar WHERE al.title = 'Joint' AND ar.name = 'Marlow'")
+        # and one of its songs is his too: an owned album's artists are its files' (occurrence._artists_of_files)
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) SELECT f.track_id, ar.id, 'primary' "
+                    "FROM media_files f, artists ar WHERE f.file_path LIKE '%/Joint/02.flac' AND ar.name = 'Marlow'")
         cur.execute("SELECT id::text FROM albums WHERE title = 'Skylark'")
         his = cur.fetchone()[0]
         real, run, asked, meanwhile = content._attach_to_group, positional.run, [], []

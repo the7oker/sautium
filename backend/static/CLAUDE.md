@@ -494,7 +494,8 @@ album (`covers/own-album`), drawn square inside the circle so that nobody
 takes it for his face; no payload names a cover for it. His name under it,
 and in every list of artists, is `artistNameHtml`'s (since 2026-12-25,
 LATIN-NAME-1): where the payload has a `latin` (`sql_queries.ARTIST_LATIN`)
-it stands after the name in brackets, dimmed, each in its own `<bdi>`; the
+it stands under the name on a tile and after it in the filter's list, smaller
+and dimmed, with no brackets (since 2026-12-27), each in its own `<bdi>`; the
 name gives up no room for it, and with none there is no empty place. On his
 own page it is a line under the name (`pageNameHtml`). Every `<img>` of a
 photo is built by `photoImg` (`data-photo` its artist). **A photo that is
@@ -832,8 +833,10 @@ and stop for the design session.
   **catches nothing it has no words for**: no `catch` that logs and goes on,
   none that repaints. One with words of its own for a silent node keeps
   them. A new word never says that nothing was done: an answer lost on its
-  way back looks the same (some older titles still do — "The benchmark did
-  not start", "Renderer not forgotten"). A change the page sends **by
+  way back looks the same. So the title over a lost answer names the thing
+  ("Benchmark", "Audio output") and the text is `unansweredChange(done)`: "It
+  may have … all the same" (since 2026-12-26; "The benchmark did not start"
+  and its like stand over a refusal alone). A change the page sends **by
   itself** catches its own, or it would speak with no tap. What was drawn
   ahead of the answer goes back:
   a switch through **`flipSwitch(el, key, write, …)`** (to what the node

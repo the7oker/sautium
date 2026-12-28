@@ -65,8 +65,11 @@ A. Outbound destinations. List every host the software can connect to, with
    the file that does it, what triggers the connection (always at start / a
    user action / an opt-in setting / only with a key the user supplies), and
    what data leaves the machine. Start with:
-     backend/mb_dump_load.py and backend/lb_dump_load.py (MusicBrainz and
-       ListenBrainz dump downloads — opt-in dump nodes),
+     backend/mb_dump_load.py and backend/lb_dump_load.py (MusicBrainz dump and
+       ListenBrainz statistics downloads — opt-in dump nodes; MusicBrainz's from
+       the project's mirror, the Cloudflare Worker in worker/mirror.js, checked
+       by backend/metabrainz_key.py; the statistics from the project's GitHub,
+       checked by the sum in desktop/lb_tables.json),
      backend/lrclib.py (lyrics), backend/lastfm.py,
        backend/lastfm_auth.py and backend/lastfm_history.py (the owner's
        Last.fm sign-in and the import of their own scrobble history),
@@ -282,6 +285,13 @@ and by design; the report should list them as matches, not discrepancies:
   caused, and Last.fm's catalogue answers for up to 30 days, tied to no
   node; never a session, a play or who asked for what. Workers Logs are off
   for it.
+- The **MusicBrainz mirror** (`worker/mirror.js`, the maintainer's, on
+  Cloudflare; since 2026-12-27) receives a plain GET for the dump's newest
+  version and its files, with no key, name or signature of the node. The
+  asking address is counted for a minute by Cloudflare's rate limit and kept
+  nowhere; Workers Logs are off for it (in force from its deploy). What it gives is not believed: the
+  checksums count under MetaBrainz's own signature alone, by the key pinned in
+  `backend/metabrainz_key.py`.
 - Support diagnostics are **on by default**, with the switch "Share
   diagnostics with support" in Settings; the reports are content-free events,
   and a bundle answers only a warrant the node received from the pinned

@@ -34,7 +34,7 @@ from hqplayer_client import STATUS_READINGS, format_time
 from play_stats import track_now_sql
 
 from playback import sessions, tracker
-from playback.base import PlaybackStatus, PlayerBackend, ReorderPlan, Spot, new_id
+from playback.base import PlaybackStatus, PlayerBackend, ReorderPlan, SlotPlays, Spot, new_id
 from playback.queue import CanonicalQueue, QueueItem, gone_prefixes, refused_prefixes, resolved_artwork
 from playback import substitute
 from playback.substitute import LEAD, Lane
@@ -219,6 +219,9 @@ class PlaybackManager:
         # before it moves the window with it. None: slot 1, where Play starts.
         self._anchor_item: Optional[QueueItem] = None
         self._anchor_slot = 1
+        # The track that sounds while the slot the latest status names waits
+        # for its stream (PlaybackStatus.sounding)
+        self._under: Optional[QueueItem] = None
         # The item the latest playing tick played: the end of the queue is
         # that item's queue's — a queue a person's Play put in its place
         # meanwhile holds it no more (B-283)
@@ -918,7 +921,7 @@ class PlaybackManager:
     def _window_anchor(self) -> int:
         """The slot the fetch lane's window counts from: the one the output
         plays or stands on — where it stood when that item left the queue
-        (a removal playing out) — else 1."""
+        (it plays out) — else 1."""
         item = self._anchor_item
         at = self.queue.index_of(item) if item is not None else None
         if at is None:
@@ -1593,6 +1596,7 @@ class PlaybackManager:
         moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
+        self._under = out.item if out is not None else None
         # A track the queue let go plays out at no slot: the window is where it stands
         self._maintain_preview_window(idx if s.out_after is None else s.out_after + 1,
                                       s.extra.get("start_slot") if out is None else sounds["track_index"])
@@ -2098,12 +2102,16 @@ class PlaybackManager:
                 return None
             self._read_ways_in(backend, items)
             if position == "next":
-                anchor = self._latest_status.get("track_index")
+                # Behind the track that plays, or the one a start on its way
+                # goes to: the status may still name the one before it
+                anchor = backend.start_slot() if backend else None
+                if anchor is None:
+                    anchor = self._latest_status.get("track_index")
                 anchor = anchor if (isinstance(anchor, int)
                                     and 1 <= anchor <= len(self.queue)) else None
                 out = self._latest_status.get("plays_out_after")
                 if anchor is None and isinstance(out, int) and 0 <= out <= len(self.queue):
-                    anchor = out            # right behind a removed track playing out
+                    anchor = out            # right behind a track let go of, playing out
                 run = self.queue.index_of(after) if after is not None else None
                 if run is not None:
                     anchor = run if anchor is None else max(anchor, run)
@@ -2135,11 +2143,16 @@ class PlaybackManager:
 
     def remove(self, index: int, track_id: Optional[str] = None) -> bool:
         """`track_id`, when given, is a precondition: the slot must still
-        hold that track, else nothing is removed and False comes back."""
+        hold that track, else nothing is removed and False comes back. The
+        track that plays stays (SlotPlays): judged here for every output, and
+        once more by one that reads its player as it removes (HQPlayer, which
+        may have moved on to the slot since its last status)."""
         with self._output_mutation(lambda: self._active) as backend:
             item = self.queue.item_at(index)
             if item is None or (track_id and item.track_id != track_id):
                 return False
+            if self._on_deck(item, backend):
+                raise SlotPlays()
             ok = backend.queue_remove(index) if backend else True
             if ok:
                 self.queue.remove(index)
@@ -2149,6 +2162,19 @@ class PlaybackManager:
                     self._emit_idle_status(slots_moved=True)
                 self._schedule_persist()
             return ok
+
+    def _on_deck(self, item: QueueItem, backend: Optional[PlayerBackend]) -> bool:
+        """Whether the output plays `item`, is paused on it or opens it: the
+        slot of its latest status — by the item it named, never its number,
+        which an edit since may have given another —, the track that sounds
+        while that slot waits for its stream, or the slot of a start the
+        status does not name yet (PlayerBackend.live_start)."""
+        status = self._latest_status
+        if (status.get("state") in _SOUNDING and status.get("track_index")
+                and (item is self._anchor_item or item is self._under)):
+            return True
+        starts = backend.live_start() if backend is not None else None
+        return starts is not None and item is self.queue.item_at(starts)
 
     def _emit_idle_status(self, *, slots_moved: bool = False, held: Optional[Spot] = None,
                           waiting: Optional[dict] = None) -> None:
@@ -2476,23 +2502,23 @@ class PlaybackManager:
             return step()
 
     def clear_for_radio(self, archive: Callable[[], None], station: Callable[[], None]) -> int:
-        """Radio start: clear everything after the playing slot (the seed
-        plays on). `archive` — the session rotation radio starts with — runs
-        in the output's own clear, before it (queue_clear_after_current): an
-        output that cannot be asked (busy, lent, gone) refuses before either.
-        `station`, the radio entry, makes the queue a station in the same
-        commit (_set_station). Returns the new generation
-        for the radio filler — the current one when the output did not
-        clear: mirror-first, the queue keeps the tail the player keeps, and
-        the radio follows it, history rotated. A play intent made while the
-        output clears is the output's to carry out once the queue stands
+        """Radio start: clear everything around the playing slot — the seed
+        plays on — or around the one a start on its way goes to: a queue edit
+        as any other, it takes no start back. `archive` — the session
+        rotation radio starts with — runs in the output's own clear, before
+        it (queue_clear_after_current): an output that cannot be asked (busy,
+        lent, gone) refuses before either. `station`, the radio entry, makes
+        the queue a station in the same commit (_set_station). Returns the
+        new generation for the radio filler — the current one when the output
+        did not clear: mirror-first, the queue keeps the tail the player
+        keeps, and the radio follows it, history rotated. A play intent made
+        while the output clears is the output's to carry out once the queue stands
         (PlayerBackend.mutation, queue_start). With no output attached — a
         queue that waits for its output — it is a queue edit, as an append
         is: around the deck's track, its second kept, nothing playing."""
         with self._output_mutation(self._attached) as backend:
             if backend is not None:
-                cleared = backend.queue_clear_after_current(archive)
-                at = self._latest_status.get("track_index")
+                cleared, at = backend.queue_clear_after_current(archive, self._latest_status.get("track_index"))
             else:
                 archive()
                 cleared, at, spot = True, self._last_slot if self._last_slot >= 1 else 1, self.spot()

@@ -191,8 +191,8 @@ class _Ring:
 @dataclass
 class Command:
     kind: str                        # play|pause|stop|select|seek|seed|slot_ready|volume|resync|stream_over|quit
-    index: Optional[int] = None      # select, seed: 1-based queue slot
-    item: Optional[QueueItem] = None  # seed: the slot's track
+    index: Optional[int] = None      # seed: 1-based queue slot
+    item: Optional[QueueItem] = None  # seed: the slot's track; select, slot_ready: the track meant
     seconds: Optional[float] = None  # seek target; seed, select: the second play starts at
     level: Optional[float] = None    # volume 0..100
     run: Optional[int] = None        # stream_over: the start of the stream that ended (Engine._run)
@@ -226,6 +226,9 @@ class Engine:
         # The start waits: the slot's stream is on its way
         # (playback.substitute); slot_ready sends it on.
         self._waits = False
+        # The track being opened: the status still names the one before it
+        # until this one sounds, or the start comes to nothing
+        self.opens: Optional[QueueItem] = None
         # The spot is of a playback its card ended, or whose card did not
         # open: what the status says of it besides — the event of a card that
         # went; nothing of a refusal, said as `error`.
@@ -360,7 +363,10 @@ class Engine:
             self._resume, self._waits, self._held = 0.0, False, None
             self._set_state("stopped")
         elif cmd.kind == "select":
-            self._start_at(cmd.index, seek_to=cmd.seconds or 0.0)
+            order = self._queue.snapshot()
+            slot = next((n for n, it in enumerate(order, 1) if it is cmd.item), None)
+            if slot is not None:        # removed since the press: there is nothing to start
+                self._start_at(slot, seek_to=cmd.seconds or 0.0, order=order)
         elif cmd.kind == "seek":
             self._seek(cmd.seconds or 0.0)
         elif cmd.kind == "seed":
@@ -371,13 +377,14 @@ class Engine:
         elif cmd.kind == "slot_ready":
             # The parked slot's stream landed, or it is unplayable here:
             # the start goes on — there, or past it
-            if self._waits and self._queue.index_of(self._current) == cmd.index:
-                self._start_at(cmd.index, seek_to=self._resume)
+            if self._waits and cmd.item is self._current:
+                self._start_again(self._resume)
         elif cmd.kind == "volume":
             self._volume = max(0.0, min(100.0, cmd.level))
             self._emit_status()
         elif cmd.kind == "resync":
             self._resync_index()
+            self._emit_status()     # by the slots as they are now, moved by this look or by one before it
         elif cmd.kind == "stream_over":
             if (cmd.run == self._run and self._state == "playing"
                     and self._ring is not None and not self._ring.ended):
@@ -385,20 +392,22 @@ class Engine:
 
     # -- pipeline ------------------------------------------------------------------
 
-    def _start_at(self, index: int, seek_to: float = 0.0) -> None:
-        """(Re)start playback from queue slot `index` (1-based). Skips
-        unplayable tracks forward, stopping loudly after the failure cap."""
+    def _start_at(self, index: int, seek_to: float = 0.0,
+                  order: Optional[list[QueueItem]] = None) -> None:
+        """(Re)start playback from queue slot `index` (1-based) of `order`,
+        the queue it was looked up in (None: as it is now). Skips unplayable
+        tracks forward, stopping loudly after the failure cap."""
         self._resume, self._waits, self._held = 0.0, False, None
         self._teardown_pipeline()
         walked, self._skipped = WalkedPast(), None
-        # The queue the slot is read in: one edited while the file is opened
-        # says so behind this start, and is followed from here
-        order = self._queue.snapshot()
+        # An edit since that look says so behind this start, and is followed
+        # from here
+        order = self._queue.snapshot() if order is None else order
         while True:
             if not 1 <= index <= len(order):
                 self._set_state("stopped")
                 return
-            item = order[index - 1]
+            self.opens = item = order[index - 1]
             if (item.opener() or {}).get("kind") == "pending":
                 # Its stream is on its way (playback.substitute): the start
                 # waits on the slot, slot_ready sends it on — walked past, an
@@ -437,6 +446,14 @@ class Engine:
             return
         self._resume = 0.0
         self._set_state("playing")
+
+    def _start_again(self, at: float) -> None:
+        """The current track started at that second, where it sits by now —
+        what took its place, from its top, where the queue let it go."""
+        order = self._follow()
+        slot = min(self._index, len(order))
+        stays = slot > 0 and order[slot - 1] is self._current
+        self._start_at(slot, seek_to=at if stays else 0.0, order=order)
 
     def _prefill_and_start(self) -> bool:
         """Block (player-loop only) until ~1 s of audio is buffered — or the
@@ -660,7 +677,7 @@ class Engine:
         at = self._position()
         if self._from_pause and self._ring.calls == self._calls_from:
             logger.info("the sound card went while paused (%s): opened again", how)
-            self._start_at(self._index, seek_to=at)
+            self._start_again(at)
             return
         logger.warning("the sound card is gone (%s): stopped at slot %d, %.1f s",
                        how, self._index, at)
@@ -703,7 +720,10 @@ class Engine:
         # for the ring to drain, then reopen at the new rate.
         if self._pending_switch is not None:
             if self._state == "playing" and drained:
-                self._start_at(self._pending_switch)
+                with self._queue.reading():         # an edit's word may still be behind
+                    self._renumber()
+                    order = self._queue.snapshot()
+                self._start_at(self._pending_switch, order=order)
             return
 
         if self._ring.closed and drained:
@@ -778,8 +798,7 @@ class Engine:
             self._emit_status()
             return
         was_playing = self._state == "playing"
-        index = self._index
-        self._start_at(index, seek_to=max(0.0, seconds))
+        self._start_again(max(0.0, seconds))
         if not was_playing and self._stream is not None:
             self._stop_stream()
             self._set_state("paused")
@@ -789,29 +808,26 @@ class Engine:
         identity (queue mutations move item refs, never copy them), decode
         again what follows it now where the ring holds another track, un-close
         a drained tail when new items were appended past it. If the current
-        item was removed, what took its slot plays where it was playing — or
-        playback stops at the queue end — and waits for the next play where it
-        was not."""
+        item was removed, what took its slot — the last slot, of the queue's
+        last track — plays where it was playing, and waits for the next play
+        where it was not."""
         if self._current is None:
             return
-        was = self._index
         self._renumber()
         if self._ring is not None:
             self._walk_boundaries()     # the card may have gone on since the last tick
         while True:
             located = self._queue.index_of(self._current)
             if located is None:
-                slot = min(self._index, len(self._queue))
                 if self._state == "playing":
-                    self._start_at(slot)
+                    self._start_again(0.0)
                 else:
+                    slot = min(self._index, len(self._queue))
                     self._teardown_pipeline()
                     self._on(slot, self._queue.item_at(slot))
                     self._set_state("stopped")
                 return
             self._index = located
-            if located != was:
-                self._emit_status()
             if self._ring is None:
                 return
             place = self._overtaken()
@@ -823,7 +839,6 @@ class Engine:
             # playing track, and the queue is looked at from there. Each look
             # is at a shorter list than the last, so there is a last one
             self._walk_boundaries(place)
-            was = self._index
         # End-of-queue reached but items were appended behind it (radio
         # refill, queue-tracks): reopen the tail while the stream is alive, a
         # paused one too: its Play goes on with what the ring holds.
@@ -833,8 +848,9 @@ class Engine:
                 if self._ring.reopen():
                     self._line_up_next()
                 elif self._state == "playing":
-                    # The stream ended before this tick saw it
-                    self._start_at(last + 1)
+                    # The stream ended before this tick saw it: started as one
+                    # at another rate is, by the loop's next look (_advance)
+                    self._pending_switch = last + 1
 
     def _on(self, index: int, item: Optional[QueueItem], at: float = 0.0,
             order: Optional[list[QueueItem]] = None) -> None:
@@ -846,13 +862,15 @@ class Engine:
         order = self._queue.snapshot() if order is None else order
         self._head, self._passed = order[:max(0, index - 1)], []
 
-    def _follow(self) -> None:
+    def _follow(self) -> list[QueueItem]:
         """`_index` where the current track sits now, sounding or held — one
-        the queue let go at the slot of what took its place."""
+        the queue let go at the slot of what took its place — in the queue it
+        gives back."""
         order = self._queue.snapshot()
         self._index = (next((n for n, it in enumerate(order, 1) if it is self._current), None)
                        or place_behind(self._head, order) + 1)
         self._head = order[:self._index - 1]
+        return order
 
     def _renumber(self) -> None:
         """Each track in the ring, the playing one first, at the slot it sits
@@ -949,6 +967,7 @@ class Engine:
         if error:
             logger.error("local playback: %s", error)
         self._emit_status()
+        self.opens = None
 
     def _emit_status(self) -> None:
         extra = {}
@@ -969,4 +988,5 @@ class Engine:
             queue_index=self._index if self._index >= 1 else 0,
             volume=self._volume,
             extra=extra,
+            item=self._current if self._index >= 1 else None,
         ))

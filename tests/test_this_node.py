@@ -788,6 +788,25 @@ CASES = {
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_profile_says_that_nothing_is_analysed_while_the_models_wait_for_their_switch():
+    """After `--preset full` the models are on the machine, off: "Nothing is
+    analysed here" read as what the node is for good (B-700)."""
+    driver = """
+    const settingsGroup = g => g.rows, machinePowerParts = () => ({ rows: '' }), machinePowerRows = () => '';
+    const hwProfileRow = () => '', _hwMachineLine = () => 'CPU only', escapeProfileHtml = s => String(s);
+    %s
+    console.log(JSON.stringify([['absent', true], ['off', true], ['on', false]].map(([models, nano]) =>
+      machineHardwareGroup({ models, nano }).replace(/<[^>]*>/g, ' ').replace(/ +/g, ' ').trim())));
+    """ % _block("function machineHardwareGroup(hw, sync, host, floor) {")
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert [line.partition("CPU only. ")[2] for line in json.loads(proc.stdout)] == [
+        "Nothing is analysed here: sound features arrive from other Sautium nodes.",
+        "Nothing is analysed here while the AI models are off: sound features arrive from other Sautium nodes.",
+        "Scales analysis, model pre-warm and background load."]
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_the_blocks_rows_say_each_state_in_its_words():
     fns = "\n".join([_block("const hwInstalling = ", ";\n"),
                      *(_block(head) for head in (
@@ -844,8 +863,9 @@ def test_the_blocks_rows_say_each_state_in_its_words():
             "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "
             "from other Sautium nodes, and nothing is missing from your library. To analyse music on this "
             "machine instead, run on it: ./sautium setup --preset full in the folder Sautium was installed in "
-            "(it downloads about 10 GB, and needs "
-            "25 GB of free disk and 8 GB of memory to work well)."),
+            "(it downloads about 1 GB, and needs "
+            "25 GB of free disk and 8 GB of memory to work well). Then turn the models on here: they download "
+            "about 4 GB more."),
         "absent on a machine": "AI models Not available: no AI models exist for this machine.",
         "absent in a hand-set image": HAND_SET_ABSENT,
         "absent in a hand-set image born Nano": HAND_SET_ABSENT,
@@ -944,18 +964,18 @@ const fetch = url => {
 };
 const log = console.log;
 console.warn = () => {};
-const row = { hidden: false };
+const row = { dimmed: false, classList: { toggle: (name, on) => { if (name !== 'is-not-here') throw new Error(name); row.dimmed = on; } } };
 const drawer = { el: { querySelector: sel => {
     if (sel !== '[data-go="more/databases"]') throw new Error(sel); return row; } },
   %(method)s };
 (async () => {
   const seen = [];
-  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the drawer's build
-  await drawer._syncDatabasesTile(false); seen.push([row.hidden, asked]);   // the answer shared
+  await drawer._syncDatabasesTile(false); seen.push([row.dimmed, asked]);   // the drawer's build
+  await drawer._syncDatabasesTile(false); seen.push([row.dimmed, asked]);   // the answer shared
   for (let i = 1; i < answers.length; i++) {                                // each open asks again
     const painted = drawer._syncDatabasesTile(true);
-    const before = row.hidden;                                            // drawn from the answer held
-    await painted; seen.push([before, row.hidden, asked]);
+    const before = row.dimmed;                                            // drawn from the answer held
+    await painted; seen.push([before, row.dimmed, asked]);
   }
   log(JSON.stringify(seen));
 })();
@@ -963,9 +983,9 @@ const drawer = { el: { querySelector: sel => {
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
-def test_the_more_list_draws_offline_databases_only_where_the_node_offers_them():
-    """A machine too small for them and holding none has no "Offline
-    databases" tile; one that holds one, and every other machine, has it. Read
+def test_the_more_list_dims_offline_databases_where_the_node_does_not_offer_them():
+    """On a machine too small for them and holding none the "Offline databases"
+    tile is dimmed; on one that holds one, and every other machine, it is not. Read
     from the databases' own answer: once at the drawer's build, shared, and
     again at each open — drawn at once from the answer the page holds, so the
     tile does not blink."""
@@ -1053,9 +1073,10 @@ def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
     node has them (desktop/dump_sizes.py): the page kept its own, 21 GB kept
     where the tables took 26."""
     fns = (_block("function fmtCompact(n) {") + _block("const DUMP_FAMILIES = {", "\n  };\n")
-           + _block("function _dumpFailed(d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
+           + _block("function _dumpFailed(d) {") + _block("function _dumpCancelHTML(family, update) {")
+           + _block("function _dumpStopped(copy, d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
     d = {"loaded": False, "cut": False, "catalogue": {}, "update": {}}
-    lb = {"archive_gb": 25, "kept_gb": 1, "needs_gb": 37, "update_gb": 37, "catalogue": None}
+    lb = {"archive_gb": 0.2, "kept_gb": 1, "needs_gb": 5, "update_gb": 5, "catalogue": None}
     stubs = "const escapeProfileHtml = s => s, fmtNum = String, fmtBytes = String, _dumpCheckHTML = () => '';\n"
     out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify([_dumpBlockHTML('mb', %s), "
                           "_dumpBlockHTML('lb', %s)]));" % (json.dumps({**d, "size": DUMP_SIZE}),
@@ -1066,7 +1087,7 @@ def test_a_databases_row_says_the_nodes_own_numbers_before_it_is_downloaded():
     assert ("Puts <b>4.7M albums</b> and <b>41M recordings</b> by <b>3M artists</b> next to your library" in mb)
     assert ("Optional · ~26 GB in the database once loaded. Needs ~42 GB free while it installs: the ~8.4 GB archive is "
             "deleted afterwards. A later update needs ~21 GB free while it runs." in mb)
-    assert ("Optional · ~1 GB in the database once loaded. Needs ~37 GB free while it installs: the ~25 GB archive is "
+    assert ("Optional · ~1 GB in the database once loaded. Needs ~5 GB free while it installs: the ~0.2 GB download is "
             "deleted afterwards." in stats)
 
 
@@ -1099,7 +1120,8 @@ def test_a_databases_row_says_a_load_that_was_cut():
     """H5 of PRECHECK-1: an update the computer's end cut left the row at
     "loaded", its old version and no word."""
     fns = (_block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpFailed(d) {")
-           + _block("function fmtBytes(n) {") + _block("function _dumpBlockHTML(family, d, w) {"))
+           + _block("function fmtBytes(n) {") + _block("function _dumpCancelHTML(family, update) {")
+           + _block("function _dumpStopped(copy, d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
     run = {"running": True, "progress": "Loading database… 12%", "pct": 12}
     cases = [{"loaded": True, "cut": False, "update": {}},
              {"loaded": True, "cut": False, "update": {**run, "finishes_cut": True}},
@@ -1129,6 +1151,52 @@ def test_a_databases_row_says_a_load_that_was_cut():
     # MusicBrainz changed its schema: nothing failed, and no Update would finish it
     assert newer.count("The newest one needs a newer Sautium.") == 1
     assert "Failed" not in newer and "cut short" not in newer
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_databases_row_says_what_a_cancel_left_and_what_goes_on_from_it():
+    """B-667. Of the tables it is said as they are: MusicBrainz's change place one by one, the statistics at once."""
+    fns = (_block("const DUMP_FAMILIES = {", "\n  };\n") + _block("function _dumpFailed(d) {")
+           + _block("function _dumpCheckHTML(d, w) {") + _block("function _dumpCancelHTML(family, update) {")
+           + _block("function _dumpStopped(copy, d) {") + _block("function _dumpBlockHTML(family, d, w) {"))
+    part = {"stopped": True, "kept_bytes": 26, "cut_bytes": 31}
+    held, begun = {"loaded": True, "cut": False}, {"loaded": True, "cut": True, "load_cut": True}
+    cases = [("mb", {**part, "cut": True}), ("mb", {**part, "cut": True, "load_cut": True}),
+             ("mb", {**part, "kept_bytes": 0, "cut_bytes": None}),
+             ("mb", {**part, **held, "auto_update": True, "missing_tables": ["mb_url"]}), ("mb", {**part, **begun}), ("lb", {**part, **begun}),
+             ("mb", {"cut": True, "kept_bytes": 26, "cut_bytes": 26}), ("lb", {**held, "kept_bytes": 26}),
+             ("mb", {**held, "kept_bytes": 0}), ("lb", {**part, "cut": True, "load_cut": True})]
+    cases = [(family, {"size": DUMP_SIZE, "catalogue": {}, "update": {}, **d}) for family, d in cases]
+    stubs = ("const escapeProfileHtml = s => s, fmtNum = String, fmtCompact = String, fmtBytes = n => n + ' GB', "
+             "fmtRelative = String;\n")
+    out = subprocess.run([NODE, "-e", stubs + fns + "console.log(JSON.stringify(%s.map(([f, d]) => _dumpBlockHTML(f, d, "
+                          "{ next_check_at: 1 }))));" % json.dumps(cases)], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    first, loading, nothing, update, mb, lb, cut, beside, whole, sent = json.loads(out.stdout)
+
+    def buttons(html):
+        return re.findall(r'data-action="\w+-(update|kept-delete|delete)">([^<]+)<', html)
+    assert ("You stopped the download. 26 GB is kept: Download goes on from there, or starts again if another "
+            "version is offered by then." in first)
+    assert "Stopped · 31 GB on the disk" in first
+    # nothing of the catalogue is here, and what peers' slices brought is not theirs to delete by this
+    assert buttons(first) == buttons(cut) == [("update", "Download"), ("kept-delete", "Delete download")]
+    assert "You stopped the loading. Download finishes it." in loading
+    assert buttons(loading) == [("update", "Download"), ("delete", "Delete catalogue")]
+    # the statistics that stand before their first load's end came from other nodes: this deletes none of them
+    assert "You stopped the loading. Download finishes it." in sent
+    assert buttons(sent) == [("update", "Download"), ("kept-delete", "Delete download")]
+    assert "You stopped the download. Download starts it again." in nothing and "Not downloaded" in nothing
+    assert buttons(nothing) == [("update", "Download")]
+    assert "26 GB is kept: Update goes on from there, or starts again if another version is offered by then." in update
+    # nothing says that the night will do what they stopped
+    assert "waits until you press Update" in update and "tonight" not in update and "Update fetches them" in update
+    assert ("You stopped the loading. Part of the catalogue may still be the older version. Update finishes it." in mb
+            and "You stopped the loading. The older statistics are still in use. Update finishes it." in lb)
+    for html, delete in ((update, "Delete catalogue"), (beside, "Delete statistics")):
+        assert buttons(html) == [("kept-delete", "Delete"), ("update", "Update"), ("delete", delete)]
+        assert "Kept download</span>" in html and ">26 GB · <" in html
+    assert "Kept download" not in whole and not any("cut short" in html for html in (first, loading, mb, lb))
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")

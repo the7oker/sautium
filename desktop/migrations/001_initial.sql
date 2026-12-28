@@ -1173,7 +1173,7 @@ CREATE TABLE IF NOT EXISTS album_variants (
     -- created_at: inside a long scan that runs in walk order.
     entered_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- A local copy whose files a Rescan found none of (a folder moved out, a
-    -- drive or a nested mount gone): set at that Rescan, NULL again when any
+    -- drive or a nested mount gone): that walk's beginning, NULL again when any
     -- walk sees one of its files. Its media_files rows stay — the tracklist,
     -- the analysis link and the album with its own rows — and nothing reads
     -- its bytes while it is away. Only the owner's confirmed removal deletes
@@ -1422,8 +1422,11 @@ CREATE TABLE IF NOT EXISTS library_pictures (
 -- UTF-8 is written //xE9 (no path holds //). `since`: the scan that put it
 -- here, one instant for all it put. Local only: the owner's file names —
 -- never synced, shared or seeded, nor in his backup (a scan makes it again).
+-- `folder_*`: a folder no scan went into, `folder` its parent and `name` its
+-- own (since 2026-12-27); the enum's order is the page's.
 DO $$ BEGIN
-    CREATE TYPE left_out_reason AS ENUM ('no_title', 'no_artist', 'too_long', 'unreadable', 'sheet',
+    CREATE TYPE left_out_reason AS ENUM ('folder_closed', 'folder_gone', 'folder_failed', 'folder_link',
+                                         'no_title', 'no_artist', 'too_long', 'unreadable', 'sheet',
                                          'sheet_empty', 'format', 'name', 'failed');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE TABLE IF NOT EXISTS library_left_out (
@@ -1557,8 +1560,8 @@ CREATE TABLE IF NOT EXISTS media_files (
     unread unread_reason,
     unread_rev SMALLINT,
     -- A file of a copy that still has others, not found where its folder was
-    -- walked (renamed by a tagger, deleted by hand): set at that walk, NULL
-    -- again when one meets it. A copy none of whose files is found is away
+    -- walked (renamed by a tagger, deleted by hand): that walk's beginning,
+    -- NULL again when one meets it. A copy none of whose files is found is away
     -- itself (album_variants.absent_since). The row stays, as an away copy's
     -- do, until the owner's confirmed removal (UNREAD-FILES-1, 2026-12-26).
     absent_since TIMESTAMPTZ,

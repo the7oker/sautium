@@ -625,6 +625,21 @@ from the sketch above, each for a reason found while building:
   apply_migrations` before the swap; a dump from **newer** code (an
   unknown `NNN_*.sql`, or a higher `identity_rule_v*`) is refused with
   "update first".
+- **One restore of a database at a time (since 2026-12-26, DATA-LOWS-2,
+  B-634).** Two fill one copy, and a second's first act was to drop it, so
+  the first one failed; begun amid the first one's swap it did all its work
+  and failed on the name. A restore holds its place by the session it does
+  its maintenance in (`node_backup.hold_restore`: an advisory lock named by
+  the database, asked for and never waited for), so a second one, whichever
+  way it began, is refused at once with nothing touched, and one that was
+  killed leaves none. The launcher's window asks for the place before it
+  stops P2P and the backend: a restore refused there, by another one's place,
+  by a server that is away or by its password, leaves the node running. A
+  set-up that failed takes the place before it stops the server
+  (`desktop/restore.stop_server`), so it never stops one that another restore
+  works on. What
+  the server says at a restore's first sessions is said in the program's
+  words since the same day (`PgTarget.reach`, B-596); its own go to the log.
 - **No identity move (since 2026-11-26).** A restore never changes the
   node's identity: `write_identity` writes only from a backup of the
   node's live key, only what its folder lacks — this key's certificate and
@@ -642,9 +657,10 @@ from the sketch above, each for a reason found while building:
   its outcome says so (the CLI prints it, the launcher shows it):
   - **The dumps.** Each dump's completion marker (`musicbrainz.db_version`,
     `listenbrainz.db_version`) is removed, the record of a load that was
-    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, and the
+    under way (`node_backup.DUMP_LOADING`) — its tables never ride —, the
     version whose archive was no good on that machine
-    (`node_backup.DUMP_REFUSED`), with
+    (`node_backup.DUMP_REFUSED`) and the word that a person stopped a download
+    there (`node_backup.DUMP_STOPPED`, since 2026-12-26), with
     "the MusicBrainz dump was not in the backup; load it again here"
     (ListenBrainz alike). A marker left over empty tables would read every
     canonized artist as covered the moment one slice landed. A node that
@@ -703,7 +719,7 @@ from the sketch above, each for a reason found while building:
   its snapshot, and a load's next table waits with it. A backup a
   person starts runs at once, beside the music (the owner's decision of
   2026-12-01, B-214): `backup create --now` — the Web UI's "Back up now"
-  and the launcher's "Create backup…" pass it, a hand-run CLI says it, and
+  and the launcher's "Create backup" pass it, a hand-run CLI says it, and
   the line a paused run prints names it; with no flag, the weekly task's
   contract, it waits. A person's backup that comes while the weekly one
   waits takes its place (the design session's answer, 2026-12-01, B-244):
@@ -752,7 +768,7 @@ from the sketch above, each for a reason found while building:
   the file lands, so the Settings › Library card and `/api/settings/backup*`
   were removed. (Since 2026-11-19 the Web UI makes one again — "Back up now",
   `backend/backup_job.py`, the file kept on the node and no route serving
-  it; since 2026-11-26 with no password and no step-up.) The launcher's Settings & Tools › Backup & Restore › "Create backup…" runs
+  it; since 2026-11-26 with no password and no step-up.) The launcher's Settings & Tools › Backup & Restore › "Create backup" runs
   the very CLI a Docker node's weekly task runs (`desktop/backup_task.py`
   spawns `python -m backup create --now --progress-json --cancel-on-stdin` — no
   password since 2026-11-26 — on the backend interpreter with
@@ -808,7 +824,7 @@ from the sketch above, each for a reason found while building:
   another machine. A node whose key is still being made, or that has no
   identity, refuses with words that say so (`node_backup.live_seed`).
 
-Entry points: launcher Settings & Tools › Backup & Restore › "Create backup…" and
+Entry points: launcher Settings & Tools › Backup & Restore › "Create backup" and
 "Restore from backup…", the wizard's identity step ("Restore from a
 backup…", the restore runs after `full_init`); `python -m backup
 create|inspect|restore|selftest` in the container (`docker compose run
@@ -841,7 +857,7 @@ launcher helpers); the database half is `python -m backup selftest`.
   seed from `p2p_identity.load_signing_key` (no password since 2026-11-26), the playback signal
   (`PlaybackSignal` held by the backend, `PlaybackHold` waited on by the
   job), `--progress-json` / `--cancel-on-stdin` for the launcher.
-- `desktop/backup_task.py` — the launcher's "Create backup…", "Merge from
+- `desktop/backup_task.py` — the launcher's "Create backup", "Merge from
   backup…", "Export enrichment…", "Import enrichment…": runs that CLI on
   the backend interpreter with `service_manager.backend_env()`, streams its
   events into the action's row, cancels via stdin; `latest_backup()` for
@@ -851,7 +867,7 @@ launcher helpers); the database half is `python -m backup selftest`.
   Settings & Tools › Backup & Restore and the wizard; `desktop/launcher.py` stops and
   restarts the services around it.
 - `desktop/settings.py` — the Settings & Tools dialog: General (ports) and
-  Backup & Restore (node backup status line, "Create backup…" / "Cancel
+  Backup & Restore (node backup status line, "Create backup" / "Cancel
   backup", "Restore from backup…"; "Merge from backup…"; the share export /
   import; "Export identity…" / "Import identity…", the identity file of
   `desktop/identity_file.py` since 2026-11-26), `ExportDialog`, `IdentityExportDialog`, `IdentityImportDialog`.

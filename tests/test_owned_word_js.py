@@ -448,6 +448,11 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
   const shelves = home => [...home.root.querySelectorAll('.home-section')].filter(s => !s.hidden)
     .map(s => s.querySelector('.home-section-title').textContent);
   const reached = p => p.win.dispatchEvent({ type: 'sautium:reached' });
+  // the shelf the card stands under
+  const whyAfter = home => {
+    const at = [...home.root.children[0].children], i = at.findIndex(el => el.className === 'home-why');
+    return i > 1 ? at[i - 1].querySelector('.home-section-title').textContent : null;
+  };
   {
     const p = page();
     const home = homeOn(p);
@@ -473,13 +478,53 @@ const phantoms = (rec = true) => ({ shown: { favourite_artists: true, recommenda
     p.answers[WHY] = { own: 'reading', curated: 'loading' };
     p.wake(); await settle();
     out.both = cards(home);
-    // they are in: the shelves they fill ask again, and the words go
+    // they are in: the shelves they fill ask again, and his own music's words stay under them
     p.asked.splice(0);
     p.answers[WHY] = { own: 'reading', curated: 'here' };
     p.answers[FAV] = { artists: [{ id: 'seed-artist' }] };
     p.answers[REC] = { albums: [{ id: 'seed-album' }] };
     p.win.dispatchEvent({ type: 'sautium:notices-changed' }); await settle();
     out.landed = { asked: p.asked.splice(0).sort(), cards: cards(home), shelves: shelves(home), follows: p.wakes.size };
+  }
+  // -- the curated albums alone on a node with no music of its own (B-703): called what they are, with
+  //    the way to his music, until something of his own is on a shelf
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    Object.assign(p.answers, { [FAV]: { artists: [{ id: 'seed-artist' }] }, [REC]: { albums: [{ id: 'seed-album' }] },
+                               [WHY]: { own: 'none', curated: 'here' } });
+    p.handlers.owned({ key: 'run.1' });
+    let last;
+    p.gates[HISTORY] = [new Promise(r => { last = r; })];
+    const drawn = p.api.renderHome(home.root); await settle();
+    out.samplesBefore = { cards: cards(home), shelves: shelves(home), whyAsked: p.asked.includes(WHY) };
+    last(); await drawn; await settle();
+    out.samples = { cards: cards(home), shelves: shelves(home), asked: p.asked.splice(0).sort(),
+                    after: whyAfter(home) };
+    home.root.querySelectorAll('.empty-library button').forEach(b => b.click());
+    out.samplesLead = p.acts.splice(0);
+    p.answers[WHY] = { own: 'reading', curated: 'here' };
+    p.wake(); await settle();
+    out.samplesReading = cards(home);
+    // the files' word: while the shelves are asked again the card stands; his first album takes its place
+    let land;
+    p.gates[NEW] = [new Promise(r => { land = r; })];
+    p.answers[NEW] = { albums: [{ id: 'al1' }], next_cursor: null };
+    p.handlers.owned({ key: 'run.2' }); await settle();
+    out.samplesAsked = cards(home);
+    land(); await settle();
+    out.samplesGone = { cards: cards(home), shelves: shelves(home), follows: p.wakes.size };
+  }
+  // -- one who listens and owns nothing: no word about samples, none about a folder
+  {
+    const p = page();
+    const home = homeOn(p);
+    nothing(p);
+    Object.assign(p.answers, { [FAV]: { artists: [{ id: 'seed-artist' }] }, [REC]: { albums: [{ id: 'seed-album' }] },
+                               [HISTORY]: { sessions: [{ id: 's1' }], next_cursor: null }, [WHY]: { own: 'none', curated: 'here' } });
+    await p.api.renderHome(home.root); await settle();
+    out.listener = { cards: cards(home), whyAsked: p.asked.includes(WHY) };
   }
   // -- each of its states
   {
@@ -729,14 +774,37 @@ def test_nothing_is_drawn_on_an_empty_home_before_its_state_is_known(out):
     assert out["cameIn"] == {"before": [], "after": [], "shelves": ["New in my collection"], "follows": 0}
 
 
+SAMPLES = " The artists and albums above are samples that come with Sautium."
+
+
 def test_an_empty_home_follows_the_nodes_words_until_a_shelf_has_something(out):
     """No polling: a word of the library or of the notices asks again. The
-    curated albums in, the shelves they fill are asked, the words go and
-    nothing is followed any more; a Home that was left asks nothing."""
-    assert out["landed"] == {"asked": ["/api/home/empty", FAV, NEW, REC], "cards": [], "follows": 0,
+    curated albums in, the shelves they fill are asked, and what is left to
+    say is of his own music; a Home that was left asks nothing."""
+    assert out["landed"] == {"asked": ["/api/home/empty", "/api/home/empty", FAV, NEW, REC],
+                             "cards": [{**READING, "text": READING["text"] + SAMPLES}], "follows": 1,
                              "shelves": ["Favourite artists", "Recommendations"]}
     assert out["burst"] == [1, 1]
     assert out["leftWhy"] == {"asked": [], "follows": 0}
+
+
+def test_a_home_of_the_curated_albums_alone_calls_them_samples_and_leads_to_his_music(out):
+    """A full node without music showed strangers as "Favourite artists",
+    with no word that they are samples and no way to add music (B-703). The
+    card comes once his music and his listening are known to be nowhere,
+    under what is drawn, and stands until his own is on a shelf."""
+    both = ["Favourite artists", "Recommendations"]
+    assert out["samplesBefore"]["cards"] == [] and out["samplesBefore"]["whyAsked"] is False
+    assert out["samples"] == {"cards": [{**NO_FOLDER, "text": NO_FOLDER["text"] + SAMPLES}], "shelves": both,
+                              "after": "Recommendations",
+                              "asked": ["/api/home/empty", FAV, "/api/home/listening-history?limit=20", NEW, REC]}
+    assert out["samplesLead"] == ["to more/library"]
+    assert out["samplesReading"] == out["samplesAsked"] == [{**READING, "text": READING["text"] + SAMPLES}]
+    assert out["samplesGone"] == {"cards": [], "shelves": both + ["New in my collection"], "follows": 0}
+
+
+def test_one_who_listens_and_owns_nothing_is_told_nothing_of_samples(out):
+    assert out["listener"] == {"cards": [], "whyAsked": False}
 
 
 @pytest.mark.parametrize("how", ["connect", "sign"])

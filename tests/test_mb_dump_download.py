@@ -1,5 +1,5 @@
 """The MB dump archive (backend/mb_dump_load.py) resumes only into its own
-version and is read only after the mirror's SHA-256 vouches for it. On
+version and is read only after the version's SHA-256 vouches for it. On
 2026-10-20 an older dump's interrupted download, saved under the fixed name
 mbdump.tar.bz2, was resumed with the newer dump's bytes: the spliced archive
 failed a third of the way into the load — and would at every retry, since a
@@ -46,7 +46,8 @@ def mirror(tmp_path, monkeypatch):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             rng = self.headers.get("Range")
-            seen.append((self.path, rng))
+            if not self.path.startswith("/none/"):
+                seen.append((self.path, rng))
             body = files.get(self.path)
             if body is None:
                 self.send_error(404)
@@ -72,7 +73,8 @@ def mirror(tmp_path, monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     data = tmp_path / "mbdump"
     data.mkdir()
-    monkeypatch.setattr(mb, "_MIRROR", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(mb, "_METABRAINZ", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(mb, "_MIRROR", f"http://127.0.0.1:{server.server_port}/none")       # tests/test_mb_mirror.py
     monkeypatch.setattr(mb, "_DATA", str(data))
     monkeypatch.setattr(mb.dump_common, "_TAIL", TAIL, raising=False)
     yield SimpleNamespace(files=files, seen=seen, data=data)
@@ -138,16 +140,15 @@ def test_what_a_power_cut_left_at_a_partials_end_is_fetched_again(mirror, on_dis
     assert mirror.seen[-1][1] == f"bytes={len(CORE_NEW)}-"          # its own work it goes on from as it stands
 
 
-def test_a_complete_but_corrupt_archive_is_deleted_instead_of_loaded(mirror):
+def test_a_complete_but_corrupt_archive_is_fetched_again_instead_of_loaded(mirror):
     """Kept, every retry would load the same bytes and fail at the same row."""
     _publish(mirror, NEW, CORE_NEW)
     target = mirror.data / f"mbdump-{NEW}.tar.bz2"
     target.write_bytes(CORE_OLD)
 
-    with pytest.raises(RuntimeError, match="checksum mismatch"):
-        mb.download(NEW, "mbdump")
-    assert not target.exists()
     assert Path(mb.download(NEW, "mbdump")).read_bytes() == CORE_NEW
+    assert [rng for name, rng in mirror.seen if name.endswith("mbdump.tar.bz2")] == [
+        f"bytes={len(CORE_OLD) - TAIL}-", None]
 
 
 def test_each_archive_takes_its_own_checksum_line(mirror):

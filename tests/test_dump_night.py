@@ -290,6 +290,9 @@ class _Loader(types.ModuleType):
     def loaded_version(self):
         return self.loaded
 
+    def refused(self, bad, version):
+        return bad["version"] >= version
+
     def stats(self):
         return {"loaded": self.loaded is not None}
 
@@ -691,7 +694,8 @@ def test_a_job_queued_for_a_window_inside_the_quiet_hours_never_begins(monkeypat
 
 
 def test_a_load_under_way_holds_at_its_next_item_when_the_hours_begin(monkeypatch, quiet_hours):
-    hold = dump_job.Music(types.SimpleNamespace(_paused=lambda held: None, _said=lambda line: None))
+    hold = dump_job.Music(types.SimpleNamespace(_paused=lambda held: None, _said=lambda line: None,
+                                                in_hand=dump_job._Load()))
     assert hold.due()
     quiet_hours.set_quiet(None)
     assert not hold.due() and hold() is False
@@ -740,47 +744,40 @@ def hqplayer_here(monkeypatch):
     return SimpleNamespace(play=lambda: say("playing"), stop=lambda: say("stopped"))
 
 
-def _jsonl(docs) -> bytes:
-    return b"".join(json.dumps(d).encode() + b"\n" for d in docs)
-
-
-def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_path, monkeypatch,
-                                                                            hqplayer_here):
+def test_a_statistics_load_waits_between_its_tables_while_hqplayer_plays_here(tmp_path, monkeypatch, hqplayer_here):
     zstandard = pytest.importorskip("zstandard")
     L = pytest.importorskip("lb_dump_load")
-    monkeypatch.setattr(L, "STAGE_BATCH_DOCS", 1)
-    docs = [{"user_id": i, "data": [{"recording_mbid": f"8a5f0f63-0d3b-4c4e-9b1d-1b2c3d4e5f6{i}",
-                                     "listen_count": 3, "artist_mbids": []}]} for i in range(3)]
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w") as tar:
-        for name, payload in (("artists_all_time.jsonl", b""), ("recordings_all_time.jsonl", _jsonl(docs))):
-            info = tarfile.TarInfo(f"x/lbdump/statistics/{name}")
-            info.size = len(payload)
-            tar.addfile(info, io.BytesIO(payload))
-    path = tmp_path / "stats.tar.zst"
-    path.write_bytes(zstandard.ZstdCompressor().compress(raw.getvalue()))
-
+    path = tmp_path / "tables.tar"
+    with tarfile.open(path, mode="w") as tar:
+        for name, _, _ in L._TEXTS:
+            text = zstandard.compress(b"a row\n")
+            info = tarfile.TarInfo(name)
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text))
     copies = []
 
     class Cur:
+        rowcount = 1
+
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def execute(self, *a): pass
 
         def copy_expert(self, sql, fh):
-            fh.read(-1)
+            assert fh.read(-1) == b"a row\n"
             copies.append(time.monotonic())
-            if "recording" in sql and len(copies) == 2:
-                hqplayer_here.play()              # the first recordings batch is in
+            if len(copies) == 1:
+                hqplayer_here.play()
 
     class Conn:
         def cursor(self): return Cur()
 
     loader = types.ModuleType("_night_lb_loader")
     loader.disk_budget, loader.cut_short = lambda: {"can_fit": True}, lambda: False
+
     def load(progress, force, hold):
         progress({"phase": "loading", "pct": 0})
-        return L._stage(Conn(), str(path), progress, hold)
+        return L._fill(Conn(), str(path), "20261215-000003", progress, hold)
     loader.download_and_load = load
     monkeypatch.setitem(sys.modules, loader.__name__, loader)
     job = dump_job.DumpJob("test", loader.__name__, "test", read=lambda k: None,
@@ -789,14 +786,13 @@ def test_a_statistics_load_waits_between_batches_while_hqplayer_plays_here(tmp_p
     t.start()
     assert _until(lambda: job.state["waiting"])
     assert job.state["progress"] == load_meter.LISTENING_WAIT
-    assert job.state["phase"] == "loading" and job.load_active()   # half staged: the scan still defers
+    assert job.state["phase"] == "loading" and job.load_active()   # half loaded: the scan still defers
     time.sleep(0.2)
-    assert len(copies) == 2
+    assert len(copies) == 1
     stopped = time.monotonic()
     hqplayer_here.stop()
     t.join(WAIT)
-    # The artists' member, then a recordings batch each, and the empty end
-    assert len(copies) == 5 and copies[2] >= stopped
+    assert len(copies) == 2 and copies[1] >= stopped
     assert not job.state["waiting"] and job.state["error"] is None
 
 
@@ -833,7 +829,7 @@ def mirror():
     server.server_close()
 
 
-class _Hold:
+class _Hold(dump_job.dump_common.Hold):
     """Music for the first `chunks` reads of the download, then none."""
 
     def __init__(self, chunks):
@@ -1025,13 +1021,11 @@ def test_the_wait_for_a_mirror_grows_to_minutes_and_ends_by_itself(monkeypatch):
     assert waits == [3, 6, 12, 24, 48, 96, 192, 300, 300, 300, 300]
 
 
-@pytest.mark.parametrize("name", ["mb_dump_load", "lb_dump_load"])
-def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch, name):
+def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch):
     """The job queued behind the other family's comes to its turn with the network gone."""
     from contextlib import nullcontext
-    loader = pytest.importorskip(name)
+    loader = pytest.importorskip("mb_dump_load")
     httpx = pytest.importorskip("httpx")
-    newest = "20261215-000000" if name == "mb_dump_load" else ("20261215-000000", "http://mirror/dump")
     asked, waits = [], []
 
     class Waits(loader.dump_common.Hold):
@@ -1051,7 +1045,7 @@ def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch, name):
         return ask
     busy = httpx.HTTPStatusError("busy", request=None, response=SimpleNamespace(status_code=503))
     for attr, value in {
-            "latest_version": answers("version", None, None, newest), "loaded_version": lambda: None,
+            "latest_version": answers("version", None, None, "20261215-000000"), "loaded_version": lambda: None,
             "expected_sha256": answers("checksum", busy, "5a", "5a"), "load_cut": lambda: None,
             "cut_on_disk": lambda: None, "stats": lambda: {"loaded": False},
             "load_lock": lambda *a: nullcontext(lambda: None),
@@ -1062,13 +1056,53 @@ def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch, name):
     assert waits == ["version", "version", "checksum"]
 
 
-@pytest.mark.parametrize("name", ["mb_dump_load", "lb_dump_load"])
+@pytest.mark.parametrize("fails, tries, says", [
+    (404, 1, "^The statistics made for this version of Sautium are no longer offered. Update Sautium.$"),
+    (410, 1, "^The statistics made for this version of Sautium are no longer offered. Update Sautium.$"),
+    (503, 5, "^could not reach the server that has the statistics$"),
+    (403, 1, "^could not reach the server that has the statistics$"),
+    (416, 1, "^could not reach the server that has the statistics$")])
+def test_a_package_that_is_gone_is_said_to_be_and_silence_is_silence(monkeypatch, mirror, tmp_path, fails, tries, says):
+    """The last three are kept: a Sautium of a year ago names one that left the server. Any other refusal was the
+    library's own words, with the address and a link to a manual; a 416 to who asked for the whole file, no file."""
+    lb = pytest.importorskip("lb_dump_load")
+    monkeypatch.setattr(lb, "alone", contextlib.nullcontext)
+    monkeypatch.setattr(lb, "_DATA", str(tmp_path))
+    monkeypatch.setattr(dump_job.dump_common, "RETRY_WAIT_S", 0.0)
+    mirror.fails = fails
+    with pytest.raises(Exception, match=says) as said:
+        lb.download({"version": "20261215-000003", "url": mirror.url, "sha256": "0" * 64})
+    assert dump_job.dump_common.silent(said.value) is (fails not in (404, 410)) and len(mirror.seen) == tries
+
+
+def test_a_file_that_goes_while_the_rest_of_it_is_asked_for_is_fetched_from_the_beginning(monkeypatch, mirror, tmp_path):
+    """Another process loaded it meanwhile and took it away: the 416 read as "whole", and what reads it found no file."""
+    common = dump_job.dump_common
+    path = tmp_path / "dump.tar"
+    path.write_bytes(BODY)
+    monkeypatch.setattr(common, "_written_here", {str(path)})
+    mirror.fails = 416
+    httpx = pytest.importorskip("httpx")
+    asked = httpx.stream
+
+    def stream(*a, **k):
+        if k["headers"].get("Range"):
+            path.unlink()
+        else:
+            mirror.fails = None
+        return asked(*a, **k)
+    monkeypatch.setattr(httpx, "stream", stream)
+    common.download_resumable(mirror.url, str(path), label="x")
+    assert path.read_bytes() == BODY and mirror.seen == [f"bytes={len(BODY)}-", None]
+
+
 @pytest.mark.parametrize("fails, tries", [(404, 1), (503, 3)])
-def test_only_a_mirror_that_does_not_answer_has_no_version(monkeypatch, mirror, name, fails, tries):
+def test_only_a_mirror_that_does_not_answer_has_no_version(monkeypatch, mirror, fails, tries):
     """A 404 is an answer: waited for, it would be waited for for good."""
     httpx = pytest.importorskip("httpx")
-    loader = pytest.importorskip(name)
-    monkeypatch.setattr(loader, "_MIRROR" if name == "mb_dump_load" else "_FULLEXPORT", mirror.url)
+    loader = pytest.importorskip("mb_dump_load")
+    monkeypatch.setattr(loader, "_METABRAINZ", mirror.url)
+    monkeypatch.setattr(loader, "_mirrors_version", lambda: None)
     monkeypatch.setattr(loader, "time", SimpleNamespace(sleep=lambda s: None))
     mirror.fails = fails
     if fails == 404:
@@ -1164,9 +1198,7 @@ def test_the_catalogue_load_waits_between_its_transactions_under_its_lock(scratc
     watcher.autocommit = True
     states = []
 
-    class Hold:
-        def due(self): return False
-
+    class Hold(mb.dump_common.Hold):
         def __call__(self):
             with watcher.cursor() as cur:
                 cur.execute("SELECT a.state FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
@@ -1195,7 +1227,8 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     steps = []
     monkeypatch.setattr(mb, "expected_sha256", lambda v, a: f"the sum of {a}")
     monkeypatch.setattr(mb, "download", lambda v, a, cb, hold, expected: steps.append(("download", a)) or a)
-    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew: steps.append(("load", a)))
+    monkeypatch.setattr(mb, "_look", lambda a, v, cb, hold, in_process: steps.append(("look", a)))
+    monkeypatch.setattr(mb, "stream_load", lambda a, v, cb, locked, hold, anew, last: steps.append(("load", a)))
     monkeypatch.setattr(mb, "stats", lambda: {"loaded": False, "cut": False, "begun_bytes": 0})
     monkeypatch.setattr(mb, "load_cut", lambda: None)
     monkeypatch.setattr(mb, "record_load", lambda *a: None)
@@ -1217,8 +1250,9 @@ def test_the_catalogue_is_downloaded_and_verified_before_its_lock_is_taken(monke
     monkeypatch.setattr(mb, "VERSION_PATH", str(tmp_path / "VERSION"))
     mb._full_load("v", lambda u: None, lambda: steps.append(("lock",)), dump_common_hold())
     archives = mb._archives()
-    assert steps[:len(archives)] == [("download", a) for a in archives]
-    assert steps[len(archives)] == ("lock",)
+    # ...and looked at, every one before the first is loaded
+    assert steps == [*(("download", a) for a in archives), *(("look", a) for a in archives), ("lock",),
+                     *(("load", a) for a in archives)]
 
 
 def dump_common_hold():

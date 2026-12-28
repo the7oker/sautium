@@ -143,7 +143,7 @@ def test_a_launchers_node_is_born_with_its_models_off_and_nothing_else(db, tmp_p
     db_migrate = pytest.importorskip("db_migrate")
     import seed_import
     from desktop import config_manager, machine_tier
-    assert [machine_tier.launcher_preset(gib) for gib in (4.0, 7.49, 7.5, 8.0, 16.0, None)] == [
+    assert [machine_tier.launcher_preset(gib) for gib in (4.0, 6.0, 7.4, 8.0, 16.0, None)] == [
         "models_off", "models_off", None, None, None, None]
 
     def environment(preset):
@@ -825,7 +825,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-mb._MIRROR = f"http://127.0.0.1:{server.server_port}"
+mb._METABRAINZ = f"http://127.0.0.1:{server.server_port}"
+mb._MIRROR = mb._METABRAINZ + "/none"
 mb._DATA, mb.VERSION_PATH = data, os.path.join(data, "VERSION")
 mb.disk_budget = lambda: {"can_fit": True, "required_gb": 0, "free_gb": 1, "download_gb": 0}
 profile = hardware_profile.resolve()

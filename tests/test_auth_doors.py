@@ -558,8 +558,9 @@ def fresh_node(tmp_path, monkeypatch):
 def test_a_fresh_node_is_set_up_only_with_the_code_it_wrote_at_its_start(fresh_node, births, monkeypatch,
                                                                        caplog):
     """Its log and its identity folder hold the code — the folder's file for
-    the node's user alone — and nothing is created without it; the code
-    dies with the account, which exists at once, its key to come."""
+    the node's user alone — and nothing is created without it; the account
+    exists at once, its key to come, and the code dies with the key's
+    placement."""
     written = births
     with caplog.at_level("INFO", logger="device_auth"):
         device_auth.prepare_setup()
@@ -572,14 +573,20 @@ def test_a_fresh_node_is_set_up_only_with_the_code_it_wrote_at_its_start(fresh_n
     assert written == []
     assert asyncio.run(device_auth.create_account("owner", "a password amber lanterns ford",
                                                   code.lower())) == {"username": "owner", "key": "deriving"}
-    assert [b["username"] for b in written] == ["owner"] and not path.exists()
+    assert [b["username"] for b in written] == ["owner"] and path.read_text().strip() == code
     account = json.loads((fresh_node / "account.json").read_text())
     assert account["username"] == "owner" and account["pubkey"] is None
     assert (fresh_node / "account.json").stat().st_mode & 0o077 == 0
     assert device_auth.account_configured() and device_auth.key_state() == "interrupted"
     with pytest.raises(device_auth.AccountExists):
         asyncio.run(device_auth.create_account("other", "a password amber lanterns ford", code))
-    (fresh_node / "account.json").unlink()                 # the folder emptied while it runs
+    monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
+    monkeypatch.setattr(device_auth, "_key_arrived", lambda pubkey: None)
+    births.finish()
+    assert not path.exists() and (fresh_node / "node_ed25519.key").exists()
+    for name in ("account.json", "node_info.json", "node_ed25519.key"):    # the folder emptied while it runs
+        (fresh_node / name).unlink()
     with pytest.raises(device_auth.WrongSetupCode):
         asyncio.run(device_auth.create_account("other", "a password amber lanterns ford", code))
     (fresh_node / "node_ed25519.key").write_text("k")     # a key with no name is an identity
@@ -1450,7 +1457,7 @@ const [naclPath, shaPath, authPath, status] = process.argv.slice(-4);
 const made = {};
 function el(tag) {
   const e = { tag, hidden: false, textContent: '', innerHTML: '', disabled: false, children: [],
-              listeners: {}, value: '',
+              listeners: {}, value: '', classList: { toggle() {} },
               addEventListener(k, f) { this.listeners[k] = f; }, focus() {}, showModal() {},
               appendChild(c) { this.children.push(c); } };
   e.querySelector = (sel) => {
@@ -1907,7 +1914,7 @@ const made = {}, sent = [], confirms = [];
 let reloaded = false;
 function el(tag) {
   const e = { tag, hidden: false, textContent: '', innerHTML: '', disabled: false, children: [],
-              listeners: {}, value: '',
+              listeners: {}, value: '', classList: { toggle() {} },
               addEventListener(k, f) { this.listeners[k] = f; }, focus() {}, showModal() {},
               appendChild(c) { this.children.push(c); } };
   e.querySelector = (sel) => {
@@ -2001,7 +2008,7 @@ def test_the_gate_brings_an_identity_back_and_asks_nothing_before_its_key():
     assert out["confirms"] == [] and out["reloaded"] is True
     assert [{k: v for k, v in body.items() if k != "_pad"} for body in out["sent"]] == [
         {"username": "owner", "password": "a password", "setup_code": "AAAA-BBBB-CCCC",
-         "keep": False, "email": ""}]
+         "keep": False, "email": "", "anew": ""}]
     out = _restore_gate({**_MISSING, "pin_door": True, "launcher": False}, confirm=True)
     assert "docker logs" in out["fields"]
 
@@ -2064,6 +2071,7 @@ def test_the_setup_takes_an_empty_password_as_a_random_key_at_once(fresh_node, b
     arrived = []
     monkeypatch.setattr(device_auth, "_key_arrived", arrived.append)
     monkeypatch.setattr(device_auth, "_record_signing_key", lambda pubkey: None)
+    monkeypatch.setattr(device_auth, "_say_key_made", lambda: None)
     monkeypatch.setattr(p2p_router, "_publish_identity_state", lambda state: None)
     device_auth.prepare_setup()
     made = asyncio.run(device_auth.create_account("owner", "", device_auth._setup_code))

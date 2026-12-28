@@ -91,7 +91,7 @@ from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_backend as hb  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
 from playback import manager as manager_mod  # noqa: E402
-from playback.base import OutputRefused  # noqa: E402
+from playback.base import OutputRefused, SlotPlays  # noqa: E402
 from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback.manager import OutputDown, PlaybackManager, QueueRefused  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
@@ -189,6 +189,12 @@ class _Elsewhere:
     def pressing(self) -> None:
         return None
 
+    def start_slot(self) -> None:
+        return None
+
+    def live_start(self) -> None:
+        return None
+
     def queue_replace(self, items, *, play, start=None) -> list:
         return list(items)
 
@@ -201,9 +207,9 @@ class _Elsewhere:
     def queue_remove(self, index) -> bool:
         return True
 
-    def queue_clear_after_current(self, archive) -> bool:
+    def queue_clear_after_current(self, archive, at) -> tuple:
         archive()
-        return True
+        return True, at
 
     def queue_reorder(self, plan) -> dict:
         return {"removed": 0, "added": 0, "interrupted": False}
@@ -269,8 +275,9 @@ class World:
         self.batches: list = []
         self.removed: set = set()       # id() of the items people removed
         # By the URI HQPlayer was handed a removed slot as, the slots before
-        # it as it went: a removal that plays out stands behind the last of
-        # them still queued (_out_want)
+        # it as it went: one HQPlayer moved on to by itself, no status saying
+        # so yet, while its playlist was no mirror plays out behind the last
+        # of them still queued (_out_want)
         self.removed_heads: dict = {}
         self.refused: set = set()       # the paths an HQPlayer was made to refuse for good
         self.mgr: Optional[PlaybackManager] = None
@@ -392,11 +399,12 @@ class World:
         @contextmanager
         def logged(link, command):
             item = getattr(link._local, "item", None)
-            gen = item.queue.generation if item is not None and item.queue is not None else None
+            gone = (item is not None and item.queue is not None and item.generation is not None
+                    and item.queue.replaced_since(item.generation))
             begun = w.rec("request", link=lid(link), command=command,
                           item=None if item is None else f"{item.kind}#{item.n}",
                           made_on=getattr(item, "made_on", None),
-                          generation=None if item is None else item.generation, queue=gen)
+                          gone=gone)
             with request(link, command):
                 w.rec("send", link=lid(link), command=command, begun=begun)
                 try:
@@ -804,7 +812,8 @@ class World:
     def removal_burst(self) -> None:
         """B-502's shape, the owner's on the master: two or three threads at
         once — a person's quick taps on the sheet over several connections —
-        removing the slot HQPlayer plays as the sheet last showed it, slots
+        removing the slot HQPlayer plays as the sheet last showed it, which
+        stays (SlotPlays) unless HQPlayer went on from it since, slots
         before it (HQPlayer's place for the entry it reads moves) and after
         it, appending tracks, with a pause, a play or a tap on the playing
         row among them; then, now and then, the pause, the tap on the row
@@ -1093,7 +1102,7 @@ class World:
             self._refused(name, n, e)
         except (ConnectionError, OSError) as e:
             self.rec("step-refused", step=n, why=f"{type(e).__name__}: {e}")
-        except OutputRefused as e:
+        except (OutputRefused, SlotPlays) as e:
             self.rec("step-refused", step=n, why=str(e))
         except Exception:
             self.unexpected.append(f"{name}: {traceback.format_exc()}")
@@ -1515,9 +1524,9 @@ class World:
                 if newer_by[d["begun"]]:
                     self._once(e, f"I3: {d['command']} for {begun['item']} sent after a newer "
                                   f"{newer_by[d['begun']]}")
-                if begun["generation"] is not None and begun["queue"] != begun["generation"]:
-                    self._once(e, f"I8: {d['command']} for {begun['item']} of queue "
-                                  f"{begun['generation']} sent while queue {begun['queue']} plays")
+                if begun["gone"]:
+                    self._once(e, f"I8: {d['command']} for {begun['item']} sent after a new queue "
+                                  "took its queue's place")
 
     def _ends_heard(self, log: list) -> None:
         """I7: a wait returns as soon as the build's end is told — at once

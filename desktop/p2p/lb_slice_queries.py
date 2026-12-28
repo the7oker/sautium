@@ -44,7 +44,7 @@ from desktop.p2p.mb_slice_queries import BuildBudget, addr_uuid  # noqa: F401 â€
 logger = logging.getLogger(__name__)
 
 # Mirrors backend/lb_dump_load.LB_LOAD_LOCK_KEY â€” the loader holds this
-# advisory lock for its whole stage+aggregate+swap; a slice cut meanwhile
+# advisory lock for its whole load; a slice cut meanwhile
 # would be signed from a half-built table and close an MBID for good.
 LB_LOAD_LOCK_KEY = 0x6C626C64
 DB_VERSION_KEY = "listenbrainz.db_version"
@@ -88,7 +88,7 @@ class DumpBusy(Exception):
 
 
 # A dump's version, as ListenBrainz names its statistics dumps
-# (backend/lb_dump_load._ARCHIVE_RE): YYYYMMDD-HHMMSS.
+# (desktop/p2p/published.ARCHIVE_RE): YYYYMMDD-HHMMSS.
 _VERSION_RE = re.compile(r"^\d{8}-\d{6}$")
 
 

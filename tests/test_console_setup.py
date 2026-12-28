@@ -40,6 +40,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -107,7 +108,9 @@ def test_the_machines_memory_and_versions_are_read_as_the_system_prints_them():
 def test_the_preset_is_read_off_the_machine_by_the_one_rule():
     preset = setup.machine_tier.birth_preset
     assert preset(3.7, "nvme", 100)[0] == "nano"             # a 4 GB board
-    assert preset(7.4, "nvme", 100)[0] == "nano" and preset(7.6, "nvme", 100)[0] is None   # "8 GB" reads 7.6
+    assert preset(6.0, "nvme", 100)[0] == "nano"
+    for total in (7.1, 7.42, 7.8):      # "8 GB", less what the firmware and the graphics took
+        assert preset(total, "nvme", 100)[0] is None, total
     assert preset(15.5, "sd_card", 100) == ("nano", "Docker's data is on a microSD card")
     assert preset(15.5, "usb_stick", 100) == ("nano", "Docker's data is on a USB stick")
     # A database lives well on these, whatever plugs them in (an NVMe in a USB case is no card)
@@ -335,7 +338,7 @@ def test_a_pi5_whose_pcie_runs_at_gen3_is_told_the_line_that_takes_it_back(tmp_p
     assert setup.pcie_line(str(config)) == (
         f"PCIe: Gen 3, set in {config} (dtparam=pciex1_gen=3). Raspberry Pi does not certify the Pi 5 for "
         "Gen 3, and says such a link might be unstable; pciex1_gen=2 in its place takes it back to the default, "
-        "Gen 2, from the machine's next start. ./sautium setup shows the command.")
+        "Gen 2, from the machine's next start. ./sautium --steps shows the command.")
 
 
 VOLATILE = "/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf"
@@ -433,7 +436,7 @@ def test_the_journal_step_is_offered_on_a_disk_and_its_lines_keep_it_there(journ
     setup.journal_lines(found, "usb_disk", step=False)
     assert capsys.readouterr().out == (
         f"Journal: kept in memory only (Storage=volatile in {VOLATILE}): a sudden stop takes the log of its last "
-        "minutes with it. On a USB disk, keep it on disk: ./sautium setup shows the step.\n")
+        "minutes with it. On a USB disk, keep it on disk: ./sautium --steps shows the step.\n")
     # where the step would not decide it, the setup says so and prints none
     assert setup.journal_lines({**found, "step": False}, "ssd", step=True) is False
     said = capsys.readouterr().out
@@ -454,7 +457,7 @@ def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journ
     monkeypatch.setattr(setup, "automount_installed", lambda: True)
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "── PCIe at its default speed (recommended)" in said and "── The system's journal on disk" in said
     assert said.endswith("PCIe: not changed — Gen 3.\nJournal: not set — kept in memory only.\n")
@@ -468,9 +471,9 @@ def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journ
         return ""
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", paste)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out.endswith("PCIe: Gen 2 from the machine's next start.\nJournal: kept on disk.\n")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""                               # nothing left to offer
 
 
@@ -522,7 +525,7 @@ def test_the_arp_step_is_offered_where_two_links_share_a_network_and_its_lines_s
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
     shared = [("192.168.7.0/24", ["eth0", "wlan0"])]
     monkeypatch.setattr(setup, "shared_network", lambda: shared[0] if shared else None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert said.startswith("\n── Two network links on one network (recommended) ──")
     assert ("eth0 and wlan0 both hold an address on the network 192.168.7.0/24. By default each answers for the\n"
@@ -552,9 +555,9 @@ def test_the_arp_step_is_offered_where_two_links_share_a_network_and_its_lines_s
         return ""
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", paste)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out.endswith("Two network links on one network: each answers for its own address.\n")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""                               # nothing left to offer
 
 
@@ -684,7 +687,7 @@ def machine_ready(checkout, monkeypatch):
             ("systemd_version", lambda: 257), ("root_label", lambda root: ""),
             ("image_plan", lambda env: built_here),
             ("build", lambda state, env, planned: ran.append("build")), ("start", lambda: ran.append("start")),
-            ("last_screen", lambda m, preset: ran.append(("screen", preset)))):
+            ("last_screen", lambda m, preset, born=None: ran.append(("screen", preset)))):
         monkeypatch.setattr(setup, name, value)
     monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(setup.agent, "install", lambda root: 0)
@@ -815,6 +818,77 @@ def test_a_folder_a_person_mounted_for_themselves_alone_is_refused(checkout, mon
         assert (why or "").startswith("it is mounted for this user alone, and Docker may not open it") is refused, mount
 
 
+def test_a_folder_that_cannot_be_a_root_is_refused_before_any_root_step(machine_ready, monkeypatch, tmp_path, capsys):
+    """The refusal came after every root step had been printed and waited
+    for: a person pasted sudo lines for a run that then stopped (B-703)."""
+    alone = b"fuse.rclone rw,nosuid,nodev,relatime,user_id=1000,group_id=1000,default_permissions\n"
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, alone if "FSTYPE,OPTIONS" in args else b"", b""))
+    monkeypatch.setattr(setup, "lingering", lambda: False)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("waited for a step of a run that stops"))
+    assert setup.main(["--music", str(tmp_path)]) == 1
+    said = capsys.readouterr().out
+    assert f"./sautium: --music {tmp_path}: it is mounted for this user alone" in said and "sudo" not in said
+    assert machine_ready.ran == [] and not (machine_ready.root / "host" / "compose.roots.yml").exists()
+
+
+def test_a_root_step_left_out_is_named_in_one_line_until_it_is_asked_for(checkout, monkeypatch, capsys):
+    """Every run printed every optional block again and waited for Enter, a
+    run for `--music` too (B-703)."""
+    has = {"linger": False, "ntfs": False, "power": False}
+    old = [True]                                                    # the automount is an earlier release's
+    text = ["the script as this release writes it"]
+    script = checkout / "automount"
+    script.write_text(text[0])
+    for name, value in (
+            ("lingering", lambda: has["linger"]), ("ntfs_3g", lambda: has["ntfs"]),
+            ("power_allowed", lambda answer: has["power"]), ("power_read", lambda: None),
+            ("automount_installed", lambda: True), ("automount_files", lambda *a: {"script": script}),
+            ("automount_block", lambda files, update=False: print("── the automount's update")),
+            ("automount_stale", lambda files, places=None: old[0]),
+            ("power_block", lambda: print("── Restart and turn off")), ("shared_network", lambda: None)):
+        monkeypatch.setattr(setup, name, value)
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
+    waited = []
+    monkeypatch.setattr("builtins.input", lambda *a: waited.append(a) or "")
+    terminal = [False]
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: terminal[0], raising=False)
+
+    def run(yes=False, steps=False):
+        setup.root_steps(types.SimpleNamespace(yes=yes, steps=steps), setup.load_state())
+        said = capsys.readouterr().out
+        return [line.split(" (")[0].strip("─ ") for line in said.splitlines() if line.startswith("── ")], said
+    every = ["Updates while you are signed out", "the automount's update", "Windows-formatted disks",
+             "Restart and turn off"]
+    # Nobody was asked: nothing is declined
+    assert run(yes=True)[0] == every and run()[0] == every and waited == [] and "declined" not in setup.load_state()
+    terminal[0] = True
+    blocks, said = run()
+    assert blocks == every and len(waited) == 1
+    assert said.endswith("What is not set is not asked again: ./sautium --steps shows the steps.\n")
+    # Left out: one line, and no wait
+    blocks, said = run()
+    assert blocks == [] and len(waited) == 1
+    assert said == ("Left out at an earlier run: Updates while signed out; Plugged disks; Windows-formatted disks; "
+                    "Restart and Turn off from the Web UI. To see the steps again: ./sautium --steps\n")
+    assert run(yes=True)[0] == []
+    # Asked for, they are all there; what the person set then is out of the line
+    monkeypatch.setattr("builtins.input", lambda *a: has.update(linger=True) or "")
+    blocks, said = run(steps=True)
+    assert blocks == every and "Updates while signed out: on.\n" in said
+    assert run()[1].startswith("Left out at an earlier run: Plugged disks; Windows")
+    # A step that changed since is a new one, and one undone later is asked again
+    script.write_text("the next release's")
+    has["linger"] = False
+    assert run()[0] == every[:2]
+    # A folder closed to the node is said at every run
+    monkeypatch.setattr(setup, "closed_to_the_node", lambda folder: True)
+    for _ in range(2):
+        setup.root_steps(types.SimpleNamespace(yes=False, steps=False), setup.load_state(), roots=["/srv/music"])
+        assert "── Let Sautium read your music" in capsys.readouterr().out
+
+
 def test_a_start_a_music_folder_stops_names_the_way_to_start_without_it(checkout, monkeypatch):
     """The folder may close after it was named: a mount made again another way."""
     docker = (b"Error response from daemon: invalid mount config for type \"bind\": stat /home/a/cloud music: "
@@ -873,6 +947,28 @@ def test_a_music_folder_closed_to_the_node_is_said_with_the_step_that_opens_it(
     monkeypatch.setattr("builtins.input", paste)
     assert setup.main([]) == 0 and f"Music folder {music}: open to Sautium.\n" in capsys.readouterr().out
     assert setup.main([]) == 0 and "Music folder" not in capsys.readouterr().out
+
+
+def test_a_closed_folder_inside_a_music_folder_is_looked_for_where_the_steps_are_asked_for(
+        machine_ready, monkeypatch, tmp_path, capsys):
+    """The page's word on a folder no scan went into sends a person to
+    `./sautium --steps`, and the setup looked at the music folder alone."""
+    music = tmp_path / "music"
+    (music / "Open" / "Shut" / "deeper").mkdir(parents=True)
+    (music / "lost+found").mkdir()                      # root's on every ext4 disk, and never a scan's
+    shut = {str(music / "Open" / "Shut"), str(music / "lost+found")}
+    monkeypatch.setattr(setup, "closed_to_the_node", lambda folder: folder in shut)
+    monkeypatch.setattr(setup, "power_allowed", lambda read: True)
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/" + name)
+    assert setup.main(["--music", str(music), "--yes"]) == 0
+    assert "Let Sautium read your music" not in capsys.readouterr().out    # no walk of a disk nobody asked for
+    assert setup.main(["--steps", "--yes"]) == 0
+    said = capsys.readouterr().out
+    assert f"The permissions of {music}/Open/Shut keep Sautium out" in said
+    assert f"    sudo setfacl -R -m u:{os.getuid()}:rX,d:u:{os.getuid()}:rX {music}\n" in said
+    assert f"Music folder {music}: not open to Sautium yet.\n" in said
+    shut.remove(str(music / "Open" / "Shut"))
+    assert setup.main(["--steps", "--yes"]) == 0 and "Let Sautium read your music" not in capsys.readouterr().out
 
 
 def _findmnt(answers):
@@ -1334,7 +1430,7 @@ def test_a_desktop_that_mounts_disks_itself_is_not_given_a_second_automount(chec
     monkeypatch.setattr(setup, "lingering", lambda: True)
     monkeypatch.setattr(setup, "automount_installed", lambda: False)
     monkeypatch.setattr(setup, "desktop_automounter", lambda: True)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "this machine's desktop mounts them itself" in said and "sudo install" not in said
     assert not (checkout / "host" / "automount").exists()
@@ -1397,8 +1493,10 @@ class _Docker:
         text = " ".join(args)
         if args[-1] == "postgres":                      # PostgreSQL's own container: none in these cases
             return subprocess.CompletedProcess(args, 0, b"", b"")
-        if args[:2] == ["docker", "inspect"]:           # the backend's own container, never a one-off run
+        if args[:2] == ["docker", "inspect"] and "oneoff" in args[3]:  # the backend's own container, never a one-off run
             return subprocess.CompletedProcess(args, 0, "".join(f"{i} False\n" for i in args[4:]).encode(), b"")
+        if "inspect" in args or "--hash" in args:       # what it was made from: this image and these lines
+            return subprocess.CompletedProcess(args, 0, b"backend same" if "--hash" in args else b"same", b"")
         self.asked.append("ps" if " ps " in text else "logs" if " logs " in text else "up" if " up " in text else text)
         out = b""
         if " ps " in text:
@@ -1413,7 +1511,7 @@ class _Docker:
 def test_a_start_that_makes_the_container_again_keeps_the_old_ones_log(checkout, monkeypatch):
     docker = _Docker(monkeypatch, "abc123", remade=True)
     setup.start()
-    assert docker.asked == ["ps", "logs", "up", "ps"]                  # taken before the container goes
+    assert docker.asked == ["ps", "ps", "logs", "up", "ps"]            # taken before the container goes
     kept = setup.agent.kept_logs(checkout)
     assert len(kept) == 1 and kept[0].name.endswith("-setup.log")
     assert kept[0].read_text() == "backend  | the old container's last lines\n"
@@ -1454,13 +1552,15 @@ def test_the_log_the_setup_keeps_holds_nothing_of_a_setup_codes_form(checkout, m
 class _Compose:
     """`docker compose` as start() asks it, with compose's own rule for a
     service's container: made again when the service's hash — here of the
-    lines of .env that reach PostgreSQL — is not the one the container was
-    made from, which is its label."""
+    lines of .env that reach PostgreSQL, of the music folders for the
+    backend — is not the one the container was made from, which is its
+    label, or its image is another."""
 
     def __init__(self, monkeypatch, env, postgres=True, backend=True):
         self.env, self.asked = env, []
         self.backend = "running" if backend else "exited"
         self.label = self.hash() if postgres else None
+        self.folders, self.image, self.runs = self.roots(), "sha256:1", "sha256:1"
         monkeypatch.setattr(setup, "run", self.run)
         monkeypatch.setattr(setup.agent, "_run", self.run)
         monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
@@ -1471,6 +1571,10 @@ class _Compose:
         return hashlib.sha256(repr(sorted((k, v) for k, v in held.items() if k.startswith(("PG_", "POSTGRES_")))
                                    ).encode()).hexdigest()
 
+    def roots(self):
+        override = self.env.parent / setup.ROOTS_OVERRIDE
+        return "-".join(setup.held_roots(override)).replace("/", ".") or "none"
+
     def run(self, args, **kw):
         out = b""
         if args[:3] == ["docker", "compose", "ps"]:
@@ -1480,7 +1584,13 @@ class _Compose:
             elif not running or self.backend == "running":
                 out = b"be1\n"
         elif args[:4] == ["docker", "compose", "config", "--hash"]:
-            out = f"postgres {self.hash()}\n".encode()
+            out = f"{args[4]} {self.hash() if args[4] == 'postgres' else self.roots()}\n".encode()
+        elif args[:3] == ["docker", "image", "inspect"]:
+            out = self.image.encode()
+        elif args[-1] == "be1" and args[3] == "{{.Image}}":
+            out = self.runs.encode()
+        elif args[-1] == "be1" and "config-hash" in args[3]:
+            out = self.folders.encode()
         elif args[:2] == ["docker", "inspect"] and "com.docker.compose.oneoff" in args[3]:
             out = "".join(f"{i} False\n" for i in args[4:]).encode()
         elif args[:2] == ["docker", "inspect"]:
@@ -1495,6 +1605,7 @@ class _Compose:
             self.asked.append("up" + (": postgres made again under a running backend"
                                       if self.label not in (None, self.hash()) and self.backend == "running" else ""))
             self.label, self.backend = self.hash(), "running"
+            self.folders, self.runs = self.roots(), self.image
         return subprocess.CompletedProcess(args, 0, out, b"")
 
 
@@ -1535,6 +1646,271 @@ def test_a_run_that_makes_postgres_again_stops_the_backend_first(checkout, monke
     first = _Compose(monkeypatch, env, postgres=False, backend=False)
     setup.start()
     assert first.asked == ["up"]
+
+
+class _Events:
+    """The node's event stream on loopback (routers/player's), saying the
+    identity words a test gives it; its door signed as the node checks it."""
+
+    def __init__(self, monkeypatch, checkout):
+        import http.server
+        import queue
+        import threading
+        (checkout / "data" / "node_identity" / ".api_secret").write_text("the-nodes-secret\n")
+        self.words, self.asked = queue.Queue(), threading.Event()
+        said = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def chunk(self, data):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
+            def do_GET(self):
+                assert self.path == "/api/events" and self.headers["X-Sautium-Sig"]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.chunk(b'data: {"t": "hello"}\n\n')
+                self.chunk(b'data: {"t": "library", "d": "' + b"x" * 9000 + b'"}\n\n')
+                said.asked.set()
+                for word in iter(said.words.get, None):
+                    self.chunk(b": keepalive\n\n")
+                    if word:
+                        self.chunk(b"data: " + json.dumps({"t": "identity", "d": word}).encode() + b"\n\n")
+                self.wfile.write(b"40\r\ndata: ")        # as a node that goes: cut in the middle of a word
+                self.close_connection = True
+
+            def log_message(self, *a):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        monkeypatch.setattr(setup, "NODE_API", f"http://127.0.0.1:{self.server.server_port}")
+
+    def say(self, status, **more):
+        self.words.put({"status": status, "detail": None, **more})
+
+    def breathe(self):
+        """A keepalive alone: the node has nothing to say."""
+        self.words.put({})
+
+    def end(self):
+        self.words.put(None)
+
+
+@pytest.fixture
+def events(checkout, monkeypatch):
+    stream = _Events(monkeypatch, checkout)
+    yield stream
+    stream.end()
+    stream.server.shutdown()
+    stream.server.server_close()
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """What the setup reads, and the end a person types at."""
+    import pty
+    mine, theirs = pty.openpty()
+    with os.fdopen(theirs, "r") as stdin, os.fdopen(mine, "w") as keys:
+        monkeypatch.setattr(setup.sys, "stdin", stdin)
+        yield keys
+
+
+def _waiting(step):
+    import threading
+    thread = threading.Thread(target=step, daemon=True)
+    thread.start()
+    return thread
+
+
+def _said(capsys, words, held=""):
+    """What was printed until `words` were, `held` before it."""
+    end = time.monotonic() + 20
+    while words not in held:
+        assert time.monotonic() < end, held
+        held += capsys.readouterr().out
+        time.sleep(0.01)
+    return held
+
+
+@pytest.mark.parametrize("moved", ["a folder", "its image", "postgres"])
+def test_a_start_that_would_cut_the_accounts_key_waits_for_it(checkout, monkeypatch, events, capsys, moved):
+    """B-705. `./sautium --music …` right after the account was made — the
+    very order the last screen names — made the backend's container again and
+    lost the key minutes into its making, and the page then asked for a
+    password nobody was told to have at hand."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    env = checkout / ".env"
+    env.write_text("POSTGRES_PASSWORD=kept\nCOMPOSE_FILE=docker-compose.pi.yml\n")
+    compose = _Compose(monkeypatch, env)
+    if moved == "a folder":
+        setup.write_roots(["/srv/music", setup.AUTOMOUNT_BASE])
+    elif moved == "its image":
+        compose.image = "sha256:2"
+    else:
+        setup.agent.set_env(env, "PG_SHARED_BUFFERS", "64MB")
+    started = _waiting(setup.start)
+    assert events.asked.wait(20), "the node was started again and nobody asked it for its key"
+    events.say("deriving", expected_s=430)
+    said = _said(capsys, "the setup waits")
+    assert compose.asked == [] and started.is_alive()
+    assert "takes about 7 minutes." in said and "type now" not in said
+    events.say("made")
+    started.join(20)
+    assert compose.asked[-1].startswith("up") and not started.is_alive()
+    said = capsys.readouterr().out
+    assert said.index(setup.KEY_MADE) < said.index("Starting Sautium")
+
+
+def test_a_start_that_changes_nothing_asks_the_node_nothing(checkout, monkeypatch, events):
+    env = checkout / ".env"
+    env.write_text("POSTGRES_PASSWORD=kept\nCOMPOSE_FILE=docker-compose.pi.yml\n")
+    compose = _Compose(monkeypatch, env)
+    setup.start()
+    assert compose.asked == ["up"] and not events.asked.is_set()
+
+
+def test_the_person_may_go_on_without_the_key(events, terminal, capsys):
+    """One word, `now`: a line pasted for the shell after the command is none."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    said = _said(capsys, setup.KEY_NOW)
+    assert "takes some minutes." in said                                 # the node named no time
+    terminal.write("ls\n")
+    terminal.flush()
+    events.say("deriving")
+    waits.join(0.5)
+    assert waits.is_alive()
+    terminal.write("Now\n")
+    terminal.flush()
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+def test_a_key_the_node_asks_about_is_waited_for_too(events, terminal, capsys):
+    """Held in memory until the person answers: a start again loses it as well."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.say("another_identity")
+    _said(capsys, setup.KEY_ASKED)
+    assert waits.is_alive()
+    events.say("mining")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE in capsys.readouterr().out
+
+
+def test_an_account_taken_back_has_no_key_made(events, terminal, capsys):
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.say("refused")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", ["ready", "made", "interrupted", "needs_email", None])
+def test_a_node_making_no_key_holds_nobody(events, terminal, capsys, status):
+    events.say(status)
+    setup.let_the_key_finish()
+    assert capsys.readouterr().out == ""
+
+
+def test_with_nobody_at_the_terminal_an_answer_is_not_waited_for(events, monkeypatch, capsys):
+    """The page asks a person; a run from a script has none to wait for."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, "the setup waits")
+    events.say("another_identity")
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == ""
+
+
+def test_the_keys_file_ends_the_wait_whatever_the_state_says(checkout, events, monkeypatch, capsys):
+    """"deriving" outlives the key where nobody moves it on: an older node
+    with P2P off, still running as the new script starts it again, or one
+    whose database was away as the key landed. The setup waited for ever."""
+    monkeypatch.setattr(setup.sys, "stdin", open(os.devnull))
+    laid = checkout / "data" / "node_identity" / "node_ed25519.key"
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, "the setup waits")
+    events.breathe()
+    waits.join(0.5)
+    assert waits.is_alive()
+    laid.write_text("a key")                              # as it lands, unsaid
+    events.breathe()
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == setup.KEY_MADE + "\n"
+    events.say("deriving")                                # and as it stood before the setup asked
+    waits = _waiting(setup.let_the_key_finish)
+    waits.join(20)
+    assert not waits.is_alive() and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("asked_already", [False, True])
+def test_a_terminal_that_ends_waits_for_no_answer(events, terminal, capsys, asked_already):
+    """Ctrl-D: nobody is there any more to answer, nor to say `now`."""
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    if asked_already:
+        events.say("another_identity")
+        _said(capsys, setup.KEY_NOW)
+    terminal.write("\x04")
+    terminal.flush()
+    if not asked_already:
+        waits.join(0.5)
+        assert waits.is_alive()                           # the key alone is waited for still
+        events.say("another_identity")
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+
+
+def test_a_closed_stdin_is_nobody_at_the_terminal(monkeypatch):
+    """`./sautium update <&-`: Python has no stdin at all then."""
+    asked = []
+    monkeypatch.setattr(setup.sys, "stdin", None)
+    monkeypatch.setattr(setup, "cmd_update", lambda args: asked.append(sys.stdin.isatty()) or 0)
+    assert setup.main(["update"]) == 0 and asked == [False]
+    sys.stdin.close()
+
+
+def test_an_answer_that_is_not_http_is_no_answer(checkout, monkeypatch):
+    import socket
+    (checkout / "data" / "node_identity" / ".api_secret").write_text("the-nodes-secret\n")
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        monkeypatch.setattr(setup, "NODE_API", f"http://127.0.0.1:{server.getsockname()[1]}")
+
+        def answer():
+            with server.accept()[0] as peer:
+                peer.recv(4096)
+                peer.sendall(b"SSH-2.0-something else\r\n")
+        other = _waiting(answer)
+        setup.let_the_key_finish()
+        other.join(20)
+
+
+def test_a_node_that_goes_ends_the_wait(checkout, events, terminal, monkeypatch, capsys):
+    import threading
+    broke = []
+    monkeypatch.setattr(threading, "excepthook", broke.append)
+    waits = _waiting(setup.let_the_key_finish)
+    events.say("deriving")
+    _said(capsys, setup.KEY_NOW)
+    events.end()
+    waits.join(20)
+    assert not waits.is_alive() and setup.KEY_MADE not in capsys.readouterr().out
+    for thread in threading.enumerate():
+        if thread.name == "key-wait":
+            thread.join(20)
+    assert broke == []
+    (checkout / "data" / "node_identity" / ".api_secret").unlink()       # nothing to sign with: nobody to ask
+    setup.let_the_key_finish()
 
 
 def test_a_start_that_leaves_the_container_keeps_nothing_and_trims_nothing(checkout, monkeypatch):
@@ -2004,7 +2380,7 @@ def test_the_root_steps_are_printed_whole_and_yes_never_waits(checkout, monkeypa
     monkeypatch.setattr(setup, "desktop_automounter", lambda: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("--yes waited for a key"))
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     printed = capsys.readouterr().out
     user = os.environ.get("USER") or str(os.getuid())
     assert f"    sudo loginctl enable-linger {user}" in printed
@@ -2026,7 +2402,7 @@ def test_the_root_steps_are_printed_whole_and_yes_never_waits(checkout, monkeypa
     monkeypatch.setattr(setup, "lingering", lambda: True)
     monkeypatch.setattr(setup, "automount_installed", lambda: True)
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert capsys.readouterr().out == ""
 
 
@@ -2076,17 +2452,17 @@ def test_the_ntfs_driver_is_offered_where_it_is_missing(checkout, monkeypatch, c
     monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
     monkeypatch.setattr(setup, "ntfs_3g", lambda: False)
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/apt-get" if name == "apt-get" else None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "    sudo apt-get install -y ntfs-3g" in said and "    sudo apt-get remove -y ntfs-3g" in said
     assert "Windows-formatted disks: not set" in said
     # another package manager: the package is named, and no command is guessed
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: None)
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "Install the package ntfs-3g" in said and "sudo" not in said
     # an install that reads its music by its .env line has no plugged disks: nothing offered
-    setup.root_steps(types.SimpleNamespace(yes=True), {}, automount=False)
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {}, automount=False)
     assert capsys.readouterr().out == ""
 
 
@@ -2845,6 +3221,36 @@ def test_the_setup_pulls_the_image_its_release_names_and_builds_nothing(checkout
     assert registry.calls == [f"tag {NAMED} sautium-backend:local"]
 
 
+DOCKER_THAT_PULLS = """#!/bin/sh
+printf '%s\\n' "$*" >>asked
+case " $* " in
+  *" pull "*) echo "layer 1: Downloading 12MB/900MB"; echo "why it failed" >&2; exit 3 ;;
+esac
+"""
+
+
+def test_the_download_is_seen_at_a_terminal_and_read_as_before(checkout, monkeypatch, tmp_path, capfd):
+    """Up to 0.9 GB came down under one line that did not move (B-703):
+    docker's own progress goes to the terminal, and what it says of a
+    failure is still read."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(DOCKER_THAT_PULLS)
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.setattr(setup.agent, "room_refusal", lambda planned, root: None)
+    monkeypatch.setattr(setup.machine_tier, "machine_memory_kib", lambda: 4 * 1024 ** 2)
+    for terminal in (True, False):
+        monkeypatch.setattr(setup.sys.stdout, "isatty", lambda: terminal, raising=False)
+        assert setup.pulled({}, NANO, PULL) is False
+        said = capfd.readouterr()
+        assert ("layer 1: Downloading 12MB/900MB\n" in said.out) is terminal
+        assert "could not be downloaded" in said.out and "why it failed" in said.out and said.err == ""
+        pulls = [line for line in (checkout / "asked").read_text().splitlines() if "pull" in line.split()]
+        assert pulls and all(("--quiet" in line) is not terminal for line in pulls)
+        (checkout / "asked").unlink()
+
+
 def test_a_pull_that_fails_is_the_build_on_a_machine_that_can_build_and_says_why(checkout, monkeypatch, capsys):
     registry = _Registry(monkeypatch)
     monkeypatch.setattr(setup.agent, "compose_cmd", lambda root=None: ["docker", "compose"])
@@ -2983,8 +3389,34 @@ def test_remove_takes_a_pulled_image_by_its_digest_too(installed, monkeypatch):
     assert not any("rm -rf" in name for name in removed)
 
 
+def test_remove_says_that_the_databases_image_stays_and_how_to_take_it(installed, monkeypatch, capsys):
+    """`remove` left it (657 MB in the trial) with no word (B-703): it is
+    PostgreSQL's, which another program on the machine may run on."""
+    image = "pgvector/pgvector@sha256:" + "ab" * 32
+    here = [True]
+
+    def run(args, **kw):
+        installed.asked.append(args)
+        asked_image = args == ["docker", "image", "inspect", image]
+        return subprocess.CompletedProcess(args, 0 if here[0] or not asked_image else 1, image.encode() + b"\n" if
+                                           args == ["docker", "compose", "config", "--images", "postgres"] else b"", b"")
+    monkeypatch.setattr(setup, "run", run)
+    words = ("PostgreSQL's image stays in Docker, for another program here may use it. To remove it too:\n"
+             f"  docker image rm {image}\n")
+    assert setup.main(["remove"]) == 0
+    assert words in capsys.readouterr().out
+    assert ["docker", "image", "rm", image] not in installed.asked
+    # asked while .env still names the compose files
+    monkeypatch.setattr("builtins.input", lambda prompt: "owner")
+    assert setup.main(["remove", "--data"]) == 0
+    assert words in capsys.readouterr().out
+    here[0] = False
+    assert setup.main(["remove"]) == 0
+    assert "PostgreSQL" not in capsys.readouterr().out
+
+
 def _args(**given):
-    return types.SimpleNamespace(**{"preset": None, "assistant": None, "music": None, "yes": True, **given})
+    return types.SimpleNamespace(**{"steps": False, "preset": None, "assistant": None, "music": None, "yes": True, **given})
 
 
 def test_a_machine_that_could_do_nothing_with_docker_is_told_before_it_installs_it(checkout, monkeypatch):
@@ -3150,11 +3582,14 @@ def test_every_stop_of_the_backend_the_console_and_the_agent_run_outlasts_its_ce
     assert all("timeout=node_stop.COMPOSE_STOP_TIMEOUT_S" in line for _, line in lines), lines
 
 
-def test_update_leaves_a_name_and_opens_nothing_a_container_left(installed, capsys):
+def test_update_leaves_a_name_and_opens_nothing_a_container_left(installed, monkeypatch, capsys):
     requests = installed.root / "run" / "requests"
     requests.mkdir(parents=True)
     (installed.root / "host" / "agent.log").write_text("earlier\n")
-    assert setup.main(["update"]) == 0
+    # An account's key being made is waited for before the agent is asked (B-705)
+    waited = []
+    monkeypatch.setattr(setup, "let_the_key_finish", lambda: waited.append((requests / "update").exists()))
+    assert setup.main(["update"]) == 0 and waited == [False]
     assert (requests / "update").is_file() and (requests / "update").stat().st_size == 0
     assert ["systemctl", "--user", "start", "--wait", "sautium-host-agent.service"] in installed.asked
     assert "earlier" not in capsys.readouterr().out               # only what the agent wrote since
@@ -3186,6 +3621,16 @@ def test_status_says_what_is_there_and_changes_nothing(installed, monkeypatch, c
     said = capsys.readouterr().out
     assert f"Music root {installed.root.parent}: there" in said
     assert "Tailscale: this machine is 100.64.0.10" in said and "Funnel is on" not in said
+    assert "Account:" not in said
+    # An account with no key yet: where its code is, and never the code, on a screen people paste
+    identity = installed.root / "data" / "node_identity"
+    identity.mkdir(parents=True, exist_ok=True)
+    (identity / "account.json").write_text('{"username": "owner", "pubkey": null}')
+    (identity / "setup_code.txt").write_text("ABCD-EFGH\n")
+    assert setup.main(["status"]) == 0
+    said = capsys.readouterr().out
+    assert "Account: no key yet." in said and "in data/node_identity/setup_code.txt" in said
+    assert "ABCD" not in said
     assert sorted(p.name for p in (installed.root / "host").iterdir()) == before
     asked = [" ".join(a) for a in installed.asked]
     assert not any(word in line for line in asked for word in (" up", " down", " stop", " rm", "sudo")), asked
@@ -3387,7 +3832,7 @@ def test_a_root_is_there_or_empty_or_gone_and_says_how_to_forget_it(tmp_path, mo
         f"  mounted: {mounted} exfat ro,nosuid",
         f"Music root {gone}: gone — its disk is not mounted, or the folder was removed. Its albums show as not connected. "
         f"To forget it: ./sautium roots --forget {gone}",
-        f"Music root {tmp_path}/plugged: plugged disks — the automount is not installed (./sautium shows how)",
+        f"Music root {tmp_path}/plugged: plugged disks — the automount is not installed (./sautium --steps shows how)",
         f"  mounted: {tmp_path}/plugged/4A21-0000 vfat ro"]
     (tmp_path / "plugged").mkdir()                   # installed, no disk plugged in: not a library gone
     assert f"Music root {tmp_path}/plugged: there  (plugged disks)" in setup.root_lines(roots, "", {})
@@ -3657,6 +4102,83 @@ def test_the_last_screen_says_what_a_nano_node_does(monkeypatch, capsys):
     assert "passes_on" not in SOURCE
 
 
+_MACHINE_LINE, _LAST_SCREEN = setup.machine_line, setup.last_screen
+
+
+def test_the_full_preset_on_a_node_born_nano_names_the_step_that_is_left(machine_ready, monkeypatch, capsys):
+    """`--preset full` gave the image its models and still began and ended
+    with "→ Nano. Nothing is analysed here": the switch that is left, AI
+    models › Turn on, was named nowhere (B-700). The node itself says whether
+    it is still off, at every later run too."""
+    asked = []
+    switch = {"models_switch": False}
+    for name, value in (("machine_line", _MACHINE_LINE), ("last_screen", _LAST_SCREEN),
+                        ("own_addresses", lambda: ["192.0.2.10"]), ("setup_code", lambda: None),
+                        ("tailnet_address", lambda: None), ("database_volume_exists", lambda: True),
+                        ("signed_get", lambda path: asked.append(path) or switch)):
+        monkeypatch.setattr(setup, name, value)
+    machine = dict(setup.machine(), cores=4)
+    monkeypatch.setattr(setup, "machine", lambda: machine)
+    env = machine_ready.root / ".env"
+    env.write_text("SAUTIUM_BIRTH_PRESET=nano\nSAUTIUM_IMAGE_MODELS=0\n")
+    nano = "This machine: 4 GB RAM, 4 cores, an NVMe SSD → Nano."
+
+    def run(*args):
+        assert setup.main([*args, "--yes"]) == 0
+        said = capsys.readouterr().out
+        first = next(line for line in said.splitlines() if line.startswith("This machine: "))
+        return first, " ".join(said[said.index("Sautium is running."):].split())
+    # Nano, as it was born: both ends name the way to the other node, and the node is asked nothing
+    first, last = run()
+    assert first == nano + (" To analyse your music on it instead, run ./sautium setup --preset full, now or later.")
+    assert nano + " Nothing is analysed here;" in last
+    assert "To analyse your music on this machine instead: ./sautium setup --preset full" in last and asked == []
+    # The models came with the image; their switch waits
+    full = "This machine: 4 GB RAM, 4 cores, an NVMe SSD; set up as the full node."
+    step = ("One step is left: turn the AI models on in Sautium (More › This machine › AI models › Turn on). "
+            "Until then nothing is analysed here.")
+    first, last = run("setup", "--preset", "full")
+    assert first == full + " Change it later in Sautium: More › This machine."
+    assert f"{full} {step}" in last and "→ Nano" not in last and asked == ["/api/settings/hardware"]
+    assert setup.agent.read_env(env)["SAUTIUM_BIRTH_PRESET"] == "nano"      # it is not born again
+    # ... as long as they do, whichever run asks; a node that did not answer is taken to wait
+    assert step in run()[1]
+    switch["models_switch"] = True
+    assert full in run()[1] and step not in run()[1]
+    switch.clear()
+    assert step in run()[1]
+    # A node born full is asked nothing: its switch is the person's own
+    asked.clear()
+    env.write_text("SAUTIUM_IMAGE_MODELS=1\n")
+    assert full in run()[1] and asked == []
+
+
+def test_the_last_screen_tells_an_account_without_its_key_from_no_account(checkout, monkeypatch, capsys):
+    """The code outlives the account's making until its key is there (B-702):
+    the screen still invited to "create your account", with a QR that opens
+    the setup, on a node that has one."""
+    drawn = []
+    for name, value in (("own_addresses", lambda: ["192.0.2.10"]), ("tailnet_address", lambda: None),
+                        ("qr", lambda text: drawn.append(text))):
+        monkeypatch.setattr(setup, name, value)
+    identity = checkout / "data" / "node_identity"
+    m = {"ram_gib": 15.5, "cores": 4, "docker_root_medium": "nvme", "docker_root_free_gb": 50.0, "swaps": []}
+
+    def said():
+        setup.last_screen(m, None)
+        return " ".join(capsys.readouterr().out.split())
+    (identity / "setup_code.txt").write_text("ABCD-EFGH\n")
+    assert "Setup code ABCD-EFGH asked once, when you create your account" in said() and len(drawn) == 1
+    (identity / "account.json").write_text('{"username": "owner", "pubkey": null}')
+    keyless = said()
+    assert "This node has its account: sign in with its nickname and password." in keyless
+    assert ("Password lost? The account has no key yet, so you can start over on the sign-in page, and your library "
+            "stays. The setup code it asks for: ABCD-EFGH") in keyless
+    assert "create your account" not in keyless and "#setup=" not in keyless and len(drawn) == 1
+    (identity / "setup_code.txt").unlink()                             # its key is there
+    assert "Password lost?" not in said()
+
+
 def test_the_last_screen_says_how_a_music_folder_is_named_until_one_is(checkout, monkeypatch, capsys):
     """The Web UI offers the folders the setup was told of and cannot ask for
     one: a first run without --music ended with no word of it."""
@@ -3910,7 +4432,7 @@ def test_the_root_steps_wait_saying_where_the_blocks_go(checkout, monkeypatch, c
     monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True, raising=False)
     asked = []
     monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
-    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    setup.root_steps(types.SimpleNamespace(yes=False, steps=False), {})
     assert asked == ["The setup runs no sudo itself and waits here: paste each block you want into a second "
                      "terminal, let it finish there, then press Enter here (Enter alone goes on without them): "]
 
@@ -3997,7 +4519,7 @@ def test_the_root_steps_offer_the_rule_where_logind_does_not_let_the_agent(check
     monkeypatch.setattr(setup, "pcie_gen3", lambda: None)
     monkeypatch.setattr(setup, "journal_in_memory", lambda: None)
     monkeypatch.setattr(setup, "power_read", lambda: {"poweroff": "challenge", "reboot": "challenge"})
-    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    setup.root_steps(types.SimpleNamespace(yes=True, steps=False), {})
     said = capsys.readouterr().out
     assert "── Restart and Turn off from the Web UI (optional)" in said
     assert said.endswith("Restart and Turn off from the Web UI: not set — run ./sautium power to see the step again.\n")

@@ -30,7 +30,7 @@ plus user-facing minimum/recommended configurations.
 | HF model cache (`data/cache`) | **11.3 GB** | NLLB 4.7 + BGE-M3 4.3 + CLAP 1.2 + AST 0.33 + PaSST(torch hub) 0.33 + 2×MiniLM 0.55 — as measured; the translator has since become MADLAD-400 in a CTranslate2 int8 build (~3 GB, §6.17), so the cache is smaller today |
 | Database total | **32 GB** | for ~37k analyzed tracks |
 | — of which `mb_*` dump | ~19 GB | **optional layer** (API fallback / P2P slices) |
-| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics dump / P2P slices per artist; ~25 GB archive + 5 GB staging while it installs) |
+| — `lb_*` statistics | 0.85 GB (measured 2026-09-20: 4.9 M recordings + 0.67 M artists) | **optional layer** (ListenBrainz statistics / P2P slices per artist; a ~0.2 GB archive of ready tables since 2026-12-27, ~25 GB + 5 GB of staging before) |
 | — `embedding_segments` | 3.36 GB | 451,693 rows; HNSW index alone 1.18 GB |
 | — phantom surface | ~2.5 GB | `tracks` = **3.0M rows** (879 MB) + `album_tracks` 1.13 GB + `albums` 274k rows — phantom minting, not owned files |
 | — text stack | ~1.9 GB | text/lyrics/bio embeddings + HNSW |
@@ -683,7 +683,14 @@ A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
 that named step, clears what was never a bio — Last.fm's link and
 licence stored as one — and its embeddings, a row of no counts with them:
 the node's own copy of Last.fm, asked again by the bio step.
-A third, a background step at each pass, not a start-up one: "the Last.fm
+A third, `left_cards_v1` (DISC-LEFT-1, B-727), at his yes of 2026-12-27
+that Sautium takes such cards away by itself: an album with no release
+group, no file on it and every song of it in the files of other albums goes
+into the one that holds them, with its sessions, rating and descriptions.
+All three, or it stays; the files, their analysis and the listens are as
+they were. The same rule holds from then on wherever files change albums
+(`canon.identity.fold_left_cards`).
+A fourth, a background step at each pass, not a start-up one: "the Last.fm
 layer's cap" (`lastfm_layer.keep_to_cap`, LASTFM-WORKER-2, at his yes on
 the slice's numbers, which its merge is) removes the node's copy of Last.fm
 that no one here engages with, whose page no one opened within 30 days and
@@ -760,7 +767,7 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   part of it: their job imports none of the stack (`tests/test_nano_node.py`
   loads a catalogue whole without it).
 
-A launcher set up on a machine with under 7.5 GiB of memory fitted is born
+A launcher set up on a machine with under 7 GiB of memory fitted (7.5 until 2026-12-27) is born
 with its models off since 2026-12-22 (CRASH-BGE-1, the owner's word) — the
 fitted memory, not what Windows may use of it: an 8 GB laptop whose graphics
 keep a part reads 7.4 there, some 5.9 (`machine_tier.installed_memory_gib`).
@@ -1107,6 +1114,77 @@ works, keep the switch on, as the database gone does,
 and the library's word that its files changed or the database is back
 (`library_counts.OWNED_CHANGED`) goes on with them.
 
+### Where the MusicBrainz dump comes from
+
+**From the project's mirror, MetaBrainz's own server behind it** (since
+2026-12-27, DB-MIRROR-1; `mb_dump_load`, `worker/mirror.js`). That server gives
+a connection 0.4 to 1.9 MB/s (measured 2026-12-27), so the 8.4 GB of the two
+archives took hours of a new node's first evening, and every node more was its
+load. The mirror is a Cloudflare Worker over a private R2 bucket. It takes one
+version a week, in the night after Saturday's dump, serves that version and, for
+a day, the one before, and keeps no word of who asked.
+
+**It is trusted to be there, never for what it gives.** The archive's SHA-256
+is held against the version's `SHA256SUMS`, and the mirror's copy of those
+counts only under MetaBrainz's signature of them (`metabrainz_key`: RSA and
+SHA-512 by `cryptography`, the key of their database dumps pinned in the tree,
+fingerprint `D5E63B4BDCCE195642948684B8FC2375C777580F`, as
+https://musicbrainz.org/doc/MusicBrainz_Database/Download prints it). The sums
+do not name their version, so the signature's time does: within three days of
+it, or an old dump could be handed out as a new one. Sums that do not hold, or
+do not name the archive, are passed over for those MetaBrainz's server gives
+over HTTPS. The day MetaBrainz
+signs with another key costs the mirror alone, until a release pins the new one.
+
+**Which version a load takes** (`latest_version`): the mirror's. MetaBrainz's
+newest, where the mirror does not answer or offers one over three weeks old
+(`MIRROR_DAYS`: its keeper missed two weeks and more). The mirror is given
+ten seconds, twice for LATEST and once for the sums, and MetaBrainz's server
+three times thirty: some networks swallow the mirror's address without a word,
+and a person waits. A node that took a newer
+one from MetaBrainz's server is up to date, for the night's check, for Update
+and for a forced load alike: an older version never takes a newer one's place.
+Where that newer one lacks tables a later Sautium reads, its own version's
+archives are asked for at MetaBrainz's. A cut load whose archives are gone takes
+the mirror's, whatever it was of.
+
+**The bytes are the same wherever they come from**, so a download goes on from
+the byte it reached at either source (`dump_common.download_resumable`,
+`behind`). A connection that ends goes to the mirror first again; one that
+brings nothing from the mirror goes on at MetaBrainz's server at once, and only
+where neither gives a byte does the job wait. A mirror behind a poor road is
+left: after two connections in a row given up as slow and under 0.6 MB/s (half
+of `PACE_AT_FIRST`; a fast line grown slower is none) MetaBrainz's server is asked first for the rest
+of that archive, the mirror only where it gives nothing. A refusal ends the
+download where both refuse. A version MetaBrainz's server has no more (it kept
+one whole on 2026-12-27) is given up after eight tries in a row in which it said
+so and the mirror gave nothing, about six minutes, and the load takes another
+version, once (`NotOffered`); an outage in which nobody answers counts for
+nothing. Bytes that
+are not the version's are thrown away and fetched whole in the same run, the
+last time from MetaBrainz's server alone; not even those, and the version is
+refused as below.
+
+**How the mirror takes a version** (`MirrorCopy`, a Workflow): by parts of 64
+MB over one connection, resting between them, each part a step whose result is
+kept, so a copy goes on where it was cut. What lies in R2 is read back and
+hashed against MetaBrainz's sums, and only then does the pointer move
+(`musicbrainz/current.json`), the one object that says what is offered; each
+copy writes into a folder of its own. The reading back is by the same parts
+(since 2026-12-28), a step's result being the hash's own state, which the next
+goes on from: the first real copy (2026-12-27) brought both archives in 2 h 47
+min and fell seven times of seven at the 7.9 GB one read into a `DigestStream`
+in one pipe, "Worker exceeded memory limit". An isolate has 128 MB
+(Cloudflare's Workers limits, 2026-12-22), and such a pipe keeps a hundred
+bytes and more for each 4 KB it has passed until it ends
+(cloudflare/workerd#8901; about 30 MiB a GB in the runtime run here).
+`DigestStream` gives its state to nobody, so the Worker has a SHA-256 of its
+own. **A deploy is not known to reach a copy under way**: Cloudflare's
+documents do not say (2026-12-28), and each instance names the version it began
+with; a mended Worker needs a copy begun after it. A copy that fails removes
+what it brought and leaves the version offered as it was; the next week's takes
+the newest. It copies nothing it holds already.
+
 ### A dump's automatic update runs at night
 
 **A dump's automatic update runs at night** (since 2026-11-30,
@@ -1145,7 +1223,7 @@ failed. A download a person asked for, in the setup or at the button, is another
 road (since 2026-12-26, DUMP-ROOM-3): the job may wait for the music, the quiet
 hours or the network for hours, and the wish was over once it was queued. The
 node keeps it (`<family>.dump_wished`, `DumpJob._wished`) until the job begins
-to download or to load, ends, or is refused, or until Delete or a restore; the
+to download or to load, ends, or is refused, or until a Cancel, Delete or a restore; the
 next start queues it again, asks the disk first, and says a refusal in the row
 once. A load cut under 0.3.19 or before kept no record: where
 indexes are missing and the completion marker stands, the mending writes one of
@@ -1164,9 +1242,10 @@ table nothing. An update asks the disk for the room its largest table takes twic
 
 **A ListenBrainz load is finished the same way** (since 2026-12-25,
 DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
-left, its archive of 25 GB and up to 6 GB of working tables, was said by
+left, then an archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
-once, so the older statistics stand whole and are served to peers all the while.
+once, so the older statistics stand whole and are served to peers all the while;
+since 2026-12-28 their version changes in the same transaction.
 Of a cut update whose archive is gone the row said nothing until 2026-12-26; it
 says that the older ones are still in use, and Update or the night's check
 finishes it. A
@@ -1175,6 +1254,57 @@ database that was cut is said by the row too, where the database is not held:
 its partial archive counts as fetched, Download goes on from it, and Delete
 removes it. No start goes on with a download by itself: until its load begins
 there is no record of it.
+
+**The statistics' newest version is the one the tree names** (since 2026-12-27,
+LB-READY-1; `desktop/lb_tables.json`, RELEASING § The listening statistics): the
+night's check asks nobody for it, and a newer one comes with a newer Sautium. A
+node that holds an older dump's tables is behind until then: Update takes the
+package, the night's check too where Automatic update is on. One that holds the
+same dump's, or a later one it took from MetaBrainz's server itself, has
+nothing to do. A load of the 25 GB archive that a Sautium of before was cut in
+is not finished: the next start drops its staging tables, the row says that it
+was cut, and Update, Download or the night's check removes the archive and
+takes the package.
+
+**A person's Cancel cuts a job as the machine's end does, and puts it right at
+once** (since 2026-12-26, DUMP-CANCEL-1; `DumpJob.cancel`; until then nothing
+stopped a download of 25 GB but the node's own end). There is no second way to
+stop: what the loads already leave for a cut — the record, the archives, the
+saved definitions of the indexes — is what a Cancel leaves, and the same
+`mend` drops the working tables and builds the lost indexes, there and then
+and not at a next start that may be weeks away. The word reaches the job where
+it stands (`dump_common.Hold`): in the line, in a wait for the music or for the
+mirror, at the next chunk of a download, block of a checksum or batch of rows;
+a transfer that stalls is hung up, and a statement in the server, or a wait
+there for a backup or for the load's lock, ends with its session, as a node's
+end ends the waiting ones (`ended_by`, `db_pool.end_session`). Such a
+statement works on tables nobody reads yet. The plain indexes of a table that
+is in use already are built to the last, minutes for the largest: the last
+asking stands inside the transaction that puts it in use
+(`Hold.before_commit`), for a Cancel taken behind that COMMIT left an added
+table without them and a whole catalogue on record as cut. From the
+last table's change of place on, or the statistics' swap, a Cancel is not taken
+and the row offers none (`Hold.finishing`): what is left is built whatever is
+asked, and that load is done. It belongs to one job (`dump_job._Load`): pressed as
+that job ends it is refused, and it never reaches the next.
+
+What it leaves is said as it is. No table is half made: MusicBrainz's change
+place one by one, so its catalogue may hold two versions, each table whole and
+with its indexes, under the record as after any cut; where none had changed
+place yet the record goes, for a person may leave it at that for weeks, and
+the version held is whole and served on; `NOTIFY sautium_mb_dump` tells who
+read meanwhile that there was none to offer. ListenBrainz's change
+place both at once, so the older ones answer. **It is the person's word**
+(`<family>.dump_stopped`, written before anything ends): no start and no
+night's check takes the download or the load up again, and the check does not
+ask the mirror, until Download or Update is pressed; one that was asking it as
+they pressed queues nothing. It outlasts Delete, for
+the one who stopped a download and deleted it wants it no more than before; a
+restore drops it with the wish. What a stopped or a cut download keeps beside
+a database that is loaded is said with its size and deleted without the
+database (`DumpJob.delete_kept`); an update of 8 or 25 GB lay there unsaid.
+So is what a first load of the statistics keeps, its record with it: their
+tables hold what other nodes sent, and no row of its own.
 
 **A load asks for its room where its bytes go** (since 2026-12-25, DUMP-ROOM-1;
 `dump_common.disk_budget`): the archive's on the disk of the nearest folder
@@ -1221,33 +1351,48 @@ MusicBrainz's record stays, for its tables may hold two versions; ListenBrainz's
 goes, its tables in use were never touched. The version, when it failed and
 whether its archive is kept are held (`<family>.dump_refused`; `.refused` alone
 is the ListenBrainz account's) until a load ends well, Delete or a restore, and
-the night's check does not fetch a removed one again; a person's Update does. A
+the night's check does not fetch a removed one again, nor the mirror's older one
+in its place; a person's Update does. The statistics' package is held by its sum
+beside its version (2026-12-27): the next release may name the same dump's
+package mended, and what a Sautium of before refused was the dump's archive. One
+that fails its checksum is no refusal there (2026-12-28): it is 0.2 GB, stands
+for a whole release, and is asked for again another night. An archive no record
+speaks of, beside a whole and current database, goes at the night's check. A
 full disk, the database's
 too, or a database that went away is no fault of the archive, and it stays. An
 unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many
 cores) is none either: the archive is read once more in the same load, by
 Python's own bz2 (`mb_dump_load._load_archive`). A file whose download had begun before may have been
 spoiled on this disk: one checksum that does not match does not refuse the
-version, one of a file fetched whole does. A table
+version, one of a file fetched whole does (MusicBrainz's fetched whole in the
+same run since 2026-12-27, the last word its own server's). A table
 whose rows have another number of columns than ours is no bad archive either:
 MusicBrainz changed its schema, and the versions after it have them so
 (`dump_common.NewerFormat`). Nothing is removed and nothing fetched, by the
 night's check, a start or an Update, until another Sautium runs: that one finds
 the archive on the disk. The row says "The newest one needs a newer Sautium".
+It is seen before the first table changes place (since 2026-12-26,
+DUMP-CANCEL-1, B-669; `mb_dump_load._look`): seen as the table it is in was
+copied, the ones before it were of the new version already, and the node
+served no slice of its catalogue until that other Sautium came. An archive
+names its schema at its start (`SCHEMA_SEQUENCE`): under the number our columns
+were taken from the load begins at once, under another or none the archive is
+read through first, its rows measured against the tables, a second unpacking
+that one load pays. A table missing from it is found there too.
 Of a partial another process began
 the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
 `dump_common._TAIL`): a power cut leaves a file its length and not its last
 bytes, and gone on with it cost the whole archive a second time.
 
 **A mirror that does not answer is waited for** (since 2026-12-26,
-DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone or a
-5xx ends no job, where 45 s of the one and a single answer of the other did, and
+DUMP-ROOM-3; `dump_common.silent`, `DumpJob._offline`): a line that is gone, a
+5xx or (since 2026-12-27) a 429 ends no job, where 45 s of the one and a single answer of the other did, and
 nothing went on with it. The job waits as "queued", so the scan and the canon go
 on, for 3 s and then twice as long each time, 5 minutes at most, and asks at
 once when the node hears that the internet is there
 (`seed_import.internet_answers`). It waits as long as the node runs, one the
 night's check queued to the end of its window. The room is asked again after
-each wait. A 4xx, a full disk and a certificate that is not the mirror's fail at
+each wait. Any other 4xx, a full disk and a certificate that is not the mirror's fail at
 once, with their reason.
 
 **One load of a family at a time, across processes too**: the load's lock is

@@ -286,16 +286,20 @@ body.sautium-base {
   text-overflow: ellipsis;
 }
 
-/* A name in another script and its Latin form after it (artistNameHtml): on
-   one line where both fit, else the form under the name, which gives up no
-   room for it. Of the two it is the form that is cut. */
+/* A name in another script and its Latin form (artistNameHtml): the form
+   under the name on a tile, always, so a row of tiles reads alike; after it
+   in the filter's list, or under it where the two do not fit. The name gives
+   up no room for the form: of the two it is the form that is cut. */
 .name-pair {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: baseline;
-  column-gap: calc(4 * var(--px));
+  flex-direction: column;
+  align-items: center;
   max-width: 100%;
+}
+.genre-suggest-item .name-pair {
+  flex-flow: row wrap;
+  align-items: baseline;
+  column-gap: calc(6 * var(--px));
 }
 .latin-name {
   min-width: 0;
@@ -2907,8 +2911,10 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   display: contents;
 }
 /* "Composer: …" under the artist line — the names every shown track has,
-   each a link to his page; muted beside the artist it follows. */
-.album-composer-line {
+   each a link to his page; muted beside the artist it follows. The same
+   line says what the files call an album the page calls otherwise. */
+.album-composer-line,
+.album-files-name {
   margin-top: calc(4 * var(--px));
   font-size: calc(13 * var(--px));
   line-height: 1.35;
@@ -2923,6 +2929,7 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   color: var(--color-text);
   cursor: pointer;
 }
+.album-files-name { overflow-wrap: anywhere; }
 /* Compact pill that opens the variant picker sheet; only rendered when
    the album has more than one rip. Mono+blue label matches the visual
    language used for other technical readouts (BPM, sample rate). A row of
@@ -4724,9 +4731,8 @@ a.am-kind { text-decoration: none; }
    from the room the others keep empty below — never centred, which would
    drop the one-line tiles' icons below its icon.
    The hairlines are the tiles' own, each ringed over the grid's gap, and the
-   grid's ground is the tiles': a cell no tile fills (eight of them, on a
-   machine too small for the offline databases) is empty, where the lines'
-   colour as the ground made it a highlighted button (B-556). The grid cuts
+   grid's ground is the tiles': a cell no tile fills is empty, where the
+   lines' colour as the ground made it a highlighted button (B-556). The grid cuts
    the rings at its edges. */
 .more-tiles {
   display: grid;
@@ -4756,7 +4762,8 @@ a.am-kind { text-decoration: none; }
   font-family: inherit;
   cursor: pointer;
 }
-.more-tile[hidden] { display: none; }
+/* what this machine cannot carry: its page says why */
+.more-tile.is-not-here > * { opacity: 0.45; }
 .more-tile .more-icon { margin-bottom: calc(2 * var(--px)); }
 /* two lines at most (the words sitting holds labels to ~18 characters) */
 .more-tile-label {
@@ -8141,6 +8148,7 @@ html { -webkit-tap-highlight-color: transparent; }
   100% { transform: translateX(275%); }
 }
 .action-progress.failed { color: var(--color-negative, #C46552); }
+.action-progress .btn-link { font-size: inherit; }
 
 /* The Output scan under the Rescan button (app-shell.js _drawOutputScan):
    while it runs, its line and bar; after it, what it looked through and

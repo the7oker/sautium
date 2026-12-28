@@ -23,6 +23,7 @@ import secrets
 import ssl
 import shutil
 import stat
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Callable, Optional
@@ -468,12 +469,26 @@ def mend_info(d: Path, dsn: str) -> Optional[str]:
                                       f"The damaged file is kept: {kept}.")
 
 
+def _mend_pubkey(d: Path) -> None:
+    """The account file's `pubkey`, where a key lies beside an account that
+    says it has none (a version before 2026-12-27 wrote it after the key, and
+    a stop came between): such a key lost later would read as one that never
+    existed (key_never_existed)."""
+    with _account_lock:
+        account = read_account(d)
+        if account is not None and account.get("pubkey") is None and (d / "node_ed25519.key").exists():
+            write_account(d, {**account, "pubkey": pubkey_on_disk(d)})
+
+
 def settle_info(d: Path, dsn: str) -> Optional[str]:
-    """mend_info as a start takes it: one that cannot be made — a full disk,
-    a file held by another program, an account file that does not read — costs
-    the node its name until a start that can, never the start."""
+    """mend_info and _mend_pubkey as a start takes them: one that cannot be
+    made — a full disk, a file held by another program, an account file that
+    does not read — costs the node its name until a start that can, never
+    the start."""
     try:
-        return mend_info(d, dsn)
+        said = mend_info(d, dsn)
+        _mend_pubkey(d)
+        return said
     except (OSError, ValueError) as e:
         logger.error("The identity's node_info.json could not be read or made again, and the node runs "
                      "without its name until a start that can: %s", e)
@@ -779,7 +794,10 @@ def verify_invite_code(invite_code: str, public_key_hex: str) -> bool:
 # nickname, the hash every sign-in checks, and the random id the device token
 # is derived from (backend/device_auth.current_token) — and the key follows,
 # derived in the background (desktop/identity_birth). `pubkey` is null until
-# the key is placed; then it binds the hash to the key it was made with.
+# the key is placed; then it binds the hash to the key it was made with. It is
+# written before the key is laid, so a null one beside no key is the proof that
+# this account never had one (key_never_existed): only such an account is begun
+# anew without its password (begin_account_anew, since 2026-12-27).
 #
 # Never a member of a backup, a support bundle, a share or an export: inside
 # any of them the hash would be a cheap test of the password beside a key a
@@ -791,6 +809,11 @@ def verify_invite_code(invite_code: str, public_key_hex: str) -> bool:
 # its password signs nothing in, and the node is made anew.
 
 ACCOUNT_FILENAME = "account.json"
+
+# A key laid beside its account and an account begun anew: each compares what
+# the folder holds and writes in one step under this. One process makes a
+# node's key (device_auth.births_here), and it alone begins the account anew.
+_account_lock = threading.RLock()
 
 
 def _hasher():
@@ -887,37 +910,113 @@ def account_info(username: str, private_key, *, email: str = "", email_verified:
     }
 
 
+class KeyExists(Exception):
+    """An account is begun anew only while no key of it ever existed
+    (key_never_existed): this one's is in the folder, or was."""
+
+
+class AccountReplaced(Exception):
+    """The account an act was for is not the folder's any more: it was begun
+    anew meanwhile, or taken back (AccountGone)."""
+
+
+class AccountGone(AccountReplaced):
+    """The folder holds no account."""
+
+
+def _held_account(d: Path, account_id: str) -> dict:
+    """The folder's account, which is `account_id`'s; AccountGone,
+    AccountReplaced otherwise. Under _account_lock."""
+    held = read_account(d)
+    if held is None:
+        raise AccountGone()
+    if held["account_id"] != account_id:
+        raise AccountReplaced()
+    return held
+
+
+def key_never_existed(d: Path) -> bool:
+    """Whether the folder `d` holds an account whose key has never existed:
+    nothing was ever signed by it, and nobody in the network knows it. Read
+    from the folder alone: its account file says no key (`pubkey` null, which
+    place_account_key fills in before it lays one), and there is no key — one
+    laid by an earlier version, which wrote `pubkey` after it, is a key."""
+    account = read_account(d)
+    return (account is not None and account.get("pubkey") is None
+            and not (d / "node_ed25519.key").exists())
+
+
+def begin_account_anew(d: Path, account: dict, over: str) -> None:
+    """`account` in the place of the one whose id is `over` — the one the
+    person was told goes, so a second form replaces no account the first just
+    made (AccountReplaced) — whose key has never existed (KeyExists):
+    otherwise nothing is changed. Its name, its password and its id go with
+    its file, and a key still being made for it finds no account to be laid
+    beside (place_account_key)."""
+    with _account_lock:
+        _held_account(d, over)
+        if not key_never_existed(d):
+            raise KeyExists()
+        write_account(d, account)
+
+
+def take_account_back(d: Path, account_id: str) -> bool:
+    """The account `account_id`'s file gone; False, and nothing done, where
+    the folder holds another, or a key of this one exists or existed: its
+    password is then the only way to that key."""
+    with _account_lock:
+        held = read_account(d)
+        if held is None or held["account_id"] != account_id or not key_never_existed(d):
+            return False
+        (d / ACCOUNT_FILENAME).unlink()
+        return True
+
+
 def place_account_key(d: Path, private_key, account: dict) -> dict:
-    """The account's key, made, into the folder `d` beside its account file:
-    the key placed, never over one (place_key: FileExistsError), its info
-    (node_info.json) and the account file's `pubkey`. An info the folder kept
-    of this same key — only the key was lost — stays: it holds what the pair
-    does not derive (the keys it retired, its email). Returns the info."""
+    """The key made for `account`, into the folder `d` beside its file: laid
+    only while the folder holds that very account (AccountReplaced), and
+    never over a key (FileExistsError). The account file's `pubkey` first —
+    a stop before the key itself leaves an account whose key was made and is
+    not here, which its password makes again — then the key (place_key) and
+    its info (node_info.json). An info the folder kept of this same key —
+    only the key was lost — stays: it holds what the pair does not derive
+    (the keys it retired, its email). Returns the info."""
     pubkey = public_hex(private_key)
-    try:
-        left = json.loads((d / "node_info.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        left = None
-    except ValueError:
-        left = {}                       # unreadable: moved aside like another identity's
-    kept = left is not None and str(left.get("public_key_hex", "")).lower() == pubkey
-    place_key(d, private_key.private_bytes(
-        encoding=serialization.Encoding.PEM, format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption()), keep_info=kept)
-    (d / "node_ed25519.pub").write_bytes(private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo))
-    if kept:
-        info = left
-        logger.info("identity brought back: %s (invite %s), its info kept",
-                    info.get("username"), info.get("invite_code"))
-    else:
-        info = account_info(account["username"], private_key, email=account.get("email") or "",
-                            anonymous=bool(account.get("anonymous")))
-        write_info(d, info)
-        logger.info("account's key placed: %s (invite %s)", info["username"], info["invite_code"])
-    for name in ("tls_cert.pem", "tls_key.pem"):     # made again, bound to this key
-        (d / name).unlink(missing_ok=True)
-    write_account(d, {**account, "pubkey": pubkey})
+    with _account_lock:
+        held = _held_account(d, account["account_id"])
+        if (d / "node_ed25519.key").exists():
+            raise FileExistsError(str(d / "node_ed25519.key"))
+        try:
+            left = json.loads((d / "node_info.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            left = None
+        except ValueError:
+            left = {}                       # unreadable: moved aside like another identity's
+        kept = left is not None and str(left.get("public_key_hex", "")).lower() == pubkey
+        # The address may have been typed anew since the key was begun (correct_email)
+        account = {**account, "email": held.get("email") or "", "pubkey": pubkey}
+        write_account(d, account)
+        try:
+            place_key(d, private_key.private_bytes(
+                encoding=serialization.Encoding.PEM, format=serialization.PrivateFormat.PKCS8,
+                encryption_algorithm=serialization.NoEncryption()), keep_info=kept)
+        except Exception:
+            if not (d / "node_ed25519.key").exists():
+                write_account(d, held)
+            raise
+        (d / "node_ed25519.pub").write_bytes(private_key.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo))
+        if kept:
+            info = left
+            logger.info("identity brought back: %s (invite %s), its info kept",
+                        info.get("username"), info.get("invite_code"))
+        else:
+            info = account_info(account["username"], private_key, email=account["email"],
+                                anonymous=bool(account.get("anonymous")))
+            write_info(d, info)
+            logger.info("account's key placed: %s (invite %s)", info["username"], info["invite_code"])
+        for name in ("tls_cert.pem", "tls_key.pem"):     # made again, bound to this key
+            (d / name).unlink(missing_ok=True)
     return info
 
 
@@ -927,22 +1026,37 @@ def anonymous_account(d: Path, username: str, *, source: str, email: str = "",
     word, SEC-S5 §15) — nothing would ever derive it again, so a derivation
     would buy nothing. Such an identity comes back neither from memory nor
     from its pair: only from its identity file. Returns the info."""
-    if (d / ACCOUNT_FILENAME).exists():
-        raise FileExistsError(str(d / ACCOUNT_FILENAME))
     account = new_account(username, "", source=source, email=email, anonymous=True)
-    key = Ed25519PrivateKey.generate()
-    info = place_account_key(d, key, account)
+    with _account_lock:
+        if (d / ACCOUNT_FILENAME).exists():
+            raise FileExistsError(str(d / ACCOUNT_FILENAME))
+        write_account(d, account)
+        try:
+            info = place_account_key(d, Ed25519PrivateKey.generate(), account)
+        except Exception:
+            take_account_back(d, account["account_id"])
+            raise
     if email_verified:
         info["email_verified"] = True
         write_info(d, info)
     return info
 
 
+def write_account_email(d: Path, email: str) -> None:
+    """The address of the account in the folder `d`, where there is one, into
+    its file as it is now: what an info that is lost is made again from
+    (mend_info)."""
+    with _account_lock:
+        account = read_account(d)
+        if account is not None:
+            write_account(d, {**account, "email": email})
+
+
 def correct_email(d: Path, email: str) -> None:
     """The address of the account in the folder `d`, typed anew in a set-up
     gone through again: its account file, and its info where its key is placed
     already (place_account_key takes it from the account file)."""
-    write_account(d, {**read_account(d), "email": email})
+    write_account_email(d, email)
     info = d / "node_info.json"
     if info.exists():
         said = {**json.loads(info.read_text(encoding="utf-8")), "email": email, "email_verified": False}

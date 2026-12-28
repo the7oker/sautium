@@ -983,10 +983,13 @@ comes after the control port answers again — so neither can end the wait.
       that HQPlayer builds stopped on no entry, its own advance between two
       tracks, read or not (on HQPlayer 5, which names no take, told by the
       last seconds of an entry with one after it) — or the queue changed, but
-      by an append, while HQPlayer took it for a play press; and so is a queue
-      that moved on over a list that stands exactly as the node left it (the
-      attach, below). While HQPlayer stands on no entry so, Next and Previous
-      count from that start's slot, as from a parked start's;
+      by an append, while HQPlayer took it for a play press — or a radio
+      began with a start on its way to an entry HQPlayer did not read yet
+      (since 2026-12-26, B-678: its clear would take that entry away, so
+      nothing is sent); and so is a queue that moved on over a list that
+      stands exactly as the node left it (the attach, below). While HQPlayer
+      stands on no entry so, Next and Previous count from that start's slot,
+      as from a parked start's;
     - *a refusal* of every file of a mirror, or of a person's replace after
       its Stop: no slot becomes a gap (every slot a gap would read as an empty
       queue held), and the next Play hands the queue over again.
@@ -1085,46 +1088,61 @@ comes after the control port answers again — so neither can end the wait.
     answers in transit's shape) put the edit one entry further on. A play next whose anchor HQPlayer
     moved past since the status it came from goes behind what HQPlayer
     reads, on a tail mirror as in step (since 2026-10-24). The slot
-    HQPlayer plays or pauses is
-    never removed from it, on a tail mirror as in step (since 2026-10-23):
-    read in the removal's own sequence — by what its entry names, never by
-    its place alone (since 2026-12-19, B-502: a removal right after it,
-    under a Status that gave the place from before a removal ahead of it,
-    was taken for it, nothing sent, and the track stayed in HQPlayer right
-    behind the one playing — the canary's next tick called the node's own
-    edits drift, and HQPlayer played it, untracked, once the track ended;
-    the other way round, the entry played was removed from under it) — it
-    leaves the queue alone, the track
-    plays out, and the node knows it for its own — by its take, the
-    track_serial its Status gives there — until HQPlayer passes it. It keeps
-    a place in the queue's order, behind the last of the slots that were
-    before it still queued: behind it HQPlayer holds the queue from there,
-    an append included, and these count from that place — a second
-    removal, a play next (right behind it), the canary, the reconverge's
-    repair, Previous (the slot before it, as a press: HQPlayer's own would
-    leave the removed entry behind the one it lands on) and Next (HQPlayer's
-    own, onto the slot after it); a radio's clear keeps it, HQPlayer's first
-    entry then, the radio behind it. A new order made while it plays out is
-    refused: the reorder route asks for a playing slot (409). Left with it
-    (as of 2026-10-24): on HQPlayer 5, which names no take, a radio's clear
-    answered late — or a tick read just before it — loses it, reported as
-    another controller's with a short skip written; Previous pressed in
-    HQPlayer's own window replays the removed track after the one it lands
-    on, as another controller's, untracked; a Next or a Previous held during
-    a play next or a removal while it plays out counts from nothing and goes
-    nowhere; a DSP change that leaves HQPlayer stopped meanwhile resumes
-    nothing; and the end-of-queue archive does not run when the queue's last
-    slot played out. The other outputs keep the same place since 2026-12-25
-    (B-633 b: until then a DLNA renderer went on one slot too far, and it and
-    the local engine played the next they held already, whatever the queue said
-    by then). DLNA, where the removed track plays out too, takes back the next
-    it armed the moment another track follows, and knows any it may still hold;
-    a new order is taken there, the track that plays out standing where the
-    fewest others change their side of it. On this machine and in the browser
-    what took the place starts at once, and the local engine drops from its
-    buffer what no longer follows and decodes anew from there. The status names
-    it at no slot and as no other controller's, and its listen goes on;
-    stopped on it, the play press goes on with what followed it. A mirror
+    HQPlayer plays or pauses is never removed from it, on a tail mirror as in
+    step (since 2026-10-23), and since 2026-12-27 it stays in the queue too
+    (QUEUE-NOW-1, the owner's rule for every output: the track that plays, is
+    paused or is being started is not taken out; Next skips it). The manager
+    judges it first, by the item its latest status names, the track that
+    sounds while that slot waits for its stream, or the slot a start that
+    still runs goes to (`PlaybackManager._on_deck`,
+    `PlayerBackend.live_start`: not one an attempt closed on unplayed, nor
+    one a Stop came after, though a radio begun then keeps it still,
+    `start_slot`) — the slot, never the track: the
+    other slot of a track queued twice goes. Then the removal's own sequence
+    reads HQPlayer, which may have moved on by itself since that status: the
+    slot it reads there — by what its entry names, never by its place alone
+    (since 2026-12-19, B-502: a removal right after the playing track, under
+    a Status that gave the place from before a removal ahead of it, was taken
+    for that track's, and the one removed stayed in HQPlayer right behind it)
+    — or is about to open between two tracks stays as well. Either way nothing
+    is removed and the route answers 409, `reason` `playing`; a word held
+    meanwhile, a Next, counts from the track that plays. At rest — stopped,
+    or not answering — any slot goes, the one it stood on too: what took its
+    place is the current one, and Play starts it. Left with it (as of
+    2026-12-27): on a playlist that is no mirror (lost, drift) the removal
+    asks HQPlayer nothing, so a slot HQPlayer moved on to since the last
+    status, a poll ago at most, leaves the queue and plays out; HQPlayer 5,
+    which names no take, is read as past a start the moment a tick finds it
+    playing at all; and what reads as its own move to the next slot with no
+    attempt to judge it — HQPlayer 5's onto a track it refuses, a Stop made in
+    HQPlayer's own window in a track's last five seconds — keeps that slot
+    until HQPlayer plays or a Stop goes from here.
+    A track the queue let go of still plays out where a radio begins while a
+    start is on its way to another: the queue keeps the one the start goes to,
+    and what HQPlayer still plays under it (since 2026-12-26) the node knows
+    for its own — by its take, the track_serial its Status gives there — until
+    HQPlayer passes it. It stands before the queue's first slot: behind it
+    HQPlayer holds the queue whole, and a removal, a play next (right behind
+    it), the canary, the reconverge's repair and Next (HQPlayer's own, onto
+    the first slot) count from there. A new order made while it plays out is
+    refused: the reorder route asks for a playing slot (409). Left with it (as
+    of 2026-10-24): on HQPlayer 5 the radio's clear answered late — or a tick
+    read just before it — loses it, reported as another controller's with a
+    short skip written; a Next or a Previous held during a play next or a
+    removal while it plays out counts from nothing and goes nowhere; and a DSP
+    change that leaves HQPlayer stopped meanwhile resumes nothing. The other
+    outputs start what they are asked to at once, and let a track go only as
+    they move on to it by themselves while its removal is made: a DLNA
+    renderer the next it was armed with, taken out too late for the disarm,
+    which plays out — it takes back the next it armed after that the moment
+    another track follows, and knows any it may still hold (since 2026-12-25,
+    B-633 b); a new order is taken there, the track that plays out standing
+    where the fewest others change their side of it —, and on this machine and
+    in the browser what took the place starts at once, the local engine
+    dropping from its buffer what no longer follows and decoding anew from
+    there. The status names a track that plays out at no slot and as no other
+    controller's, and its listen goes on; stopped on it, the play press goes
+    on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
     entry it may go by — or, in step, one not the queue's (since 2026-12-19:
     the place alone had it remove the entry there, another controller's
@@ -1159,9 +1177,9 @@ comes after the control port answers again — so neither can end the wait.
     about to hand. The reconverge's repair lists the playlist again with its
     Status: one that changed since its first read has nothing removed
     from it — the entry playing least of all. A radio begun on
-    it while HQPlayer reads the slot the queue keeps leaves it in step — the
-    clear keeps the entry HQPlayer reads, the queue the slot it reads; begun
-    once HQPlayer moved on from that slot, it loses it.
+    it leaves it in step: the clear keeps the entry HQPlayer reads, and the
+    queue that entry's slot — the one HQPlayer moved on to since its last
+    status too (since 2026-12-26; till then the mirror was lost there).
   - **Drifted** by an edit made outside this node or a mirror step HQPlayer
     did not take: never reconciled on its own, and never edited by the
     queue's places — a remove, a reorder, a "play next" are the queue's
@@ -1250,8 +1268,8 @@ comes after the control port answers again — so neither can end the wait.
     stops HQPlayer for a Pause or a Stop made meanwhile. A Seek decides
     nothing about playing: it changes the second of the newest word — the
     newest start's (a start of its own, the same target), or after a Pause
-    or a Stop only the spot the press leaves. A new queue (a replace, the
-    radio) is the newest word as it is asked: what the hand-over still had
+    or a Stop only the spot the press leaves. A new queue (a replace) is the
+    newest word as it is asked: what the hand-over still had
     to send is dropped, a press it overtook takes no more words — a Play, a
     tap or a DSP change's resume made then is one of its own — and hands
     HQPlayer nothing the reconverge should wait for. One the command lock
@@ -1259,10 +1277,13 @@ comes after the control port answers again — so neither can end the wait.
     supersedes nothing, and a DSP change's resume still goes. While the
     press drives HQPlayer the play gate asks it nothing (a question would
     wait behind its Stop and adds). A queue edit meanwhile is the queue's: an
-    append follows behind what HQPlayer took (in step); anything else loses
-    the mirror, the start going at HQPlayer's own entry for the target — a
-    target removed starts the next track still queued — and what lies behind
-    it is the queue's once that start is over (since 2026-12-26, B-671: a row
+    append follows behind what HQPlayer took (in step); anything else — a
+    radio begun meanwhile too, which keeps the track the press starts (since
+    2026-12-26) — loses the mirror, the start going at HQPlayer's own entry
+    for the target — one taken out of the queue in the very moment of the tap
+    starts the next track still queued (since 2026-12-27 no later removal
+    takes it, QUEUE-NOW-1) — and what lies behind it is the queue's once that
+    start is over (since 2026-12-26, B-671: a row
     removed right after a tap played all the same, till the next Play). A queue
     that holds nothing for HQPlayer by the time the press hands it over
     (emptied while the press waited its turn, every slot left a gap there)
@@ -1284,7 +1305,39 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer holds no entry for (the horizon's, a landed one not yet
     handed, one whose bytes are away), Next is a tap on its row; a horizon
     whose stream failed is passed over. Where the queue ends rides on every
-    status (`at_end`).
+    status (`at_end`). Whether a paused HQPlayer plays at its own Next, or
+    moves on and stays paused, and what its Status says meanwhile, is not
+    known (from a playing one it was measured, from a paused one it was not,
+    as of 2026-12-26). So a Play, or a tap on that row, right behind the Next
+    is taken for the start the Next began and kept with it (`Attempt.play`,
+    B-678; until then it was taken and dropped, and an HQPlayer that stayed
+    paused stayed silent): where a status says HQPlayer is paused, it goes, a
+    start of that track — not on another controller's playlist, nor once a
+    newer word superseded it (since 2026-12-27) — so a pause made in
+    HQPlayer's own window before any status says it plays is undone: nothing
+    tells the two apart; where HQPlayer plays, or stands stopped between the
+    two tracks — they differ in rate, and it builds — nothing more is sent. A
+    status within a second of the Next that says paused on the take from
+    before it is no answer yet (`UNSAID_S`).
+- **The start on its way is where the queue counts from** (since
+  2026-12-26, B-678). While a start the person asked for is not read playing
+  yet, Status may still name the track before it: a tap's or a play press's,
+  one that waits for its stream, one HQPlayer builds — past its window too —
+  a Next's, HQPlayer's own advance between two tracks
+  (`PlayerBackend.start_slot`). A "play next" goes behind that start's
+  track, and a radio keeps it as its seed: a radio is a queue edit as any
+  other and supersedes no start — only a new queue does
+  (`CanonicalQueue.replaced_since`; the assistant's queue, an album's Play,
+  a session played again). While HQPlayer still holds the list the queue has
+  left by such an edit, Next and Previous press the slot beside that track:
+  HQPlayer's own would move it in the old list. A start whose track the queue
+  dropped meanwhile takes no Play there (since 2026-12-27): HQPlayer is
+  handed the queue. Until 2026-12-26 the radio was a
+  new queue: begun right after a tap, it dropped the start or cleared its
+  entry, and stood complete and stopped at its first row till a Play; and a
+  "play next" went behind the track before, to be passed over. On HQPlayer 6 a status that names the
+  take a jump left is none of the new start's (`Attempt._of_its_own`);
+  HQPlayer 5 names no take, and there it still counts as one.
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new
   order, a re-bind's or the reconverge's rebuild, the radio's clear — and,
   since 2026-10-14, a "play next" and a removal, which move HQPlayer's
@@ -1451,7 +1504,8 @@ comes after the control port answers again — so neither can end the wait.
   rotates under HQPlayer's command hold, before its PlaylistClear: busy or
   lent, refused before either; a clear HQPlayer refuses leaves the queue as
   it is and the radio follows it, history rotated (one it leaves unanswered
-  is the queue's: the radio goes on, the mirror lost).
+  is the queue's: the radio goes on, the mirror lost). With a start on its way
+  the clear is the queue's alone, and the history is rotated all the same.
 - **Embedded answers through its builds**, saying it plays with nothing out
   yet (`hqp_benchmark._building`, 25–70 s on a Pi 5): the poller reports that
   as a build too, and refuses nothing — there is no silence to queue into.
@@ -1665,9 +1719,11 @@ the owner's design.
   HQPlayer's Status position is no substitute: on 6.3.3 it moves in 0.04 s
   steps and read 0.0 at every pause of the lab run. The resume waits for
   the meter's first frame (the build's end). The onset and the end are a
-  frame's own time in its read plus Status's `output_delay` for the
-  filter — to σ 12–23 ms in PCM, ~0.1 s in SDM (but see below: Status's
-  `output_delay` is not always the real one); a read the reader came to
+  frame's own time in its read (since 2026-12-28 the onset of a play begun
+  with no lead is read off its first 0.5 s of frames: below) plus Status's
+  `output_delay` for the filter — to σ 12–23 ms in PCM, ~0.1 s in SDM, the spread between plays
+  and never the distance from the truth (see below: `output_delay` is a
+  reckoned figure); a read the reader came to
   late reads late (a check long: since AB-3 a pair round uncounted), and
   each slip in the record
   (`hqp_ab_slips`) says what read it.
@@ -1682,6 +1738,84 @@ the owner's design.
   and whether Status's figure converges through a play, is open (B-319).
   On the development machine SDM sinc-L's start (12.6 s) leaves it out of
   a sitting anyway.
+- **`output_delay` is reckoned, not measured** (2026-12-26, AB-BAR-1, the
+  records of AB-1's and AB-3's lab evenings read again): on HQPlayer's null
+  output it names the same figure to the microsecond as through a network
+  adapter, 1.000 s and the filter's own (1.001315 s, 3.229092 s). Against
+  the capture's own clock (PCM 16x, engines 6.3.3 and 6.4.2, a network
+  adapter into a loopback device) the sound left about 0.4 s after the
+  moment the sitting reckons for a resumed fragment and, until 2026-12-28,
+  about 0.1 s after it for one begun with no lead, whose first frame
+  reaches the meter about 0.3 s late (HQPlayer fills its buffers at a
+  Play). What another way to the DAC adds or takes is not measured. An error that is the way's own is the same for every
+  filter, so it falls out of the silence between two fragments; it moves
+  the sheet's bar, and the first silence after a tap. No fragment is cut
+  by it: a fragment's end is the meter's quiet and Status stopped, never a
+  reckoned moment (in those captures at least 1.3 s after the sound was
+  out on 6.4.2; on 6.3.3, for a short filter, 0.04–0.09 s).
+- **At a play's start Status may say another filter's `output_delay`**
+  (2026-12-28, AB-DELAY-1, the lab's Status series read again). A filter
+  changed over a running stream (engine 6.2.4, 7 of 7 changes): the
+  answers name the new filter and its rate at once and give the delay of
+  the filter before beside them for up to 0.76 s; `track_serial` does not
+  move. After a Stop and a Play (6.2.4, and ~170 plays of 6.3.3): a delay of 0
+  first, beside the old name and then the new one, for up to 1.7 s of a
+  long build, then the filter's own, there by the first sound on the meter
+  in each of 50 plays begun with no lead. So the delay comes last, and no
+  field of an answer (name, rate, serial) says it has come. On engine
+  6.5.0 (Linux arm64, ALSA; 2026-12-27) the bar of a filter whose own
+  delay is ~1.0 s ran 3.0 s behind its sound in every play, beside 0.7 s
+  for the other filter's: a delay near 3.27 s taken
+  once, at its warm-up. No Status series of 6.5.0 with a change of filter
+  exists, so that it keeps the old delay after a Stop too is an inference.
+- **A play's delay is what Status says last of it** (since 2026-12-28,
+  AB-DELAY-1; until then the first answer after the first frame stood for
+  the whole sitting, a 0 too). Status is asked at the meter's reads, 0.1 s
+  after its last answer at least, until the play's sound has left the
+  output, then each second; an answer counts that names the filter set,
+  gives a delay over 0 and is not of a stopped HQPlayer, and the last one
+  stands, its output rate with it. A play heard is said by the sitting's
+  figure at the meter's word, before Status is asked, so a slow answer makes
+  no bar late. Where its last word differs, the filter's `d`, `r`, `tail`
+  and rate are corrected for every play after. A figure of a warm-up alone
+  is corrected inside the filter's first play heard too: the bar's moment is
+  said again for the same `play` (from 0.02 s of difference, what a bar can
+  show) and the page follows it, never back. Once a whole play heard has
+  confirmed or corrected the figure (`Timing.heard`), its bar moves in no
+  later play: a delay of the filter before given at every start would tell
+  a long filter from a short one by the jump. The pair's
+  check of a silence is made at the play's end, with the play's own delay:
+  a round that ran by a wrong one is a slip and does not count. The passage
+  learned, with no figure yet, says nothing sounding until its first
+  answer. A warm-up with no such answer is played again, three times in
+  all, the last time the whole passage and not its 1 s cut; then a
+  candidate leaves with the timing's reason ("late"), and
+  without their own filter's the sitting ends in the words an HQPlayer 5
+  gets. `gap_first_s`, `gap_second_s` and `silence_s` of rows written
+  before may be off by the error of a delay; nothing reads them back into
+  a decision (the backup's merge copies them).
+- **A play begun with no lead is timed by its frames' pace** (since
+  2026-12-28, AB-DELAY-1): its onset is the earliest its first 0.5 s of
+  frames agree on, each its own time less its place after the first, for
+  its first frame is 0.27–0.39 s late (each of 92 such plays, PCM and SDM,
+  6.3.3 and 6.4.2). Against the captures (a network adapter) the reckoned
+  moment is then early by 0.42–0.46 s for a Play as it is for a resume
+  (0.40–0.54 s), where it was 0.06–0.14; and the chain's silence, said
+  0.27 s too long in PCM and 0.47 s in SDM, is 0.05 s short and 0.11 s long of
+  the captured (medians). A resume's onset stays its first frame's own time: the lead
+  plays that stretch out before the music (0.02–0.06 s of difference).
+  What is left is the way from HQPlayer's output to the DAC, another on
+  each output and unmeasured on ALSA.
+- **The sheet's bar** (since 2026-12-26, AB-BAR-1): each fragment heard has
+  a number and the moment its sound leaves the output on the sitting's
+  clock (`sounding`: `play`, `at_s`, `length_s`), said when its first
+  sound shows on the meter (and again where its delay is corrected), in
+  the hold's progress on the status stream
+  and in the view, each with that clock's time as it is made (`clock_s`).
+  The page bounds the distance between the two clocks by when each reading
+  was asked for and came, so the bar needs no answer to start, a slow link
+  does not move it, and a sheet opened in the middle of a fragment stands
+  where the sound is.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
   after Start since 2026-12-10 (AB-5; before the sheet until then) — plays every filter the sitting may play once and
   measures its delay, its start, its resume's way to the output and how
@@ -2266,7 +2400,7 @@ armed). A URI of ours an earlier attachment handed is ours too (since 2026-11-09
 ours at no slot: the external state ends, the node's Pause and Stop reach it, Now Playing names
 it by what the renderer reports of it with no slot, no listen of it is kept, its end advances
 nothing, and the next Play loads the queue's slot; Next and Previous count from that slot, as
-from a removal playing out — Next loads it, Previous the one before (since 2026-11-10). A take-back of the person's under way — its load, or its wait for the slot's stream
+from a track the queue let go playing out — Next loads it, Previous the one before (since 2026-11-10). A take-back of the person's under way — its load, or its wait for the slot's stream
 — is the newer word: nothing is ours again meanwhile.
 
 **A restarted HQPlayer gets the queue back.** The status poller
@@ -2695,7 +2829,12 @@ says it is stopped with its `track_serial` still the one from before the
 command — it has yet to take the start: Desktop 6.2.4, a heavy SDM filter on
 CUDA, answered the Play at once and said so until its engine ran
 (2026-10-21), where a start it takes moves the serial, one it refuses at once
-included (since 2026-10-24); the serial from before is the latest Status the
+included (since 2026-10-24) — but where the command found HQPlayer on an entry,
+playing or paused, a stop with the serial moved is the tail of that entry and
+the build of the next, as on its own advance, and the start goes on
+(`Attempt.from_entry`; from a pause since 2026-12-26, B-678: until then a Play
+pressed in that stop went as a start of its own, and HQPlayer, on no entry,
+played the queue's first track); the serial from before is the latest Status the
 poller asked before that command, whichever of its reads asked it (since
 2026-11-29: a start tapped inside the poller's first read of an HQPlayer, or
 the read of its return, knew none, and such a build was taken for its stop) —
@@ -2703,7 +2842,17 @@ what HQPlayer's meter stream showed meanwhile
 (the start signal, below), what the media
 proxy saw for that file's token (each request's status, range and bytes —
 `MediaProxy.hits`), and, read as it closes, HQPlayer's playlist: whether the
-expected entry is in it and whose entry it plays. A stop, a pause, a DSP change
+expected entry is in it and whose entry it plays. What it says is said of the
+track the start was for (`Attempt.target`; since 2026-12-26, B-678: until then
+of the one that had its slot by the close, a radio's or a removal's new one).
+A start HQPlayer never
+answered — the wait ran out, or its connection ended — is over at its first
+answer after, where that finds it stopped, or playing on what it played, with
+the take not moved (since 2026-12-26, B-678: until then it stood for under way
+up to the minute, and a Play or a tap on that very track did nothing). It is
+said unreachable then, the spot stays at its track, and what the person
+presses next goes; HQPlayer building it all the same is left to it, as past any
+window (`Attempt._unanswered`). A stop, a pause, a DSP change
 or a replaced playlist sent through the HQPlayer's link (the
 Web UI, the HQPlayer screen, both assistants) ends an attempt as the owner's
 — but a DSP change made before its start went, whose build that start waits
@@ -2730,7 +2879,7 @@ checked in this order — positive evidence before any absence of it:
 | `rejected` | PlaylistAdd or Play refused (HQPlayer's words quoted; "Empty transport" = nothing was taken), or the expected entry missing from its playlist | the file must be readable here; a copy in HQPlayer's library: Rescan it |
 | `rate_refused` | taken, then stopped at its start without moving, where the rate check (`backend/hqp_rate_check.py`) names why — the filter HQPlayer ran, by the ratio class HQPlayer describes it with and, on an engine of 6.2.4's major, the rule drawn from what was measured there: a filter described "up" under the track's rate (sinc-M aside; one HQPlayer stopped will stop, one not tried may — sinc-Mx too, since 2026-10-23), FFT or FIR at 1:1; a DSD track by the PCM rate HQPlayer's log names it converted the track to, never by its own (PCM mode only, since 2026-10-21); in SDM first the modulator, at a rate the atlas as published (the shipped file, its release dated) measured it refused for the track's family; with the adaptive output rate on, the cause HQPlayer finds no output rate for (no rate of the track's family listed, the family's rate above the chosen one, the modulator refused at all under it; since 2026-12-05, HQPlayer's "No suitable output rate" line quoted); with it not known and no line read (an HQPlayer on another machine), both rules, the adaptive one as checked, each way out under its "if", and a chosen rate of another family than the track's (since 2026-12-15, B-465) — or HQPlayer's log names a refused rate combination (its line quoted, attributed to nothing); judged at HQPlayer's first stop when the check names a cause without a hedge — a hedged one, the adaptive output rate not known, an "up" filter not tried, and a DSD track's, at the window; HQPlayer's own advance at its deadline, or at once on its log line here | a filter HQPlayer describes as Any, the adaptive output rate in HQPlayer's own settings, a rate of HQPlayer's list every track still to play reaches (named only when every one is refused, all of one family); after an "up" filter's stop, a filter described without "up", or the track's own rate or a power-of-two multiple of it (a DSD track: twice the rate HQPlayer converted it to, or a higher power-of-two multiple); after a 1:1 refusal, another filter or rate; another modulator or rate; with the adaptive output rate on, “48k DSD” turned on, the family's rate as the output rate, another output rate or modulator; with it not known, each of these under its "if" — the highest rate of the track's family HQPlayer lists, if it picks the rate itself |
 | `not_played` | taken (bytes served, or a path) but never `playing`, or it stopped again | HQPlayer's log, the DSP line |
-| `unknown` / `interrupted` | nothing explains it / another action took over first (not counted) | HQPlayer's log |
+| `unknown` / `interrupted` | nothing explains it / another action took over first, or HQPlayer stands paused at the end: in its own window, or a Next it took while paused (since 2026-12-26) (not counted) | HQPlayer's log |
 
 The brief's order put the proxy before positive evidence and drift last;
 measured traces show why not: a Next onto a track HQPlayer pre-buffered for
@@ -2805,7 +2954,9 @@ stays at 0, its sound from its first after the take that ran its length
 moves judges the end itself. The entry a jump leaves, sounding on for a
 moment past the take, and a build or a tail before the entry's first
 sound are none of it, and a status of that entry read before the new
-one's first sound moves no position. So the window lasts to the
+one's first sound moves no position — nor is one on the take
+before the jump a start of the new one (since 2026-12-26; HQPlayer 5 names no
+take). So the window lasts to the
 attempt's close: the meter sees an
 end its Status may not show. A start window does not ask a port that
 refused at this attach again (HQPlayer's return or the next attach does),
@@ -2931,7 +3082,7 @@ the start is for (a track queued twice is two) and the second it starts at
 entry a Play from a stop starts, where the last status names the one
 HQPlayer rests on (none named, none known); the one HQPlayer's own Next or
 Previous moves to, from the entry the start under way is for, else from the
-place of the node's own removal playing out, else, on the whole mirror, from
+place of a track the queue let go playing out, else, on the whole mirror, from
 what the last status named; or the one its own advance moves on to (out of
 such a removal, the slot after its place) — from 0. So a tap, always from 0,
 of a track resuming at 1:30 is another start, and goes. Every word is

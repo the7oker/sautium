@@ -499,11 +499,13 @@ def _album_rows(cur):
 
 def _mint(cur, numbers=None):
     """MusicBrainz's tracklist of the copy's album, a slot per file (numbered
-    below `numbers` when given), as the mint writes it."""
+    below `numbers` when given), and its release group, as the mint writes them."""
     cur.execute("""INSERT INTO album_tracks (album_id, track_id, disc, position)
                    SELECT av.album_id, mf.track_id, 1, mf.track_number
                      FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
                     WHERE %(n)s::int IS NULL OR mf.track_number < %(n)s""", {"n": numbers})
+    cur.execute("UPDATE albums SET musicbrainz_id = gen_random_uuid(), mb_match_confidence = 'overlap_verified' "
+                "WHERE id IN (SELECT album_id FROM album_tracks)")
 
 
 def test_a_copy_retagged_out_of_an_album_musicbrainz_wrote_leaves_its_tracklist(cur, library, template):

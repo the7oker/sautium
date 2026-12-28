@@ -658,17 +658,20 @@ def notify_identity_subscribers() -> None:
 
 
 def identity_event() -> Dict[str, Any]:
-    """This node's identity as the worker last published it, for the page:
-    its status and detail, the lottery's progress, and whether the account's
+    """This node's identity as the worker, or the making of its key before
+    it (device_auth._publish_birth, _say_key_made), last published it:
+    its status and detail, the lottery's progress, the time its key takes
+    while one is being made (`expected_s`), and whether the account's
     email is verified — the other way to an identity, offered beside a proof
-    that is still being mined or waits for memory. No status while no
-    worker ever published (no account yet, P2P off). `support_known`: what a
+    that is still being mined or waits for memory. No status while
+    nothing was ever published (no account yet). `support_known`: what a
     node with no identity can still reach (routers.p2p.support_known)."""
     from routers.p2p import support_known
     state = _read("p2p.identity") or {}
     row = db_query_one("SELECT email_verified FROM user_profile WHERE id = 1")
     return {"status": state.get("status"), "detail": state.get("detail"),
             "attempts": state.get("attempts"), "p_done": state.get("p_done"),
+            "expected_s": state.get("expected_s"),
             "email_verified": bool(row and row.get("email_verified")),
             "support_known": support_known()}
 
@@ -1267,7 +1270,7 @@ def _write(key: str, value: Any) -> bool:
 # progress surfaced in the Library payload, woken over the shared library
 # SSE channel; jobs of both families run one at a time on one worker.
 import dump_common
-from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck
+from dump_job import DumpBusy, DumpJob, InsufficientDisk, NightlyCheck, StillCancelling
 
 
 def _mb_post_load(job: DumpJob, result: Dict) -> None:
@@ -1619,6 +1622,9 @@ def _library_state() -> Dict[str, Any]:
         "running":           bool(_enrich_state.get("running")),
         "cancel_requested":  bool(_enrich_state.get("cancel_requested")),
         "progress":          _enrich_state.get("progress"),
+        # its line says the wait for the quiet hours' end: the page puts the
+        # way to the hours under it
+        "quiet":             load_meter.says_quiet(_enrich_state.get("progress")),
     }
 
     # The screen reads each folder's state from the looks; opening it is a
@@ -4929,6 +4935,25 @@ def _dump_delete(job: DumpJob) -> Dict[str, Any]:
     return {"success": True, **result}
 
 
+def _dump_cancel(job: DumpJob) -> Dict[str, Any]:
+    """Stop the family's download or load, wherever it is; what it fetched
+    stays on the disk for the next one."""
+    if not job.cancel():
+        raise HTTPException(status_code=409, detail="There is nothing left to cancel.")
+    return {"success": True}
+
+
+def _dump_delete_kept(job: DumpJob) -> Dict[str, Any]:
+    """Remove what a download left on the disk, the database beside it kept."""
+    try:
+        return {"success": True, "freed_bytes": job.delete_kept()}
+    except DumpBusy as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except OSError as e:
+        logger.error("%s: the kept download was not deleted: %s", job.family, e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 def _dump_status(job: DumpJob) -> Dict[str, Any]:
     """Dump state + disk budget in one read — what the assistant's
     *_dump_status tool quotes before offering (or declining) a download —
@@ -4950,6 +4975,8 @@ def _dump_update(job: DumpJob, force: bool) -> Dict[str, Any]:
         raise HTTPException(status_code=507, detail=str(e))
     except dump_common.NoDatabase as e:
         raise HTTPException(status_code=503, detail=str(e))
+    except StillCancelling as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except DumpBusy:
         notify_library_subscribers()
         return {"success": True, "running": True}
@@ -4976,6 +5003,16 @@ def mb_update(force: bool = False) -> Dict[str, Any]:
     return _dump_update(mb_job, force)
 
 
+@router.post("/musicbrainz/cancel")
+def mb_cancel() -> Dict[str, Any]:
+    return _dump_cancel(mb_job)
+
+
+@router.post("/musicbrainz/kept/delete")
+def mb_delete_kept() -> Dict[str, Any]:
+    return _dump_delete_kept(mb_job)
+
+
 @router.put("/listenbrainz")
 def put_lb_prefs(req: DumpPrefs) -> Dict[str, Any]:
     return _dump_prefs(lb_job, req)
@@ -4994,6 +5031,16 @@ def lb_status() -> Dict[str, Any]:
 @router.post("/listenbrainz/update")
 def lb_update(force: bool = False) -> Dict[str, Any]:
     return _dump_update(lb_job, force)
+
+
+@router.post("/listenbrainz/cancel")
+def lb_cancel() -> Dict[str, Any]:
+    return _dump_cancel(lb_job)
+
+
+@router.post("/listenbrainz/kept/delete")
+def lb_delete_kept() -> Dict[str, Any]:
+    return _dump_delete_kept(lb_job)
 
 
 @router.get("/databases")

@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query
 
+from album_identity import files_name
 from db_pool import db_query, db_query_one
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from entity_hydration import album_headers, hydrate_albums
@@ -58,7 +59,8 @@ _PICKED_FILES = f"""
 
 def _disc_names(album: dict, params: dict) -> dict:
     """{disc: the name its files' tag gives it}, of an owned album whose discs
-    are tagged each its own way ("Sunset"); empty for any other."""
+    are tagged each its own way ("Sunset"); empty for any other. A file that
+    is away says it only where none of the disc's is here."""
     if len({t["disc_number"] for t in album["tracks"]}) < 2:
         return {}
     from canon.card_names import disc_names
@@ -66,7 +68,8 @@ def _disc_names(album: dict, params: dict) -> dict:
         WITH picked AS ({_PICKED_FILES})
         SELECT DISTINCT ON (1) {song_disc('p')} AS disc, p.raw_album AS tag
           FROM picked p WHERE {song_disc('p')} IS NOT NULL
-         GROUP BY 1, 2 ORDER BY 1, count(*) DESC, 2""", params)})
+         GROUP BY 1, 2
+         ORDER BY 1, count(*) FILTER (WHERE p.why IS DISTINCT FROM 'away') DESC, count(*) DESC, 2""", params)})
 
 
 def _refused_folder(file_ids: list) -> Optional[dict]:
@@ -607,7 +610,8 @@ def get_album(
                             'MAX(bit_depth) FILTER (WHERE is_lossless)')} AS quality,
                SUM(duration_seconds)         AS total_duration,
                CASE WHEN COUNT(DISTINCT album_variant_id) = 1
-                    THEN MIN(album_variant_id) END AS variant_id
+                    THEN MIN(album_variant_id) END AS variant_id,
+               COALESCE(array_agg(btrim(raw_album)) FILTER (WHERE btrim(raw_album) <> ''), '{{}}') AS names
         FROM picked
     """, params)
     album["quality"] = qrow["quality"]
@@ -656,6 +660,10 @@ def get_album(
     # Composer line names no one of them (rule 8)
     _composer_lines(album, _album_people(album, owned=True))
     album["disc_names"] = _disc_names(album, params)
+    # The name the listed files give the album, where it is another than the
+    # title: MusicBrainz's, or the owner's folder's
+    album["files_name"] = None if params["loose"] else files_name(
+        qrow["names"], album["title"], [h["name"] for h in album["credit"]])
     # Album-grain genres (deduped across filetag/mb, ranked by count), falling
     # back to the header's first artist's genres when the album has none — the
     # same rule the phantom-album page uses, so both render identically.

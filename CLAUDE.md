@@ -304,8 +304,8 @@ below bind with or without it.
    node uses its own pair — 8832 (media) / 8833 (GENA), `ports.media`/
    `ports.gena` in config.json → `MEDIA_PROXY_PORT`/`DLNA_GENA_PORT` —
    because the Docker node's forward holds 8830-8831 even while the
-   container is down; the launcher auto-creates its firewall rule
-   "Sautium (TCP 8832,8833)" (profile=any). Same LAN-only rules apply.
+   container is down; its firewall rules are rule 7's. Same LAN-only rules
+   apply.
    None of these ports may ever be UPnP-forwarded or otherwise exposed
    beyond the LAN. Since 2026-11-15 (the owner's answer to PI-NODE-1 Q27)
    the owner's own tailnet counts as his LAN for them: they may be
@@ -374,12 +374,12 @@ below bind with or without it.
    classifies networks as Public surprisingly often (Wi-Fi hand-off
    bugs, user clicks "Public" by mistake) — a profile-locked rule
    would silently break phone access at the worst moment. The
-   bind-address layer is enough. The launcher's own rule for its Web UI
-   port (18000) is the exception, on purpose: profile private, because a
-   laptop goes to cafés and hotels — on a Wi-Fi Windows calls Public
-   neither the phone nor the strangers there reach it, while its media pair
-   (8832/8833) stays `profile=any` for the renderers (SECURITY-PRE-RELEASE
-   Q4, 2026-11-18).
+   bind-address layer is enough. The launcher's own rules are the
+   exception, by program (`desktop/windows_firewall.py`): its Web UI port
+   (18000) and `Sautium.exe` allowed on Private, a Block on Public and
+   Domain, because a laptop goes to cafés and hotels; its media pair
+   (8832/8833) allowed on every network for the renderers. The Block is
+   also what keeps Windows from asking: never drop it.
 8. **The Web UI is plain HTTP — no browser certificate, ever.**
    A certificate a stock phone trusts cannot exist for a LAN address
    (public CAs may not issue one since 2015; a public name resolving
@@ -397,7 +397,7 @@ below bind with or without it.
    that node's bearer token); the Codex device code comes back only
    sealed — through one helper each side (`routers/auth.boxed`,
    `Sautium.auth.boxed`), and the route refuses the plain body. **A
-   paired browser is the owner** (the owner's decision of 2026-12-01,
+   paired browser is the owner** (2026-12-01,
    STEP-UP-PIN-1 §7): the changes that act outside the node and outlast
    every sign-out — the account email, an invite link with rights or any
    widening of a link, the AI key, an agent's sign-in — ask for nothing
@@ -405,10 +405,11 @@ below bind with or without it.
    (`routers/settings.report_change`: what, when, the address only where
    the node sees the real one) and undone where it shows, and pairing
    says what it gives. Only a change of who the node is still asks — the
-   account's password, or on an account with no password the host's
-   pairing code (`routers/auth.vouch_identity`). The pairing door stays
+   account's password, on an account with no password the host's pairing
+   code, or, to start over one whose key was never made, the host's setup
+   code (`routers/auth.vouch_identity`). The pairing door stays
    the boundary: a browser gets its token only by the host's code, the
-   password or a paired browser's one-use link (2026-12-13, B-424).
+   password or a paired browser's one-use link (B-424).
    Signing itself never needed the transport — the token never travels.
    Do not add a self-signed listener back "for security": it adds a
    warning and no protection the box does not give. TLS for the Web UI is

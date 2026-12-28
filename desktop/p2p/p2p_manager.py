@@ -63,12 +63,12 @@ def settled_port(config: dict) -> int:
     one, UDP. The first stays this node's: a start that finds it free is back
     on it, with the forward its owner may have made by hand.
 
-    Asked before anything names the port: the firewall's rule, the router's
-    mapping, the DHT, the beacon and the chat are all given what this returns.
+    Asked before anything names the port: the router's mapping, the DHT, the
+    beacon and the chat are all given what this returns.
     What still names the other one ends by itself — a DHT entry at its TTL, a
     LAN peer's at its expiry — and nobody takes what answers there for this
-    node: a peer knows it by its key, not its port. The firewall's rules stay
-    for the two (service_manager._firewall_rules)."""
+    node: a peer knows it by its key, not its port. Windows' firewall has this
+    program's rules, whatever its port (windows_firewall.wanted)."""
     from desktop.config_manager import SettingsError, save_config
     p2p = config.setdefault("p2p", {})
     port, spare = p2p.get("listen_port", 19000), p2p.get("spare_port")
