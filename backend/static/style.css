@@ -2911,8 +2911,10 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   display: contents;
 }
 /* "Composer: …" under the artist line — the names every shown track has,
-   each a link to his page; muted beside the artist it follows. */
-.album-composer-line {
+   each a link to his page; muted beside the artist it follows. The same
+   line says what the files call an album the page calls otherwise. */
+.album-composer-line,
+.album-files-name {
   margin-top: calc(4 * var(--px));
   font-size: calc(13 * var(--px));
   line-height: 1.35;
@@ -2927,6 +2929,7 @@ img:not([hidden]) + .placeholder-badge { display: none; }
   color: var(--color-text);
   cursor: pointer;
 }
+.album-files-name { overflow-wrap: anywhere; }
 /* Compact pill that opens the variant picker sheet; only rendered when
    the album has more than one rip. Mono+blue label matches the visual
    language used for other technical readouts (BPM, sample rate). A row of

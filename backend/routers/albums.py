@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query
 
+from album_identity import files_name
 from db_pool import db_query, db_query_one
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from entity_hydration import album_headers, hydrate_albums
@@ -609,7 +610,8 @@ def get_album(
                             'MAX(bit_depth) FILTER (WHERE is_lossless)')} AS quality,
                SUM(duration_seconds)         AS total_duration,
                CASE WHEN COUNT(DISTINCT album_variant_id) = 1
-                    THEN MIN(album_variant_id) END AS variant_id
+                    THEN MIN(album_variant_id) END AS variant_id,
+               COALESCE(array_agg(btrim(raw_album)) FILTER (WHERE btrim(raw_album) <> ''), '{{}}') AS names
         FROM picked
     """, params)
     album["quality"] = qrow["quality"]
@@ -658,6 +660,10 @@ def get_album(
     # Composer line names no one of them (rule 8)
     _composer_lines(album, _album_people(album, owned=True))
     album["disc_names"] = _disc_names(album, params)
+    # The name the listed files give the album, where it is another than the
+    # title: MusicBrainz's, or the owner's folder's
+    album["files_name"] = None if params["loose"] else files_name(
+        qrow["names"], album["title"], [h["name"] for h in album["credit"]])
     # Album-grain genres (deduped across filetag/mb, ranked by count), falling
     # back to the header's first artist's genres when the album has none — the
     # same rule the phantom-album page uses, so both render identically.

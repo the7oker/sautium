@@ -1117,6 +1117,17 @@ its concert on one card are the same tracks, and by the track alone the
 concert's were not listed. The page calls a disc by what its files' tag says
 and the other discs' do not ("Disc 2 · Sunrise", `card_names.disc_names`).
 
+**What the files call the album** (since 2026-12-27, ALBUM-WORD-1, B-666): the
+tags are never written, so where a person would take their name for another
+one than the card's the page says it, "In your files: …"
+(`album_identity.files_name`, over the files the page lists: another copy
+picked says its own). Not said for case, punctuation, accents, a misspelt
+letter, a disc's mark, a format's word, the artist's own name, or more said
+beside the same name; nor where one listed file is called as the card is, or
+where they agree on no name (the disc headers say those). In a library of about
+4,000 albums one in thirty has the line; by `release_match_key` one in six
+would. Nothing is stored, and the canon does not read it.
+
 **What goes by the card's name elsewhere.** A tile of several editions, and
 their page, are called as their group (`release_groups._group_names`), none of
 them need be. The

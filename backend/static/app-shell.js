@@ -7515,6 +7515,11 @@
   function albumCreditText(credit) {
     return (credit || []).map(c => c.name + (c.join || '')).join('').trim();
   }
+  // What the album is called in his files, where the page calls it otherwise
+  // (albums.py files_name): of the copy that shows, as the tracklist is
+  function filesNameHtml(name) {
+    return !name ? '' : `<div class="album-files-name">In your files: <bdi>${escapeHtml(name)}</bdi></div>`;
+  }
   // A row's own artists, where they are not the header's: "X feat. Y, Z",
   // several primary artists joined by " & ". Plain text: the row plays.
   function trackArtistsLine(t) {
@@ -7854,6 +7859,7 @@
           <h1 class="album-title-line">${escapeHtml(d.title || '')}</h1>
           ${creditHtml}
           ${composerHtml}
+          ${filesNameHtml(d.files_name)}
           ${variantHtml}
           <div class="album-meta-row">
             ${d.year ? `<span class="am-year">${d.year}</span><span class="am-dot"></span>` : ''}
