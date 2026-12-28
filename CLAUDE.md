@@ -397,7 +397,7 @@ below bind with or without it.
    that node's bearer token); the Codex device code comes back only
    sealed — through one helper each side (`routers/auth.boxed`,
    `Sautium.auth.boxed`), and the route refuses the plain body. **A
-   paired browser is the owner** (the owner, 2026-12-01,
+   paired browser is the owner** (2026-12-01,
    STEP-UP-PIN-1 §7): the changes that act outside the node and outlast
    every sign-out — the account email, an invite link with rights or any
    widening of a link, the AI key, an agent's sign-in — ask for nothing
