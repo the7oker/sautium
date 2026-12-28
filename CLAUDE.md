@@ -397,7 +397,7 @@ below bind with or without it.
    that node's bearer token); the Codex device code comes back only
    sealed — through one helper each side (`routers/auth.boxed`,
    `Sautium.auth.boxed`), and the route refuses the plain body. **A
-   paired browser is the owner** (the owner's decision of 2026-12-01,
+   paired browser is the owner** (the owner, 2026-12-01,
    STEP-UP-PIN-1 §7): the changes that act outside the node and outlast
    every sign-out — the account email, an invite link with rights or any
    widening of a link, the AI key, an agent's sign-in — ask for nothing
@@ -405,10 +405,11 @@ below bind with or without it.
    (`routers/settings.report_change`: what, when, the address only where
    the node sees the real one) and undone where it shows, and pairing
    says what it gives. Only a change of who the node is still asks — the
-   account's password, or on an account with no password the host's
-   pairing code (`routers/auth.vouch_identity`). The pairing door stays
+   account's password, on an account with no password the host's pairing
+   code, or, to start over one whose key was never made, the host's setup
+   code (`routers/auth.vouch_identity`). The pairing door stays
    the boundary: a browser gets its token only by the host's code, the
-   password or a paired browser's one-use link (2026-12-13, B-424).
+   password or a paired browser's one-use link (B-424).
    Signing itself never needed the transport — the token never travels.
    Do not add a self-signed listener back "for security": it adds a
    warning and no protection the box does not give. TLS for the Web UI is
