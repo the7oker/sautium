@@ -5,11 +5,13 @@ start, as the MusicBrainz one is: nothing said it had been cut, the page read
 The real loader over a database of the test's own and a package of a hundred
 rows; nobody is asked for anything: what fetches fails the test."""
 
+import functools
 import hashlib
 import io
 import json
 import sys
 import tarfile
+import time
 import types
 import uuid
 from pathlib import Path
@@ -282,28 +284,108 @@ def test_a_bad_package_is_removed_and_the_next_update_takes_the_newest(statistic
     assert _nothing_left(statistics) and _refused(statistics) is None
 
 
-@pytest.mark.parametrize("wrong", ["the sum it names", "the package"])
 @pytest.mark.parametrize("version", [NEW, NEWER], ids=["the same dump's, mended", "a later dump's"])
-def test_the_next_sautiums_package_is_tried_by_the_night_where_the_last_was_refused(
-        statistics, job, monkeypatch, version, wrong):
+def test_the_next_sautiums_package_is_tried_by_the_night_where_the_last_was_refused(statistics, job, version):
     """What is refused is the package, by its sum, and not all there will be of its dump."""
     statistics.publish(NEW)
-    path = Path(lb._package_path(NEW))
-    if wrong == "the package":
-        statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
-        job.start()                                         # the first failure is forgiven
-        assert _ended(job) and path.exists()
-    else:
-        good = path.read_bytes()
-        path.unlink()
-        lb.published.LB_PACKAGE.write_text(json.dumps({**lb.package(), "sha256": "0" * 64}))
-        monkeypatch.setattr(lb, "download_resumable", lambda url, to, *a, **k: Path(to).write_bytes(good))
+    path = statistics.spoil(NEW, lambda b: b"<html>Not found</html>")
+    job.start()                                             # the first failure is forgiven
+    assert _ended(job) and path.exists()
     job.start()
     assert _ended(job) and job.state["error"] and not path.exists() and _refused(statistics) == NEW
     assert _night(statistics, job, "listenbrainz", after=48) == "refused" and not job.state["running"]
     statistics.publish(version)
     assert _night(statistics, job, "listenbrainz", after=48) is True
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == version
+
+
+def _served(statistics, monkeypatch, *answers):
+    """The package of NEW is not on the disk; each download gives the next of `answers`, None the package itself."""
+    statistics.publish(NEW)
+    path = Path(lb._package_path(NEW))
+    good, answers = path.read_bytes(), list(answers)
+    path.unlink()
+
+    def download(url, to, *a, **k):
+        answer = answers.pop(0)
+        Path(to).write_bytes(good if answer is None else answer)
+    monkeypatch.setattr(lb, "download_resumable", download)
+    return path
+
+
+def test_bytes_that_are_not_the_packages_are_asked_for_again_another_night(statistics, job, monkeypatch):
+    """One page of an error in place of the file, and no night asked again until the next release."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    path = _served(statistics, monkeypatch, b"<html>Sorry</html>", None)
+    assert job.nightly_check(time.time() + 24 * 3600) is True
+    assert _ended(job) and "checksum mismatch" in job.state["error"] and not path.exists()
+    assert lb.loaded_version() == OLD and lb.stats()["loaded"] and lb.load_cut() is None
+    assert job.nightly_check(time.time() + 48 * 3600) is True
+    assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
+
+
+def test_two_downloads_of_one_package_do_not_write_into_one_file(statistics, monkeypatch):
+    path, seconds = _served(statistics, monkeypatch, None, b"never written"), []
+
+    def first(url, to, *a, download=lb.download_resumable, **k):
+        with pytest.raises(RuntimeError, match="^a dump load is running$"):
+            lb.download(lb.package())
+        seconds.append(path.exists())
+        download(url, to)
+    monkeypatch.setattr(lb, "download_resumable", first)
+    lb.download_and_load()
+    assert seconds == [False] and lb.loaded_version() == NEW
+    with lb.alone(lb.LB_FETCH_LOCK_KEY):                    # and the lock went with the download
+        pass
+
+
+def test_new_rows_and_their_version_are_one_step(statistics, monkeypatch):
+    """A node that went down between the two signed the new counts under the old version until its load was finished."""
+    statistics.publish(OLD)
+    lb.download_and_load()
+    statistics.publish(NEW)
+    seen = []
+
+    def looks(*a, place, **k):
+        seen.append((statistics.one("SELECT min(dump_version) FROM lb_recording"), lb.loaded_version()))
+        return place(*a, **k)
+    for name in ("change_place", "record_load"):
+        monkeypatch.setattr(lb, name, functools.partial(looks, place=getattr(lb, name)))
+    lb.download_and_load()
+    assert seen == [(OLD, OLD)] * 2 and lb.loaded_version() == NEW
+    assert statistics.one("SELECT (SELECT xmin::text FROM pg_class WHERE oid = 'lb_recording'::regclass) = "
+                          "(SELECT xmin::text FROM user_settings WHERE key = 'listenbrainz.db_version')")
+    # The planner knows them as they come into use
+    assert statistics.one("SELECT count(DISTINCT tablename) FROM pg_stats "
+                          "WHERE tablename IN ('lb_recording', 'lb_artist')") == 2
+
+
+def test_a_record_with_no_sum_is_no_reason_to_fail(statistics, job):
+    statistics.publish(NEW)
+    statistics.cur.execute("INSERT INTO user_settings (key, value) VALUES ('listenbrainz.load_under_way', %s::jsonb)",
+                           (json.dumps({"version": NEW}),))
+    assert lb.cut_on_disk() is None
+    lb.download_and_load()
+    assert lb.loaded_version() == NEW and _nothing_left(statistics)
+
+
+@pytest.mark.parametrize("speaks", ["nothing", "a refusal that keeps it", "a wish"])
+def test_a_current_nights_check_takes_away_the_archives_nothing_speaks_of(statistics, job, speaks):
+    """Up to 25 GB lay there for ever: the night said "current" and the row offered only to delete them."""
+    statistics.publish(NEW)
+    lb.download_and_load()
+    left = [statistics.data / f"listenbrainz-statistics-dump-{OLD}.tar.zst", Path(lb._package_path(OLD))]
+    for path in left:
+        path.write_bytes(bytes(100))
+    (statistics.data / "a person's.txt").write_text("not ours")
+    if speaks == "a wish":
+        job._write("listenbrainz.dump_wished", True)
+    elif speaks != "nothing":
+        job._write("listenbrainz.dump_refused", {"version": NEWER, "at": 0, "kept": True})
+    assert job.nightly_check(time.time() + 3600) is False
+    assert job._read("listenbrainz.last_check")["outcome"] == "current"
+    assert [p.exists() for p in left] == [speaks != "nothing"] * 2 and (statistics.data / "a person's.txt").exists()
 
 
 @pytest.mark.parametrize("dump", [NEW, NEWER], ids=["the package's own", "a later one"])

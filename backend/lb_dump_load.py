@@ -40,15 +40,14 @@ import os
 import re
 import tarfile
 import time
-from contextlib import nullcontext
 from typing import Dict, Optional, Tuple
 
 import dump_common
 from desktop import db_init, dump_sizes
 from desktop.p2p import published
-from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, change_place, copy_rows, discard_other_versions,
-                         download_resumable, empty_tables, ending, load_lock, noop as _noop, reading, rebuild_indexes,
-                         record_load, refusing, standing, table_stats, unlock_all, verified)
+from dump_common import (NO_HOLD, Hold, ProgressCb, ProgressReader, alone, change_place, copy_rows,
+                         discard_other_versions, download_resumable, empty_tables, ending, load_lock, noop as _noop,
+                         reading, rebuild_indexes, record_load, refusing, standing, table_stats, unlock_all, verified)
 
 logger = logging.getLogger("lb_dump_load")
 
@@ -71,6 +70,8 @@ _LEDGERS = ("lb_slice_fetches", "lb_slice_blobs", "lb_slice_requests")
 # half-built table would be signed and closed for good on the requester),
 # slice imports queue behind it. Never MB's 0x6D626C64.
 LB_LOAD_LOCK_KEY = 0x6C626C64  # "lbld"
+# ...and the one who fetches the package: no slice waits for a download
+LB_FETCH_LOCK_KEY = 0x6C626674  # "lbft"
 DB_VERSION_KEY = "listenbrainz.db_version"
 # A load begun and not ended: {"version", "sha256" of its package, "held", what
 # the tables took as it began}. A restore takes it away (node_backup.DUMP_LOADING)
@@ -125,21 +126,22 @@ def loaded_version() -> Optional[str]:
 
 def download(pinned: Dict, progress_cb: ProgressCb = _noop, hold: Hold = NO_HOLD) -> str:
     """Resumable download of the package, verified against the tree's sum of
-    it before anything reads it."""
+    it before anything reads it. Bytes that are not the package's say nothing
+    of the package: they are thrown away, and another night asks again. One
+    process at a time writes the file."""
     import httpx
     path = _package_path(pinned["version"])
-    discard_other_versions(_DATA, _ANY_VERSION, path)
-    resumed = os.path.exists(path)      # begun before this, it may have been spoiled here, not by the server
-    try:
-        download_resumable(pinned["url"], path, progress_cb, label="ListenBrainz statistics",
-                           headers=_HEADERS, hold=hold)
-    except httpx.HTTPError as e:
-        if dump_common.absent(e):
-            raise NotOffered() from e
-        if dump_common.silent(e):
-            raise ConnectionError("could not reach the server that has the statistics") from e
-        raise
-    with nullcontext() if resumed else refusing(REFUSED_KEY, pinned["version"], path, package=pinned["sha256"]):
+    with alone(LB_FETCH_LOCK_KEY):
+        discard_other_versions(_DATA, _ANY_VERSION, path)
+        try:
+            download_resumable(pinned["url"], path, progress_cb, label="ListenBrainz statistics",
+                               headers=_HEADERS, hold=hold)
+        except httpx.HTTPError as e:
+            if dump_common.absent(e):
+                raise NotOffered() from e
+            if dump_common.silent(e) or isinstance(e, httpx.HTTPStatusError):
+                raise ConnectionError("could not reach the server that has the statistics") from e
+            raise
         return verified(path, pinned["sha256"], progress_cb, hold)
 
 
@@ -194,17 +196,23 @@ def _key(table: str, column: str) -> str:
             f"ALTER TABLE {table} ADD CONSTRAINT {table}_pkey PRIMARY KEY USING INDEX {table}_pkey")
 
 
-def _put_in_use(conn, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
-    """The filled tables indexed (``hold`` asked before each build), then
-    swapped in for the old ones in one short transaction. They are no reader's
-    until the swap, so a pause between them shows nobody half, and until it
-    commits a Cancel leaves the old ones as they are."""
+def _put_in_use(conn, version: str, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
+    """The filled tables indexed and analyzed (``hold`` asked before each),
+    then swapped in for the old ones in one short transaction, their version
+    with them: a slice cut from new rows under the old version would be signed
+    so. They are no reader's until the swap, so a pause between them shows
+    nobody half, and until it commits a Cancel leaves the old ones as they are."""
     rebuild_indexes(conn, {
         "lb_recording_new_pkey": _key("lb_recording_new", "recording_mbid"),
         "idx_lb_recording_artists_new": "CREATE INDEX idx_lb_recording_artists_new "
                                         "ON lb_recording_new USING gin (artist_mbids)",
         "lb_artist_new_pkey": _key("lb_artist_new", "artist_mbid"),
     }, lambda f: progress_cb({"phase": "indexing", "pct": min(99, round(f * 100))}), hold)
+    for i, table in enumerate(TABLES):
+        hold()
+        progress_cb({"phase": "analyzing", "table": table, "pct": round(i / len(TABLES) * 100)})
+        with conn.cursor() as cur:
+            cur.execute(f"ANALYZE {table}_new")
 
     with change_place(conn, progress_cb) as cur:
         cur.execute("DROP TABLE lb_recording")
@@ -216,15 +224,16 @@ def _put_in_use(conn, progress_cb: ProgressCb, hold: Hold = NO_HOLD) -> None:
         cur.execute("ALTER INDEX lb_artist_new_pkey RENAME TO lb_artist_pkey")
         # The dropped tables took the assistant's grants with them.
         db_init.grant_assistant_reads(cur)
+        _mark_loaded(cur, version)
         hold.finishing()
 
 
 def stream_load(version: str, progress_cb: ProgressCb = _noop,
                 hold: Hold = NO_HOLD, locked: bool = False) -> Dict[str, int]:
-    """Fill + index + swap under the loader's advisory lock (``locked``: the
-    caller has it, a whole load's load_lock); ANALYZE after. ``hold`` is asked
-    between statements, under the lock: the slice server answers 503 while it
-    is held, as for the whole load. Returns the rows of each table."""
+    """Fill, index and swap under the loader's advisory lock (``locked``: the
+    caller has it, a whole load's load_lock). ``hold`` is asked between
+    statements, under the lock: the slice server answers 503 while it is held,
+    as for the whole load. Returns the rows of each table."""
     from db_pool import get_conn
     path = _package_path(version)
     if not os.path.exists(path):
@@ -241,16 +250,9 @@ def stream_load(version: str, progress_cb: ProgressCb = _noop,
                     cur.execute("SELECT pg_advisory_lock(%s)", (LB_LOAD_LOCK_KEY,))
             with hold.ended_by(ending(conn)):
                 rows = _fill(conn, path, version, progress_cb, hold)
-                _put_in_use(conn, progress_cb, hold)
+                _put_in_use(conn, version, progress_cb, hold)
         finally:
             unlock_all(conn)
-        progress_cb({"phase": "analyzing"})
-        with conn.cursor() as cur:
-            for i, t in enumerate(TABLES):
-                hold()
-                progress_cb({"phase": "analyzing", "table": t,
-                             "pct": round(i / len(TABLES) * 100)})
-                cur.execute(f"ANALYZE {t}")
     logger.info("statistics of %s loaded in %.0fs: %s", version, time.monotonic() - t0, rows)
     return rows
 
@@ -271,7 +273,7 @@ def cut_on_disk() -> Optional[Dict]:
     the dump itself (before 2026-12-27), whose version may be the package's
     too, is not finished but made anew."""
     cut, pinned = load_cut(), package()
-    return (cut if cut and cut["sha256"] == pinned["sha256"] and os.path.exists(_package_path(pinned["version"]))
+    return (cut if cut and cut.get("sha256") == pinned["sha256"] and os.path.exists(_package_path(pinned["version"]))
             else None)
 
 
@@ -300,24 +302,21 @@ def mend(progress_cb: ProgressCb = _noop) -> None:
     dump_common.drop_working(LB_LOAD_LOCK_KEY, _WORKING)
 
 
-def _mark_loaded(version: str, progress_cb: ProgressCb = _noop) -> None:
-    """One transaction: the completion marker, the load's record gone, and the
-    slice ledgers cleared — a node that holds the whole dump has nothing to ask
-    for, and its cached blobs are at an old version (rebuilt lazily by the
-    slice server)."""
-    from db_pool import get_conn
-    with get_conn() as conn:
-        with change_place(conn, progress_cb) as cur:
-            cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
-                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                        (DB_VERSION_KEY, json.dumps(version)))
-            cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([LOADING_KEY, REFUSED_KEY],))
-            cur.execute("DELETE FROM lb_slice_fetches")
-            cur.execute("DELETE FROM lb_slice_requests")
-            cur.execute("TRUNCATE lb_slice_blobs")
-            # The marker ends the "looking for a statistics node" notice
-            # (routers/settings._notices_state): wake the channel that shows it.
-            cur.execute("NOTIFY sautium_notices")
+def _mark_loaded(cur, version: str) -> None:
+    """In the swap's transaction: the completion marker, the load's record
+    gone, and the slice ledgers cleared — a node that holds the whole dump has
+    nothing to ask for, and its cached blobs are at an old version (rebuilt
+    lazily by the slice server)."""
+    cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                (DB_VERSION_KEY, json.dumps(version)))
+    cur.execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([LOADING_KEY, REFUSED_KEY],))
+    cur.execute("DELETE FROM lb_slice_fetches")
+    cur.execute("DELETE FROM lb_slice_requests")
+    cur.execute("TRUNCATE lb_slice_blobs")
+    # The marker ends the "looking for a statistics node" notice
+    # (routers/settings._notices_state): wake the channel that shows it.
+    cur.execute("NOTIFY sautium_notices")
 
 
 def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
@@ -354,7 +353,6 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             # over, not one to finish
             with refusing(REFUSED_KEY, version, path, LOADING_KEY, checked=True, package=expected):
                 rows = stream_load(version, progress_cb, hold, locked=True)
-            _mark_loaded(version, progress_cb)
     # Reclaim the package — the data now lives in the DB, and a future update
     # downloads the (newer) version anyway.
     try:

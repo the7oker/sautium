@@ -320,8 +320,7 @@ def _filled(node):
 
 def _listenbrainz():
     with db_pool.get_conn() as conn:
-        lb._put_in_use(conn, lb._noop)
-    lb._mark_loaded(VERSION)
+        lb._put_in_use(conn, VERSION, lb._noop)
 
 
 def test_both_databases_loads_wait_for_one_backup_and_nobody_for_them(node):

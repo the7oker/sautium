@@ -1058,16 +1058,42 @@ def test_the_version_and_its_checksum_are_waited_for_too(monkeypatch):
 
 @pytest.mark.parametrize("fails, tries, says", [
     (404, 1, "^The statistics made for this version of Sautium are no longer offered. Update Sautium.$"),
-    (503, 5, "^could not reach the server that has the statistics$")])
+    (410, 1, "^The statistics made for this version of Sautium are no longer offered. Update Sautium.$"),
+    (503, 5, "^could not reach the server that has the statistics$"),
+    (403, 1, "^could not reach the server that has the statistics$"),
+    (416, 1, "^could not reach the server that has the statistics$")])
 def test_a_package_that_is_gone_is_said_to_be_and_silence_is_silence(monkeypatch, mirror, tmp_path, fails, tries, says):
-    """The last three are kept: a Sautium of a year ago names one that left the server."""
+    """The last three are kept: a Sautium of a year ago names one that left the server. Any other refusal was the
+    library's own words, with the address and a link to a manual; a 416 to who asked for the whole file, no file."""
     lb = pytest.importorskip("lb_dump_load")
+    monkeypatch.setattr(lb, "alone", contextlib.nullcontext)
     monkeypatch.setattr(lb, "_DATA", str(tmp_path))
     monkeypatch.setattr(dump_job.dump_common, "RETRY_WAIT_S", 0.0)
     mirror.fails = fails
     with pytest.raises(Exception, match=says) as said:
         lb.download({"version": "20261215-000003", "url": mirror.url, "sha256": "0" * 64})
-    assert dump_job.dump_common.silent(said.value) is (fails == 503) and len(mirror.seen) == tries
+    assert dump_job.dump_common.silent(said.value) is (fails not in (404, 410)) and len(mirror.seen) == tries
+
+
+def test_a_file_that_goes_while_the_rest_of_it_is_asked_for_is_fetched_from_the_beginning(monkeypatch, mirror, tmp_path):
+    """Another process loaded it meanwhile and took it away: the 416 read as "whole", and what reads it found no file."""
+    common = dump_job.dump_common
+    path = tmp_path / "dump.tar"
+    path.write_bytes(BODY)
+    monkeypatch.setattr(common, "_written_here", {str(path)})
+    mirror.fails = 416
+    httpx = pytest.importorskip("httpx")
+    asked = httpx.stream
+
+    def stream(*a, **k):
+        if k["headers"].get("Range"):
+            path.unlink()
+        else:
+            mirror.fails = None
+        return asked(*a, **k)
+    monkeypatch.setattr(httpx, "stream", stream)
+    common.download_resumable(mirror.url, str(path), label="x")
+    assert path.read_bytes() == BODY and mirror.seen == [f"bytes={len(BODY)}-", None]
 
 
 @pytest.mark.parametrize("fails, tries", [(404, 1), (503, 3)])

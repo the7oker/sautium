@@ -342,7 +342,7 @@ def silent(e: Optional[BaseException]) -> bool:
 def absent(e: BaseException) -> bool:
     """Whether `e` is a server's word that it has no such file."""
     import httpx
-    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404
+    return isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (404, 410)
 
 
 def _pause(tries: int) -> float:
@@ -444,8 +444,10 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
                               timeout=httpx.Timeout(120.0, connect=30.0, read=120.0),
                               follow_redirects=True, verify=tls_trust.context()) as r, \
                     hold.ended_by(lambda: _hang_up(r)):
-                if r.status_code == 416:  # already fully downloaded
-                    return
+                if r.status_code == 416 and have:
+                    if os.path.exists(path):    # already fully downloaded
+                        return
+                    continue                    # gone since it was measured: from the beginning
                 resuming = r.status_code == 206
                 r.raise_for_status()
                 total = (have if resuming else 0) + int(r.headers.get("Content-Length", 0))
@@ -919,6 +921,23 @@ def load_lock(lock_key: int, hold: Hold = NO_HOLD):
                 held.append(True)
         try:
             yield take
+        finally:
+            unlock_all(conn)
+
+
+@contextmanager
+def alone(lock_key: int):
+    """For the block that writes a file another process may write too: a second
+    one is told of it at once, never kept waiting for as long as a line or the
+    music makes a download last."""
+    from db_pool import get_conn
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (lock_key,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError("a dump load is running")
+        try:
+            yield
         finally:
             unlock_all(conn)
 

@@ -38,7 +38,7 @@ import logging
 import queue
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
@@ -720,6 +720,16 @@ class DumpJob:
         self._write(self._wish_key, False)
         return self.loader.delete_dump()
 
+    def _clear_unclaimed(self, st: Dict[str, Any]) -> None:
+        """The archives beside a whole, current database go where no record
+        speaks of them: neither a load that was cut (`st` has none), nor a
+        refusal that keeps one, nor a download asked for."""
+        if (st.get("kept_bytes") and not self._read(f"{self.prefix}.dump_refused")
+                and not self._read(self._wish_key)):
+            with suppress(DumpBusy):                # a load runs: they are its own
+                logger.info("%s: %.1f GB of archives nothing speaks of are removed",
+                            self.family, self.delete_kept() / 1e9)
+
     def delete_kept(self) -> int:
         """What a download brought and no load has taken, without the database
         beside it; under the lock, so that none begins on it meanwhile."""
@@ -797,6 +807,7 @@ class DumpJob:
             if ((loader.loaded_version() or "") >= version and st.get("loaded")
                     and not st.get("missing_tables") and not st.get("cut")):
                 self._record_check("current")
+                self._clear_unclaimed(st)
                 return False
             bad = self._read(f"{self.prefix}.dump_refused")
             refused = bool(bad) and loader.refused(bad, version)
