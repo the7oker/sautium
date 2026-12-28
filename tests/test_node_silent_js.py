@@ -666,6 +666,17 @@ def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
       out.same = q('[data-action="mb-kept-delete"]') === del;
       dumps = state({ running: false, progress: '' }, { stopped: true }); await wake();      // deleted on another page
       out.elsewhere = [!q('[data-action="mb-kept-delete"]'), q('[data-mb-block]').textContent.includes('Update starts it again')];
+      // pressed again over a kept part: it is the job's from its first word on
+      dumps = state({ running: false, progress: '' }, { kept_bytes: 26 }); await wake();
+      root.innerHTML = `<div data-mb-block>${_dumpBlockHTML('mb', dumps.musicbrainz, {})}</div><div data-dump-window></div>`;
+      _wireDump(root, 'mb');
+      const offered = !!q('[data-action="mb-kept-delete"]');
+      answers = [200]; q('[data-action="mb-update"]').click(); await settle();
+      dumps = state({ stops: 'download', progress: 'Downloading… 1%' }, { kept_bytes: 26 }); await wake();
+      const line = q('[data-progress-for="mb"]');
+      await wake();
+      out.used = [offered, !q('[data-action="mb-kept-delete"]'), !q('[data-mb-block]').textContent.includes('Kept download'),
+                  line.textContent, q('[data-progress-for="mb"]') === line];
       return [out, asked];
     }""", *DUMP_BLOCK, "let drawn = 0; const render = () => { drawn += 1; };", _function("escapeProfileHtml"))
     out, asked = out
@@ -677,6 +688,7 @@ def test_a_download_is_cancelled_from_its_row_and_its_kept_part_deleted_alone():
     assert out["loading"] == [[*was, [], *was], [["POST", "/api/settings/musicbrainz/cancel", None]]]
     assert out["cancelling"] == was and out["stopped"] == [True, True, True]
     assert out["same"] and out["elsewhere"] == [True, True]
+    assert out["used"] == [True, True, True, "Downloading… 1%", True]
     assert out["no"] == [[], 0] and out["busy"] == [[["dump.delete", "Not deleted", "Refused here."]], 0]
     assert out["gone"] == [[], [["POST", "/api/settings/musicbrainz/kept/delete", None]], 1]
     assert asked == [["Delete the kept download?", "Delete"]] * 3

@@ -23450,7 +23450,7 @@
         <div class="form-row"><span class="form-label">Status</span><span class="form-value">${d.loaded ? `${fmtNum(d.total_records)} records · ${escapeProfileHtml(fmtBytes(d.size_bytes))}`
           : cut ? `${d.stopped ? 'Stopped' : 'Cut short'} · ${escapeProfileHtml(fmtBytes(d.cut_bytes))} on the disk` : 'Not downloaded'}</span></div>
         ${d.version ? `<div class="form-row"><span class="form-label">Version</span><span class="form-value mono">${escapeProfileHtml(d.version)}</span></div>` : ''}
-        ${d.loaded && d.kept_bytes ? `<div class="form-row"><span class="form-label">Kept download</span><span class="form-value">${escapeProfileHtml(fmtBytes(d.kept_bytes))} · <button class="btn-link" data-action="${family}-kept-delete">Delete</button></span></div>` : ''}
+        ${d.loaded && d.kept_bytes && !running ? `<div class="form-row"><span class="form-label">Kept download</span><span class="form-value">${escapeProfileHtml(fmtBytes(d.kept_bytes))} · <button class="btn-link" data-action="${family}-kept-delete">Delete</button></span></div>` : ''}
         ${d.last_update_at ? `<div class="form-row"><span class="form-label">Last update</span><span class="form-value">${escapeProfileHtml(fmtRelative(d.last_update_at))}</span></div>` : ''}
         <div class="form-row"><span class="form-label">Automatic update</span><button class="toggle ${d.auto_update ? 'on' : ''}" data-action="${family}-auto" aria-pressed="${d.auto_update ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div data-${family}-check data-drawn="${escapeProfileHtml(_dumpCheckHTML(d, w))}">${_dumpCheckHTML(d, w)}</div>
@@ -23697,10 +23697,11 @@
         // answer was lost: re-render the block so the counts and the action
         // row catch up. So is one whose last failure is another by now: a
         // download refused before it ran. And one with a kept part that was
-        // deleted on another page.
+        // deleted on another page, or that a job has begun to use: it is the
+        // job's now, and no Delete's.
         const block = root.querySelector(`[data-${family}-block]`);
         const failed = block && block.querySelector('.action-progress.failed');
-        const gone = block && !running && !d.kept_bytes && block.querySelector(`[data-action="${family}-kept-delete"]`);
+        const gone = block && (running || !d.kept_bytes) && block.querySelector(`[data-action="${family}-kept-delete"]`);
         if (block && (!!line !== running || gone || (failed ? failed.textContent : '') !== _dumpFailed(d))) {
           block.innerHTML = _dumpBlockHTML(family, d, data.window);
           _wireDump(root, family);
