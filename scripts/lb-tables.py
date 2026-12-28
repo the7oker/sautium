@@ -86,32 +86,40 @@ def _counted(mbid, listens) -> Optional[int]:
     return n if n > 0 else None
 
 
-def recording_row(item: dict) -> Optional[bytes]:
-    """One COPY text line for a user's recording item, or None for an
-    unmapped listen (no recording MBID — the dump keeps those too)."""
+def _mbids(ids) -> str:
+    return "{" + ",".join(i.lower() for i in ids if isinstance(i, str) and _UUID_RE.match(i)) + "}"
+
+
+def recording_item(item: dict) -> Optional[tuple]:
+    """(MBID, listens, its credit, the credit of its own field `artists` where
+    it has no other) of a user's recording item, or None for an unmapped
+    listen (no recording MBID — the dump keeps those too)."""
     mbid = item.get("recording_mbid")
     n = _counted(mbid, item.get("listen_count"))
     if n is None:
         return None
-    keep = [a.lower() for a in item.get("artist_mbids") or [] if isinstance(a, str) and _UUID_RE.match(a)]
-    return f"{mbid.lower()}\t{n}\t{{{','.join(keep)}}}\n".encode()
+    credit = _mbids(item.get("artist_mbids") or ())
+    return mbid.lower(), n, credit, (
+        "{}" if credit != "{}" else _mbids(a.get("artist_mbid") for a in item.get("artists") or ()))
 
 
-def artist_row(item: dict) -> Optional[bytes]:
+def artist_item(item: dict) -> Optional[tuple]:
     mbid = item.get("artist_mbid")
     n = _counted(mbid, item.get("listen_count"))
-    return None if n is None else f"{mbid.lower()}\t{n}\n".encode()
+    return None if n is None else (mbid.lower(), n)
 
 
 class ItemRows:
     """A COPY source over a statistics member: each JSONL line is one user's
-    document, each of its ``data`` items becomes one staging row. A returned
+    document, and each recording or artist of its ``data`` becomes one staging
+    row. A user has some of them twice, under two spellings of a name: one
+    listener, the listens summed, the credit the first that is one. A returned
     chunk always ends on a row boundary and may exceed ``size`` (one document
     is up to 1000 rows) — COPY accepts both, only an empty result ends it."""
 
     def __init__(self, fh, parse):
         self._fh, self._parse = fh, parse
-        self.docs = self.seen = self.kept = 0
+        self.docs = self.seen = self.kept = self.rows = 0
         self.computed = 0               # when ListenBrainz last made one of them
 
     def read(self, size: int = -1) -> bytes:
@@ -124,33 +132,45 @@ class ItemRows:
             self.docs += 1
             doc = json.loads(line)
             self.computed = max(self.computed, int(doc.get("last_updated") or 0))
+            his: Dict[str, tuple] = {}
             for item in doc.get("data") or ():
                 self.seen += 1
-                row = self._parse(item)
-                if row is not None:
-                    out.append(row)
-                    got += len(row)
-                    self.kept += 1
-        return b"".join(out)
+                parsed = self._parse(item)
+                if parsed is None:
+                    continue
+                self.kept += 1
+                mbid, n, *credits = parsed
+                held = his.get(mbid)
+                his[mbid] = (n, *credits) if held is None else (
+                    held[0] + n, *(a if a != "{}" else b for a, b in zip(held[1:], credits)))
+            self.rows += len(his)
+            for mbid, row in his.items():
+                out.append("\t".join((mbid, *map(str, row))) + "\n")
+                got += len(out[-1])
+        return "".join(out).encode()
 
 
 # ── the tables ───────────────────────────────────────────────────────────────
 
 # The dump's member: its reader, its staging table, the text it becomes and the
-# aggregate. ``MIN(artist_mbids)``: the credit array is a property of the
-# recording's MBID mapping, identical in every user's document — any one of
-# them is the one
+# aggregate. A recording's credit is the one most of its listeners' lists have,
+# the smallest of those that tie: a list keeps the credit of the day it was
+# made of, and one of tens of thousands without any must not take it from all.
+# Where no list has one, what the items name in `artists`, chosen the same way
 MEMBERS = {
     "artists_all_time.jsonl": (
-        artist_row, "lb_stage_artist", "artist_mbid uuid NOT NULL, listen_count bigint NOT NULL", "artists.tsv.zst",
+        artist_item, "lb_stage_artist", "artist_mbid uuid NOT NULL, listen_count bigint NOT NULL", "artists.tsv.zst",
         "SELECT artist_mbid, SUM(listen_count), COUNT(*)::int FROM lb_stage_artist "
         "GROUP BY artist_mbid ORDER BY artist_mbid"),
     "recordings_all_time.jsonl": (
-        recording_row, "lb_stage_recording",
-        "recording_mbid uuid NOT NULL, listen_count bigint NOT NULL, artist_mbids uuid[] NOT NULL",
+        recording_item, "lb_stage_recording",
+        "recording_mbid uuid NOT NULL, listen_count bigint NOT NULL, artist_mbids uuid[] NOT NULL, "
+        "named uuid[] NOT NULL",
         "recordings.tsv.zst",
-        "SELECT recording_mbid, SUM(listen_count), COUNT(*)::int, MIN(artist_mbids) FROM lb_stage_recording "
-        "GROUP BY recording_mbid ORDER BY MIN(artist_mbids), recording_mbid"),
+        "SELECT recording_mbid, SUM(listen_count), COUNT(*)::int, COALESCE("
+        "mode() WITHIN GROUP (ORDER BY artist_mbids) FILTER (WHERE artist_mbids <> '{}'), "
+        "mode() WITHIN GROUP (ORDER BY named) FILTER (WHERE named <> '{}'), '{}') "
+        "FROM lb_stage_recording GROUP BY recording_mbid ORDER BY 4, 1"),
 }
 
 
@@ -177,8 +197,9 @@ def stage(conn, archive: Path) -> str:
                     cur.execute(f"DROP TABLE IF EXISTS {table}")
                     cur.execute(f"CREATE UNLOGGED TABLE {table} ({columns})")
                     cur.copy_expert(f"COPY {table} FROM STDIN", rows)
-                print(f"{member.name}: {rows.docs} users, {rows.kept} of {rows.seen} items kept in "
-                      f"{time.monotonic() - t0:.0f} s", flush=True)
+                print(f"{member.name}: {rows.docs} users, {rows.kept} of {rows.seen} items kept, "
+                      f"{rows.kept - rows.rows} of them a user's second of one, in {time.monotonic() - t0:.0f} s",
+                      flush=True)
                 computed = max(computed, rows.computed)
                 if not left:
                     break

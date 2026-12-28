@@ -38,9 +38,15 @@ def _jsonl(docs) -> bytes:
 
 def _docs(users, kind):
     fields = {"artists": ("artist_mbid", "listen_count"),
-              "recordings": ("recording_mbid", "listen_count", "artist_mbids")}[kind]
-    return _jsonl({"user_id": u["user_id"], "last_updated": u["last_updated"],
-                   "data": [dict(zip(fields, item)) for item in u[kind]]} for u in users)
+              "recordings": ("recording_mbid", "listen_count", "artist_mbids", "artists")}[kind]
+
+    def item(values):
+        d = dict(zip(fields, values))
+        if d.get("artists"):
+            d["artists"] = [{"artist_credit_name": "x", "artist_mbid": a, "join_phrase": ""} for a in d["artists"]]
+        return d
+    return _jsonl({"user_id": u["user_id"], "last_updated": u["last_updated"], "data": [item(i) for i in u[kind]]}
+                  for u in users)
 
 
 def _archive(folder: Path, users=USERS, without: str = "", version=VERSION) -> Path:
@@ -193,20 +199,58 @@ def test_a_node_loads_what_was_made(scratch_dsn, tmp_path, monkeypatch):
 
 # ── the reader ───────────────────────────────────────────────────────────────
 
-def test_recording_rows_drop_unmapped_items_and_normalise_credits():
-    assert T.recording_row({"recording_mbid": None, "listen_count": 9}) is None
-    assert T.recording_row({"recording_mbid": "bad", "listen_count": 9}) is None
-    assert T.recording_row({"recording_mbid": BOTH, "listen_count": 0}) is None
-    row = T.recording_row({"recording_mbid": "8A5F0F63-0D3B-4C4E-9B1D-1B2C3D4E5F60", "listen_count": "3",
-                           "artist_mbids": [HIS.upper(), "nope", None]})
-    assert row == f"8a5f0f63-0d3b-4c4e-9b1d-1b2c3d4e5f60\t3\t{{{HIS}}}\n".encode()
-    assert T.recording_row({"recording_mbid": BOTH, "listen_count": 2, "artist_mbids": None}).endswith(b"\t{}\n")
+def test_an_unmapped_item_is_dropped_and_a_credit_is_normalised():
+    assert T.recording_item({"recording_mbid": None, "listen_count": 9}) is None
+    assert T.recording_item({"recording_mbid": "bad", "listen_count": 9}) is None
+    assert T.recording_item({"recording_mbid": BOTH, "listen_count": 0}) is None
+    assert T.recording_item({"recording_mbid": "8A5F0F63-0D3B-4C4E-9B1D-1B2C3D4E5F60", "listen_count": "3",
+                             "artist_mbids": [HIS.upper(), "nope", None], "artists": [{"artist_mbid": HERS}]}) == (
+        "8a5f0f63-0d3b-4c4e-9b1d-1b2c3d4e5f60", 3, f"{{{HIS}}}", "{}")
+    assert T.recording_item({"recording_mbid": BOTH, "listen_count": 2, "artist_mbids": None, "artists": None}) == (
+        BOTH, 2, "{}", "{}")
+    assert T.artist_item({"artist_mbid": HIS, "listen_count": 5}) == (HIS, 5)
+    assert T.artist_item({"artist_mbid": None, "listen_count": 5}) is None
+    assert T.artist_item({"artist_mbid": HIS, "listen_count": "x"}) is None
 
 
-def test_artist_rows():
-    assert T.artist_row({"artist_mbid": HIS, "listen_count": 5}) == f"{HIS}\t5\n".encode()
-    assert T.artist_row({"artist_mbid": None, "listen_count": 5}) is None
-    assert T.artist_row({"artist_mbid": HIS, "listen_count": "x"}) is None
+def _made(users, dsn, tmp_path) -> dict:
+    """{recording: (listens, listeners, credit)} of what is made of `users`' recordings."""
+    T.make(_archive(tmp_path, [{"last_updated": COMPUTED, "artists": [(HIS, 1)], **u} for u in users]), dsn,
+           tmp_path / "out", None)
+    text = _text(tmp_path / "out" / f"listenbrainz-statistics-tables-{VERSION}.tar", "recordings.tsv.zst")
+    return {mbid: (int(n), int(users), credit) for mbid, n, users, credit in
+            (line.split("\t") for line in text.splitlines())}
+
+
+@pytest.mark.parametrize("lists, credit", [
+    ([[HIS], [], [HIS]], [HIS]),                    # one list without it took the credit from 9,760 others
+    ([[HERS], [HIS], [HERS]], [HERS]),
+    ([[HERS], [HIS], [], [], []], [HIS]),           # none is no candidate, and of two that tie the smaller
+    ([[HIS, HERS], [HIS], [HERS, HIS], [HIS, HERS]], [HIS, HERS]),
+    ([[], []], [])])
+def test_a_credit_is_the_one_most_lists_have(scratch_dsn, tmp_path, lists, credit):
+    made = _made([{"user_id": n, "recordings": [(BOTH, 5, ids)]} for n, ids in enumerate(lists)], scratch_dsn, tmp_path)
+    assert made == {BOTH: (5 * len(lists), len(lists), "{" + ",".join(credit) + "}")}
+
+
+@pytest.mark.parametrize("lists, credit", [
+    ([([], [HERS, HIS]), ([], [HERS, HIS]), ([], [HIS])], [HERS, HIS]),     # in the order the item names them
+    ([([], [HERS]), ([], [HERS]), ([HIS], [HERS])], [HIS]),                 # a list's own credit goes before
+    ([([], None), ([], [HERS]), ([], [])], [HERS])])
+def test_where_no_list_has_a_credit_the_items_own_artists_are_it(scratch_dsn, tmp_path, lists, credit):
+    users = [{"user_id": n, "recordings": [(BOTH, 1, ids, named)]} for n, (ids, named) in enumerate(lists)]
+    assert _made(users, scratch_dsn, tmp_path)[BOTH][2] == "{" + ",".join(credit) + "}"
+
+
+def test_a_user_who_has_a_recording_twice_is_one_listener(scratch_dsn, tmp_path):
+    """23,748 of the 101,313 users of December's have one: "lower bounds" said of the listeners was not true."""
+    made = _made([{"user_id": 1, "recordings": [(BOTH, 5, []), (ONE, 1, [HIS]), (BOTH, 3, [HERS])]},
+                  {"user_id": 2, "recordings": [(BOTH, 2, [])]}], scratch_dsn, tmp_path)
+    assert made == {BOTH: (10, 2, f"{{{HERS}}}"), ONE: (1, 1, f"{{{HIS}}}")}
+    T.make(_archive(tmp_path, [{"user_id": 1, "last_updated": COMPUTED, "recordings": [],
+                                "artists": [(HIS, 7), (HERS, 1), (HIS, 2)]}]), scratch_dsn, tmp_path / "2", None)
+    assert _text(tmp_path / "2" / f"listenbrainz-statistics-tables-{VERSION}.tar", "artists.tsv.zst") == (
+        f"{HIS}\t9\t1\n{HERS}\t1\t1\n")
 
 
 def test_item_rows_read_one_document_per_line_and_end_on_row_boundaries():
@@ -214,13 +258,13 @@ def test_item_rows_read_one_document_per_line_and_end_on_row_boundaries():
                                     {"recording_mbid": None, "listen_count": 9},
                                     {"recording_mbid": ONE, "listen_count": 2}]},
             {"user_id": 2, "data": []}, {"user_id": 3}]
-    rows = T.ItemRows(io.BytesIO(_jsonl(docs)), T.recording_row)
+    rows = T.ItemRows(io.BytesIO(_jsonl(docs)), T.recording_item)
     out = b""
     while chunk := rows.read(16):
         assert chunk.endswith(b"\n")
         out += chunk
     assert out.count(b"\n") == 2
-    assert (rows.docs, rows.seen, rows.kept) == (3, 3, 2)
+    assert (rows.docs, rows.seen, rows.kept, rows.rows) == (3, 3, 2, 2)
 
 
 # ── is there anything to make ────────────────────────────────────────────────

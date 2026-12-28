@@ -4,14 +4,14 @@ per-track counts on 2026-09-20 (Last.fm's terms kept those node-local;
 ListenBrainz data is CC0, so this layer travels between nodes as signed
 per-artist slices, desktop/p2p/lb_slice_queries.py).
 
-What it loads: one package of some 160 MB, the rows of both tables as COPY text
+What it loads: one package of some 165 MB, the rows of both tables as COPY text
 under zstd, made by this project from the ListenBrainz statistics dump
 (``scripts/lb-tables.py``, which says what that dump is and how the counts come
 of it). ``desktop/lb_tables.json`` names the package — its version,
 the address and the SHA-256 —, so the signed release that ships this tree
 vouches for its bytes, wherever they come from, and a node asks nobody which
 version is the newest: a newer one comes with a newer Sautium. Until 2026-12-27
-each node fetched the dump itself, an archive of 25 GB, for the same rows.
+each node fetched the dump itself, an archive of 25 GB, and summed it.
 
 Every count is a LOWER BOUND — the dump has each user's top 1000 alone — and
 every consumer treats it as a rank, never as a figure to quote.

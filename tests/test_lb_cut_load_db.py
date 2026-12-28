@@ -321,6 +321,7 @@ def test_bytes_that_are_not_the_packages_are_asked_for_again_another_night(stati
     assert job.nightly_check(time.time() + 24 * 3600) is True
     assert _ended(job) and "checksum mismatch" in job.state["error"] and not path.exists()
     assert lb.loaded_version() == OLD and lb.stats()["loaded"] and lb.load_cut() is None
+    assert statistics.one("SELECT count(*) FROM user_settings WHERE key = 'listenbrainz.dump_refused'") == 0
     assert job.nightly_check(time.time() + 48 * 3600) is True
     assert _ended(job) and job.state["error"] is None and lb.loaded_version() == NEW and _nothing_left(statistics)
 
@@ -336,8 +337,9 @@ def test_two_downloads_of_one_package_do_not_write_into_one_file(statistics, mon
     monkeypatch.setattr(lb, "download_resumable", first)
     lb.download_and_load()
     assert seconds == [False] and lb.loaded_version() == NEW
-    with lb.alone(lb.LB_FETCH_LOCK_KEY):                    # and the lock went with the download
-        pass
+    with lb.alone(lb.LB_FETCH_LOCK_KEY):
+        assert statistics.one("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == 1
+    assert statistics.one("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == 0
 
 
 def test_new_rows_and_their_version_are_one_step(statistics, monkeypatch):

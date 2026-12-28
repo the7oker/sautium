@@ -156,10 +156,12 @@ listener counts aggregated from the ListenBrainz statistics dump (CC0).
 They are LOWER BOUNDS — the dump carries each LB user's top-1000 list,
 not every listen — so consumers rank by them and never quote them as
 totals. The project sums them once (`scripts/lb-tables.py`) and a node
-loads the ready rows (since 2026-12-27, LB-READY-1: one package of 164 MB,
+loads the ready rows (since 2026-12-27, LB-READY-1: one package of 165 MB,
 its sum pinned in `desktop/lb_tables.json`, so the signed release vouches for
 it; RELEASING § The listening statistics); until then each dump node took the
-archive of 25 GB and summed it itself, to the same rows. A dump node
+archive of 25 GB and summed it itself. A recording's credit (`artist_mbids`,
+what a slice finds it by) is the one most of its listeners' lists have, else
+the item's own `artists` (since 2026-12-28; PROGRESS). A dump node
 (`backend/lb_dump_load.py`, opt-in like the MB
 dump, its own `listenbrainz.db_version` marker, a load that was cut
 finished at the next start where its package is on the disk: HARDWARE-TIERS

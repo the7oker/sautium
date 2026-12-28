@@ -1244,7 +1244,8 @@ table nothing. An update asks the disk for the room its largest table takes twic
 DUMP-ROOM-1): its record is `listenbrainz.load_under_way`, and what a cut one
 left, then an archive of 25 GB and up to 6 GB of working tables, was said by
 nothing and taken by no Delete until then. Its tables change place both at
-once, so the older statistics stand whole and are served to peers all the while.
+once, so the older statistics stand whole and are served to peers all the while;
+since 2026-12-28 their version changes in the same transaction.
 Of a cut update whose archive is gone the row said nothing until 2026-12-26; it
 says that the older ones are still in use, and Update or the night's check
 finishes it. A
@@ -1353,7 +1354,10 @@ is the ListenBrainz account's) until a load ends well, Delete or a restore, and
 the night's check does not fetch a removed one again, nor the mirror's older one
 in its place; a person's Update does. The statistics' package is held by its sum
 beside its version (2026-12-27): the next release may name the same dump's
-package mended, and what a Sautium of before refused was the dump's archive. A
+package mended, and what a Sautium of before refused was the dump's archive. One
+that fails its checksum is no refusal there (2026-12-28): it is 0.2 GB, stands
+for a whole release, and is asked for again another night. An archive no record
+speaks of, beside a whole and current database, goes at the night's check. A
 full disk, the database's
 too, or a database that went away is no fault of the archive, and it stays. An
 unpacker that ended before its end (`lbzip2` takes gigabytes of memory on many

@@ -865,8 +865,9 @@ same ones. A package is made when `look` says MAKE:
 
 1. Fetch the archive it names and the `.sha256` beside it, 20 to 25 GB. That
    server gives 0.7 to 2.1 MB/s a connection (2026-12-27: 19.8 GB in 2 h 38 min).
-2. Make the package in an empty throwaway PostgreSQL (some 6 GB go into it, and
-   it takes 2 GB of memory; 8 minutes on the lab, 2026-12-28):
+2. Make the package in an empty throwaway PostgreSQL (some 11 GB go into it, its
+   sort files among them, and it takes 2 GB of memory; 9 minutes on the lab,
+   2026-12-28):
 
        python3 scripts/lb-tables.py make --archive <file> --dsn <the database> --out <folder>
 
