@@ -939,7 +939,9 @@ def pinned_at(commit: str) -> Dict[str, Tuple[str, str]]:
     """desktop/downloads.ARTIFACTS as the tree at `commit` states it,
     {name: (url, sha256)}; none in a tree without the file. The module runs
     as that tree's desktop/downloads.py, so what it reads beside itself (the
-    macOS PostgreSQL's assets, macos_pg.json) is the commit's too."""
+    macOS PostgreSQL's assets, macos_pg.json) is the commit's too. Beside them
+    the ready ListenBrainz tables (desktop/lb_tables.json): a node of a release
+    tagged before they are up is told to update, with nothing to update to."""
     source = git("show", f"{commit}:desktop/downloads.py", check=False)
     if not source:
         return {}
@@ -948,7 +950,12 @@ def pinned_at(commit: str) -> Dict[str, Tuple[str, str]]:
             tar.extractall(tmp, filter="data")
         module: dict = {"__name__": "downloads_at_commit", "__file__": str(Path(tmp) / "desktop" / "downloads.py")}
         exec(compile(source, f"{commit[:12]}:desktop/downloads.py", "exec"), module)
-    return {name: (a.url, a.sha256) for name, a in module["ARTIFACTS"].items()}
+    pins = {name: (a.url, a.sha256) for name, a in module["ARTIFACTS"].items()}
+    tables = git("show", f"{commit}:desktop/lb_tables.json", check=False)
+    if tables:
+        pin = json.loads(tables)
+        pins["listenbrainz-tables"] = pin["url"], pin["sha256"]
+    return pins
 
 
 def own_downloads_check(pinned: Dict[str, Tuple[str, str]], served_at: str = OWN_DOWNLOADS) -> None:
@@ -968,7 +975,7 @@ def own_downloads_check(pinned: Dict[str, Tuple[str, str]], served_at: str = OWN
                     digest.update(chunk)
                     size += len(chunk)
         except urllib.error.URLError as exc:
-            raise Refused(f"{url} is not served ({exc}): publish it first (scripts/macos-tools-publish.sh)")
+            raise Refused(f"{url} is not served ({exc}): publish it first (its scripts/*-publish.sh)")
         if digest.hexdigest() != sha256:
             raise Refused(f"{url} is not the file the tree pins (sha256 {digest.hexdigest()}, the pin {sha256}): "
                           "every launcher would refuse it")

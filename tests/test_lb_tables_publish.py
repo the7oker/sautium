@@ -68,10 +68,11 @@ def github(tmp_path):
     class GitHub:
         folder = out
 
-        def holds(self, *versions, **more):
+        def holds(self, *versions, state="uploaded", **more):
             tags = [f"lb-tables-{v}" for v in versions]
             (hub / "state.json").write_text(json.dumps({
-                "releases": {t: {"id": n, "assets": [{"id": n, "name": f"listenbrainz-statistics-tables-{t[10:]}.tar"}]}
+                "releases": {t: {"id": n, "assets": [{"id": n, "name": f"listenbrainz-statistics-tables-{t[10:]}.tar",
+                                                      "state": state}]}
                              for n, t in enumerate(tags, 1)}, "tags": tags, **more}))
 
         def publish(self, *how, token="x"):
@@ -108,6 +109,26 @@ def test_one_that_is_up_is_checked_and_never_replaced(github):
     before = github.state()
     assert github.publish().returncode == 0
     assert github.state() == before and {method for method, _, _ in github.asked()} == {"GET"}
+
+
+def test_a_run_from_an_older_tree_never_takes_away_what_it_is_about(github):
+    newer = "20270115-000001", "20270201-000001", "20270215-000001"
+    github.holds(OLDER[0], VERSION, *newer)
+    (github.folder.parent / "hub" / "asset").write_bytes(b"the tables")
+    ran = github.publish()
+    assert ran.returncode == 0 and "published https://" in ran.stdout, ran.stderr
+    assert sorted(github.state()["tags"]) == [f"lb-tables-{v}" for v in (VERSION, *newer)]
+    github.holds(*newer)                                    # not there yet: it goes up, and stays
+    assert github.publish().returncode == 0
+    assert f"lb-tables-{VERSION}" in github.state()["releases"]
+
+
+def test_an_upload_that_was_cut_is_said_with_what_to_do(github):
+    github.holds(VERSION, state="starter")
+    before = github.state()
+    ran = github.publish()
+    assert ran.returncode and "was cut" in ran.stderr and f"releases/edit/lb-tables-{VERSION}" in ran.stderr
+    assert github.state() == before
 
 
 def test_what_came_back_is_not_what_the_tree_pins(github):

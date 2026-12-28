@@ -7,8 +7,8 @@
 #
 # An asset is never replaced: every released tree pins the bytes behind its URL.
 # One that is there already is checked and left. The newest three packages stay
-# and the older releases go, tag and all: a node whose Sautium names one that is
-# gone is told to update.
+# and the older releases go, tag and all, but never the one this run is about: a
+# node whose Sautium names one that is gone is told to update.
 #
 #   LB_TABLES_DIR=<the maker's --out folder> scripts/lb-tables-publish.sh [--dry-run]
 #
@@ -86,7 +86,13 @@ print(json.dumps({
 fi
 if [ -n "$release" ]; then
     rid=$(field 'd["id"]' <<<"$release")
-    aid=$(field 'next((a["id"] for a in d.get("assets", []) if a["name"] == sys.argv[2]), "")' "$name" <<<"$release")
+    read -r aid state < <(field 'next(("%s %s" % (a["id"], a["state"]) for a in d.get("assets", [])
+                                       if a["name"] == sys.argv[2]), "")' "$name" <<<"$release")
+    if [ -n "$aid" ] && [ "$state" != uploaded ]; then
+        echo "an upload of $name was cut: GitHub lists the file as '$state' and does not serve it. Delete it by" \
+             "hand in https://github.com/$repo/releases/edit/$tag, then run this again" >&2
+        exit 1
+    fi
     if [ -z "$aid" ] && [ -n "$dry" ]; then
         echo "would upload $name ($(wc -c <"$dir/$name") bytes) into the release $tag"
     elif [ -z "$aid" ]; then
@@ -106,7 +112,8 @@ fi
 older=$(api "$at/git/matching-refs/tags/lb-tables-" | python3 -c '
 import json, re, sys
 tags = {t["ref"].removeprefix("refs/tags/") for t in json.load(sys.stdin)} | {sys.argv[1]}
-print(*sorted(t for t in tags if re.fullmatch(r"lb-tables-\d{8}-\d{6}", t))[:-3], sep="\n")' "$tag")
+print(*(t for t in sorted(t for t in tags if re.fullmatch(r"lb-tables-\d{8}-\d{6}", t))[:-3] if t != sys.argv[1]),
+      sep="\n")' "$tag")
 for old in $older; do
     if [ -n "$dry" ]; then
         echo "would delete the release $old and its tag"

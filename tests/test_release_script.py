@@ -1357,9 +1357,13 @@ def test_the_pins_are_read_from_the_commit_tagged(stand, monkeypatch):
     pg = json.loads((SCRIPT.parent.parent / "desktop" / "macos_pg.json").read_text(encoding="utf-8"))
     pg["assets"]["arm64"].update(url=release.OWN_DOWNLOADS + "macos-pg-9/pg-macos-arm64.tar.xz", sha256="9" * 64)
     (stand.repo / "desktop" / "macos_pg.json").write_text(json.dumps(pg), encoding="utf-8")
+    tables = release.OWN_DOWNLOADS + "lb-tables-20261215-000003/tables.tar"
+    (stand.repo / "desktop" / "lb_tables.json").write_text(json.dumps({"url": tables, "sha256": "8" * 64}))
     stand.commit("0.2.0")
     (stand.repo / "desktop" / "macos_pg.json").unlink()        # the working tree's is not read
+    (stand.repo / "desktop" / "lb_tables.json").unlink()
     pinned = release.pinned_at("HEAD")
     assert pinned["macos-tools-arm64"][0].startswith(release.OWN_DOWNLOADS)
     assert not pinned["node"][0].startswith(release.OWN_DOWNLOADS)
     assert pinned["postgresql-macos-arm64"] == (release.OWN_DOWNLOADS + "macos-pg-9/pg-macos-arm64.tar.xz", "9" * 64)
+    assert pinned["listenbrainz-tables"] == (tables, "8" * 64)
