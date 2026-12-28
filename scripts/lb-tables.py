@@ -216,7 +216,11 @@ def export(conn, out: Path) -> Dict[str, Dict]:
     for _, _, _, name, query in MEMBERS.values():
         text = _Text(out / name)
         with conn.cursor() as cur:
-            cur.execute("SET work_mem = '1GB'")
+            # Each process of a parallel plan may take twice work_mem for its
+            # own hash of all the recordings, whose items lie scattered over
+            # the users: three of them ended a server of 4 GB
+            cur.execute("SET max_parallel_workers_per_gather = 0")
+            cur.execute("SET work_mem = '512MB'")
             cur.copy_expert(f"COPY ({query}) TO STDOUT", text)
         said[name.split(".")[0]] = text.close()
     return said

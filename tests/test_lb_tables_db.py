@@ -109,6 +109,26 @@ def test_the_same_numbers_are_the_same_bytes(scratch_dsn, tmp_path):
     assert [other[k] for k in ("sha256", "recordings", "artists")] == [first[k] for k in ("sha256", "recordings", "artists")]
 
 
+def test_the_summing_takes_a_gigabyte_whatever_the_server_allows(scratch_dsn, tmp_path):
+    """December's real archive, 46 million items, ended the server at its first summing (2026-12-28)."""
+    import psycopg2
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("SET parallel_setup_cost = 0")
+        cur.execute("SET parallel_tuple_cost = 0")
+        cur.execute("SET min_parallel_table_scan_size = 0")
+        T.stage(conn, _archive(tmp_path))
+        T.export(conn, tmp_path)
+        cur.execute("SELECT pg_size_bytes(current_setting('work_mem')) * current_setting('hash_mem_multiplier')::float")
+        assert cur.fetchone()[0] <= 2 ** 30
+        for _, table, _, _, query in T.MEMBERS.values():
+            cur.execute(f"ANALYZE {table}")
+            cur.execute(f"EXPLAIN {query}")
+            assert "Gather" not in "".join(line for line, in cur.fetchall())
+    conn.close()
+
+
 @pytest.mark.parametrize("text", ["recordings", "artists"])
 @pytest.mark.parametrize("what", ["rows", "listens"])
 def test_a_tenth_gone_is_refused_until_it_is_explained(scratch_dsn, tmp_path, text, what):
