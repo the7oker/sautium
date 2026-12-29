@@ -744,9 +744,9 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   takes it — at a start too, where the node then runs without the models
   (`hardware_profile.not_loaded`) instead of stopping.
 - **The music** (D8): the download runs while HQPlayer plays on this machine;
-  each wheel's unpack, the ready check, the attach and the pre-warm after it
-  wait for a pause (`ml_stack._hold`: the music alone, never the quiet
-  hours).
+  each wheel's unpack, the ready check, the look at the wheels after a failed
+  one (4.6 GB on CUDA), the attach and the pre-warm after it wait for a
+  pause (`ml_stack._hold`: the music alone, never the quiet hours).
 - **A download that met no network goes on by itself** (since 2026-12-29,
   POWER-CUT-1): at the word that the internet answers
   (`seed_import.internet_answers`, `ml_stack.network_answers`) the stage is

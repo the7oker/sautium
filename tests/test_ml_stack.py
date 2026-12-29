@@ -541,7 +541,7 @@ def test_the_check_refuses_the_cuda_build_only_for_a_gpu_it_cannot_run_on(tmp_pa
             args, 0, out.stdout, ""))
         with pytest.raises(ml_stack.Failed) as failed:
             ml_stack._check(tmp_path, "win-amd64-cu126")
-        assert failed.value.failure == {"kind": "check", "detail": first}
+        assert failed.value.failure == {"kind": "check", "detail": first} and failed.value.busy
     else:
         assert answer["cuda"] is False and answer["cuda_error"] == first and "busy" not in answer
 
@@ -1060,6 +1060,40 @@ def test_a_check_that_fails_on_whole_wheels_fails_once(stand, monkeypatch):
     assert stand.run()["phase"] == "failed" and len(checked) == 1
 
 
+def test_the_wheels_are_looked_at_in_a_pause_of_the_music(stand, monkeypatch):
+    """The CUDA stack is 4.6 GB to read."""
+    look, looked = python_env.holed, []
+    monkeypatch.setattr(python_env, "holed", lambda *a: looked.append(stand.music.active) or look(*a))
+
+    def check(folder, variant):
+        stand.music.set(True)                           # it starts while the check runs
+        raise ml_stack.Failed({"kind": "check", "detail": "ImportError: DLL load failed"})
+    monkeypatch.setattr(ml_stack, "_check", check)
+    assert ml_stack.start()
+    assert _until(lambda: ml_stack.state()["phase"] in ("waiting", "failed"))
+    assert ml_stack.state()["phase"] == "waiting" and looked == []
+    stand.music.set(False)
+    ml_stack.join()
+    assert looked == [False] and ml_stack.state()["phase"] == "failed"
+
+
+@pytest.mark.parametrize("where", ["the check", "the attach"])
+def test_a_gpu_another_program_holds_says_nothing_of_the_wheels(stand, monkeypatch, where):
+    looked = []
+    monkeypatch.setattr(python_env, "holed", lambda *a: looked.append(1) or [])
+    said = "CUDA error: out of memory"
+    if where == "the check":
+        stand.answers["v-cuda"] = ml_stack.Failed({"kind": "check", "detail": said}, busy=True)
+    else:
+        def held():
+            raise RuntimeError(said)
+        monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: True, mem_get_info=held)))
+        monkeypatch.setattr(ml_stack, "attach", lambda folder: ml_stack._import_torch())
+    state = stand.run()
+    assert state["phase"] == "failed" and said in state["failure"]["detail"] and looked == []
+
+
 def test_a_state_a_power_cut_damaged_is_said_and_the_stack_laid_again(stand, caplog):
     assert stand.run()["phase"] == "done"
     zeros(stand.tmp / "ml" / "state.json")
@@ -1148,3 +1182,16 @@ def test_no_other_failure_is_tried_again_by_the_internets_word(offline, why):
     ml_stack.network_answers()
     assert not [t for t in threading.enumerate() if t.name == "ml-stack-again"]
     assert offline.tries == tries and ml_stack._thread is before
+
+
+def test_the_internets_word_tries_no_failure_that_came_after_the_networks(offline):
+    """The download met no network, and Try again a full disk: what failed
+    last is the disk."""
+    assert offline.run()["failure"]["kind"] == "download"
+    offline.cut, offline.free = None, 1_000
+    assert ml_stack.try_again()
+    ml_stack.join()
+    assert ml_stack.state()["failure"]["kind"] == "disk"
+    ml_stack.network_answers()
+    assert not [t for t in threading.enumerate() if t.name == "ml-stack-again"]
+    assert ml_stack.state()["phase"] == "failed"

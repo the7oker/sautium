@@ -97,9 +97,12 @@ class Stopped(Exception):
 
 
 class Failed(Exception):
-    def __init__(self, failure: dict):
+    """`busy`: the GPU was another program's at the moment, and nothing is
+    said of the packages."""
+
+    def __init__(self, failure: dict, busy: bool = False):
         super().__init__(failure.get("detail") or failure["kind"])
-        self.failure = failure
+        self.failure, self.busy = failure, busy
 
 
 _lock = threading.Lock()
@@ -688,7 +691,7 @@ def _check(folder: Path, variant: str) -> dict:
     if answer.get("busy"):
         # Out of the GPU's memory, or the GPU held: a moment's state, never
         # the CUDA build refused — Try again checks again
-        raise Failed({"kind": "check", "detail": answer["busy"]})
+        raise Failed({"kind": "check", "detail": answer["busy"]}, busy=True)
     return answer
 
 
@@ -789,7 +792,7 @@ def _run() -> None:
         try:
             _stage()
         except Failed as e:
-            if e.failure["kind"] != "check" or not _doubt():
+            if e.failure["kind"] != "check" or e.busy or not _doubt():
                 raise
             _stage()
     except Stopped:
@@ -814,8 +817,9 @@ def _doubt() -> bool:
     """A check that failed: whether wheels said to be laid are not as pip laid
     them. Those are laid again. Until 2026-12-29 a wheel was recorded before
     its files were on the disk, and a power cut just then left it so for
-    good."""
+    good. It reads gigabytes: at a pause in the music."""
     from desktop.python_env import holed, ml_dir
+    _hold()
     entries, name = _plan(_variant())
     st = _ml_state()
     laid = {e.filename for e in entries} if st.get("ready") == name else _laid(st, name)
@@ -927,7 +931,8 @@ def _import_torch() -> None:
             torch.cuda.mem_get_info()
     except Exception as e:
         said = f"{type(e).__name__}: {(str(e).splitlines() or [''])[0]}"[:300]
-        raise Failed({"kind": "check", "detail": said}) from e
+        busy = "out of memory" in str(e) or "busy or unavailable" in str(e)     # as _CHECK tells it
+        raise Failed({"kind": "check", "detail": said}, busy=busy) from e
 
 
 def _held_elsewhere(folder: Optional[Path]) -> list:
