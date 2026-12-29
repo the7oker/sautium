@@ -55,13 +55,25 @@ MODEL_ID = "google/madlad400-3b-mt"
 # conversion on the multilingual protocol (2026-07-21); a moving revision
 # would let upstream silently swap weights under every fresh node.
 CT2_REPO = "Nextcloud-AI/madlad400-3b-mt-ct2-int8"
-# What the translator and its tokenizer read from it: a snapshot without one
-# of these is a download that broke off.
-CT2_FILES = ("config.json", "model.bin", "shared_vocabulary.json", "tokenizer_config.json",
-             "spiece.model", "tokenizer.json", "special_tokens_map.json", "added_tokens.json")
+# What the translator and its tokenizer read from it, by SHA-256 as
+# model_cache.HUB_FILES: a snapshot without one of these is a download that
+# broke off.
+CT2_FILES = {
+    "config.json": "90fb54962455a4e0a0bc7235c0f063d7e46d9c1a1ae003af8059809abd6aeece",
+    "model.bin": "77b9fd9ab97c1259d07089b5f854393dad81bc5fb5647d3f9a5d101c94f40daa",
+    "shared_vocabulary.json": "c327551ce3ca6efc7b437e11a267f79979893332dda8a1d146e2c950815193f8",
+    "tokenizer_config.json": "641fc660745306dfb935f666a68f8bc10a44c39241cfb357be518fda8c09662d",
+    "spiece.model": "ef11ac9a22c7503492f56d48dce53be20e339b63605983e9f27d2cd0e0f3922c",
+    "tokenizer.json": "a2799ccc696b752ba00c34f58726bfe253a04921ceb6cfc620400f560474790b",
+    "special_tokens_map.json": "7f79f1d5063d56c4b980eec0692f3c7429bdef335071d34e566bd00fd4b5e3e0",
+    "added_tokens.json": "d914176fd50bd7f565700006a31aa97b79d3ad17cee20c8e5ff2061d5cb74817",
+}
 # What the local conversion reads of the source: its tokenizer
 # (model_cache.HUB_FILES) and its weights
-SOURCE_FILES = ("generation_config.json", "model.safetensors")
+SOURCE_FILES = {
+    "generation_config.json": "0849b38987568ccfe4ebefc22bbda1cec4bee01c345e93bfab207d4692b0a1d5",
+    "model.safetensors": "66ff5f8fcaf92291da486fdfbd4d5233cec90e1359348a56e3172c978b3a76d4",
+}
 
 
 def ensure_ct2_model() -> Path:
@@ -71,45 +83,40 @@ def ensure_ct2_model() -> Path:
     1. A locally converted copy (nodes that predate the prebuilt source).
     2. The pinned prebuilt artifact (~3GB incl. tokenizer) — the fresh-node
        path: no 12GB source, no conversion. Read from the cache alone once
-       it holds the whole snapshot.
+       it holds the whole snapshot, each file the pinned one
+       (model_cache.make_whole).
     3. Local conversion from the BYO HF source, at its pinned commit — the
        independence fallback, taken only when the prebuilt repository or
        its revision is gone: a network that failed raises, and the next
        load asks again. Loads the source as fp16 (≈6GB transient RAM
-       instead of 12GB fp32), writes to a tmp dir and renames — a crashed
-       conversion never leaves a half-model that loads.
+       instead of 12GB fp32), writes to a tmp dir, puts it on the disk and
+       renames — a crashed conversion never leaves a half-model that loads.
 
     Runs outside model_cache._factory_lock: of all this, only the source's
     load in a conversion takes it.
     """
     import model_cache
+    from desktop.config_manager import flush_tree
     from huggingface_hub import hf_hub_download, snapshot_download
-    from huggingface_hub.errors import (LocalEntryNotFoundError, RepositoryNotFoundError,
-                                        RevisionNotFoundError)
+    from huggingface_hub.errors import RepositoryNotFoundError, RevisionNotFoundError
 
     out = model_cache.ct2_model_dir()
     if (out / "model.bin").exists():
         return out
 
     revision = model_cache.HUB_REVISIONS[CT2_REPO]
-    try:
-        path = Path(snapshot_download(CT2_REPO, revision=revision, local_files_only=True))
-        if all((path / name).exists() for name in CT2_FILES):
-            return path
-    except LocalEntryNotFoundError:
-        pass
-    try:
+
+    def bring(missing: list) -> None:
         # File by file: snapshot_download hands back whatever folder it has,
         # unchecked, when the Hub does not answer — or when the repository is
         # gone; hf_hub_download says which (LocalEntryNotFoundError offline)
-        path = None
-        for name in CT2_FILES:
-            path = Path(hf_hub_download(CT2_REPO, name, revision=revision)).parent
+        for name in missing:
+            hf_hub_download(CT2_REPO, name, revision=revision)
+
+    try:
+        return model_cache.make_whole(CT2_REPO, CT2_FILES, bring)
     except (RepositoryNotFoundError, RevisionNotFoundError) as e:
         logger.warning(f"Prebuilt ct2 model is gone ({e}) — converting locally")
-    else:
-        logger.info(f"Using prebuilt ct2 int8 model {CT2_REPO}@{revision[:8]}")
-        return path
 
     import ctranslate2.converters
 
@@ -118,8 +125,10 @@ def ensure_ct2_model() -> Path:
                 "(one-time; downloads the 12GB source if not cached)")
     # From the pinned snapshot's own folder: the converter reads those files
     # and asks the Hub nothing
-    source = snapshot_download(MODEL_ID, revision=model_cache.HUB_REVISIONS[MODEL_ID],
-                               allow_patterns=[*model_cache.HUB_FILES[MODEL_ID], *SOURCE_FILES])
+    pins = {**model_cache.HUB_FILES[MODEL_ID], **SOURCE_FILES}
+    source = str(model_cache.make_whole(MODEL_ID, pins, lambda _missing: snapshot_download(
+        MODEL_ID, revision=model_cache.HUB_REVISIONS[MODEL_ID], allow_patterns=list(pins))))
+
     class Converter(ctranslate2.converters.TransformersConverter):
         # The source's load alone holds the models' lock (a transformers
         # load), the conversion's minutes do not (B-22)
@@ -133,6 +142,7 @@ def ensure_ct2_model() -> Path:
     if out.exists():
         import shutil
         shutil.rmtree(out)
+    flush_tree(tmp)
     os.replace(tmp, out)
     logger.info("CTranslate2 int8 conversion complete")
     return out

@@ -7,12 +7,17 @@ pinned commit is not loaded. PaSST's checkpoint, fetched by URL outside the
 Hub, is checked by its SHA-256 before anything reads it, where hear21passt
 reads it; MADLAD's local conversion is taken only when the prebuilt model is
 gone, never on a network that failed, and reads the pinned source's own
-folder. On Windows a load's weights are a read-only view of their file
-(CRASH-BGE-1)."""
+folder. Every file is held against the SHA-256 the release pins beside the
+commit, once, before the first load reads it (POWER-CUT-1). On Windows a
+load's weights are a read-only view of their file (CRASH-BGE-1)."""
 
 import ast
 import hashlib
+import http.server
+import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,14 +32,31 @@ if str(REPO / "backend") not in sys.path:
 
 import model_cache  # noqa: E402
 
+from desktop import config_manager, downloads  # noqa: E402
+from tests.power_cut import Disk, zeros  # noqa: E402
+
 CLAP = "laion/clap-htsat-unfused"
 BGE = "BAAI/bge-m3"
+EMPTY = hashlib.sha256(b"").hexdigest()
+_GOOD_PATH = model_cache._good_path
+
+
+@pytest.fixture(autouse=True)
+def note(tmp_path, monkeypatch):
+    """The note of the files found good: the test's own, and not read yet."""
+    path = tmp_path / "node" / "models_checked.json"
+    path.parent.mkdir()
+    monkeypatch.setattr(model_cache, "_good_path", lambda: path)
+    monkeypatch.setattr(model_cache, "_good", None)
+    return path
 
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
     """A Hugging Face cache of the test's own, and a Hub that records what it
-    is asked for."""
+    is asked for. Its files are empty, and pinned so."""
+    monkeypatch.setattr(model_cache, "HUB_FILES",
+                        {name: dict.fromkeys(files, EMPTY) for name, files in model_cache.HUB_FILES.items()})
     hf = pytest.importorskip("huggingface_hub")
     import huggingface_hub.constants
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
@@ -167,6 +189,8 @@ def test_every_hub_model_the_node_loads_has_a_pinned_commit():
     assert names <= set(model_cache.HUB_REVISIONS)
     assert all(len(rev) == 40 for rev in model_cache.HUB_REVISIONS.values())
     assert set(model_cache.HUB_FILES) == set(model_cache.HUB_REVISIONS) - {translation.CT2_REPO}
+    for pins in (*model_cache.HUB_FILES.values(), translation.CT2_FILES, translation.SOURCE_FILES):
+        assert pins and all(re.fullmatch("[0-9a-f]{64}", digest) for digest in pins.values())
 
 
 def test_clap_loads_at_its_pinned_commit(hub, monkeypatch):
@@ -187,6 +211,215 @@ def test_clap_loads_at_its_pinned_commit(hub, monkeypatch):
     clap_model.get_clap_model(CLAP, "cpu")
     folder = str(hub.snapshot(CLAP))
     assert seen == [("ClapProcessor", folder, None, True), ("ClapModel", folder, None, True)]
+
+
+# -- a file is the one its pin names (POWER-CUT-1): the pinned client against a Hub of the test's own ----------------
+
+WEIGHTS = bytes(range(256)) * 4000
+
+
+class Hub:
+    """huggingface.co as snapshot_download and hf_hub_download ask it: the
+    model's list, a file's HEAD (its commit, its ETag — for one in LFS its
+    SHA-256) and its GET, by Range too."""
+
+    def __init__(self, files: dict):
+        self.files, self.gets = files, []
+        hub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_HEAD(self):
+                self.answer(body=False)
+
+            def do_GET(self):
+                self.answer(body=True)
+
+            def answer(self, body):
+                if self.path.startswith("/api/models/"):
+                    data, headers = json.dumps({
+                        "id": CLAP, "sha": model_cache.HUB_REVISIONS[CLAP],
+                        "siblings": [{"rfilename": name} for name in hub.files]}).encode(), {}
+                else:
+                    name = self.path.split("/resolve/", 1)[1].split("/", 1)[1]
+                    data = hub.files[name]
+                    etag = (model_cache.HUB_FILES[CLAP][name] if name.endswith(".bin")
+                            else hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest())
+                    headers = {"X-Repo-Commit": model_cache.HUB_REVISIONS[CLAP], "ETag": f'"{etag}"'}
+                asked = self.headers.get("Range") if body else None
+                start = int(asked.split("=")[1].rstrip("-")) if asked else 0
+                if body and headers:
+                    hub.gets.append((name, start))
+                self.send_response(206 if start else 200)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                if body:
+                    self.wfile.write(data[start:])
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    """CLAP of two small files at a Hub of the test's own, and the cache the
+    pinned client keeps of it."""
+    pytest.importorskip("huggingface_hub")
+    from huggingface_hub import constants
+    files = {"config.json": b'{"model_type": "clap"}', "pytorch_model.bin": WEIGHTS}
+    monkeypatch.setattr(model_cache, "HUB_FILES", {
+        CLAP: {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}})
+    hub = Hub(dict(files))
+    monkeypatch.setattr(constants, "ENDPOINT", hub.url)
+    monkeypatch.setattr("huggingface_hub.file_download.HUGGINGFACE_CO_URL_TEMPLATE",
+                        hub.url + "/{repo_id}/resolve/{revision}/{filename}")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setattr(constants, "HF_HUB_DISABLE_IMPLICIT_TOKEN", True)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(config_manager, "TAIL", 100_000)
+    monkeypatch.setattr(config_manager, "_written_here", set())
+    hub.repo = tmp_path / "hub" / f"models--{CLAP.replace('/', '--')}"
+    hub.blob = hub.repo / "blobs" / model_cache.HUB_FILES[CLAP]["pytorch_model.bin"]
+    hub.weights = hub.repo / "snapshots" / model_cache.HUB_REVISIONS[CLAP] / "pytorch_model.bin"
+    hub.hashed = []
+    real = downloads.sha256_of
+
+    def sha256_of(path):
+        assert not _held(model_cache._factory_lock)
+        hub.hashed.append(Path(path).name)
+        return real(path)
+    monkeypatch.setattr(downloads, "sha256_of", sha256_of)
+    yield hub
+    hub.server.shutdown()
+
+
+def _next_start(monkeypatch):
+    monkeypatch.setattr(model_cache, "_good", None)
+    monkeypatch.setattr(config_manager, "_written_here", set())
+
+
+def _partial_with_a_hole(served, at: int, length: int) -> None:
+    served.blob.parent.mkdir(parents=True)
+    held = bytearray(WEIGHTS[:500_000])
+    held[at:at + length] = bytes(length)
+    served.blob.with_name(served.blob.name + ".incomplete").write_bytes(held)
+
+
+def test_a_partial_a_power_cut_left_loses_its_tail_and_the_download_goes_on(served, monkeypatch):
+    """The client goes on from a partial's length and asks for no more than
+    the size: the zeros at its end stood in the weights, and the model
+    answered nonsense or failed at every load (until 2026-12-29)."""
+    _partial_with_a_hole(served, 410_000, 90_000)
+    disk = Disk(monkeypatch)
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS
+    assert ("pytorch_model.bin", 400_000) in served.gets and len(served.gets) == 2
+    assert disk.unwritten(served.repo) == []            # what the note vouches for
+    assert model_cache.from_hub(lambda folder, **kw: folder, CLAP) == str(served.weights.parent)
+
+
+def test_a_file_that_is_not_the_pinned_one_is_brought_anew_once(served, caplog):
+    _partial_with_a_hole(served, 100_000, 4096)         # deeper than the tail that goes
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS
+    assert [start for name, start in served.gets if name == "pytorch_model.bin"] == [400_000, 0]
+    assert "pytorch_model.bin of laion/clap-htsat-unfused is not the file this release pins" in caplog.text
+
+
+def test_a_hub_that_serves_another_file_is_an_error_that_names_it(served):
+    served.files["pytorch_model.bin"] = WEIGHTS[::-1]
+    with pytest.raises(OSError, match="not the file this release pins, and was removed: pytorch_model.bin"):
+        model_cache.fetch(CLAP)
+    assert [name for name, _ in served.gets].count("pytorch_model.bin") == 2
+    assert not served.weights.exists() and not served.blob.exists()
+    with pytest.raises(OSError, match="fetch it first"):
+        model_cache.from_hub(lambda folder, **kw: pytest.fail("loaded"), CLAP)
+    served.files["pytorch_model.bin"] = WEIGHTS
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS
+
+
+@pytest.mark.parametrize("cache", ["links", "moved", "copied"])
+def test_a_cached_file_with_a_hole_is_found_at_the_next_start(served, monkeypatch, cache):
+    """What an earlier release downloaded. On a Windows account that may make
+    no links the client moves the blob into the snapshot, or copies one it
+    held already: the wrong file is gone from both places, or the next would
+    be made from the copy that stayed."""
+    if cache != "links":
+        monkeypatch.setattr("huggingface_hub.file_download.are_symlinks_supported", lambda folder=None: False)
+    from huggingface_hub import snapshot_download
+    snapshot_download(CLAP, revision=model_cache.HUB_REVISIONS[CLAP])
+    if cache == "copied":
+        shutil.copy2(served.weights, served.blob)
+    assert (served.weights.is_symlink(), served.blob.exists()) == (cache == "links", cache != "moved")
+    for path in {served.weights.resolve(), served.blob} if cache == "copied" else {served.weights.resolve()}:
+        zeros(path, 70_000)
+    served.gets.clear()
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS and served.gets == [("pytorch_model.bin", 0)]
+
+
+def test_a_file_is_hashed_once_and_again_only_when_it_is_another(served, note, monkeypatch, caplog):
+    """The note lies in the node's own folder: the cache is every program's."""
+    model_cache.fetch(CLAP)
+    assert sorted(served.hashed) == sorted(model_cache.HUB_FILES[CLAP]) and note.exists()
+    kept = {p for p in served.repo.parent.rglob("*") if p.is_file() and ".locks" not in p.parts}
+    assert {p.name for p in kept} - {"main", "CACHEDIR.TAG"} == {
+        *model_cache.HUB_FILES[CLAP], *(p.name for p in served.blob.parent.iterdir())}
+    model_cache.fetch(CLAP)
+    _next_start(monkeypatch)
+    model_cache.fetch(CLAP)
+    assert len(served.hashed) == 2
+
+    zeros(served.weights.resolve(), 10)
+    _next_start(monkeypatch)
+    served.hashed.clear()
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS and "config.json" not in served.hashed
+
+    zeros(note)                                         # the note itself, cut
+    _next_start(monkeypatch)
+    served.hashed.clear()
+    model_cache.fetch(CLAP)
+    assert "does not read" in caplog.text and sorted(served.hashed) == sorted(model_cache.HUB_FILES[CLAP])
+
+
+def test_a_note_that_cannot_be_written_holds_for_the_process(served, note, monkeypatch, caplog):
+    monkeypatch.setattr(model_cache, "_good_path", lambda: note.parent / "no such folder" / note.name)
+    model_cache.fetch(CLAP)
+    model_cache.fetch(CLAP)
+    assert "are not noted" in caplog.text and len(served.hashed) == 2
+
+
+def test_a_partial_another_program_is_at_is_left_to_it(served):
+    from huggingface_hub.utils import WeakFileLock
+    _partial_with_a_hole(served, 410_000, 90_000)
+    partial = served.blob.with_name(served.blob.name + ".incomplete")
+    lock = served.repo.parent / ".locks" / served.repo.name / f"{served.blob.name}.lock"
+    lock.parent.mkdir(parents=True)
+    with WeakFileLock(lock):
+        model_cache._cut_partials(CLAP, [served.blob.name])
+        assert partial.stat().st_size == 500_000
+    model_cache._cut_partials(CLAP, [served.blob.name])
+    assert partial.stat().st_size == 400_000
+
+
+def test_the_note_is_in_the_nodes_own_folder(monkeypatch, tmp_path):
+    import claude_code_runner
+    from config import settings
+    where = _GOOD_PATH
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path / "launcher")
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "docker"))
+    for docker, folder in ((False, "launcher"), (True, "docker")):
+        monkeypatch.setattr(claude_code_runner, "IN_DOCKER", docker)
+        assert where() == tmp_path / folder / "models_checked.json"
 
 
 # -- PaSST ---------------------------------------------------------------------
@@ -275,11 +508,13 @@ def test_a_verified_passt_checkpoint_is_not_hashed_again(passt, monkeypatch):
 # -- MADLAD --------------------------------------------------------------------
 
 @pytest.fixture
-def madlad(tmp_path, monkeypatch):
+def madlad(hub, tmp_path, monkeypatch):
     pytest.importorskip("transformers")
     import huggingface_hub
     import translation
     monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    for files in ("CT2_FILES", "SOURCE_FILES"):
+        monkeypatch.setattr(translation, files, dict.fromkeys(getattr(translation, files), EMPTY))
     converted, locked = [], []
 
     class Converter:
@@ -299,7 +534,7 @@ def madlad(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "ctranslate2.converters",
                         types.SimpleNamespace(TransformersConverter=Converter))
     sys.modules["ctranslate2"].converters = sys.modules["ctranslate2.converters"]
-    return types.SimpleNamespace(translation=translation, hub=huggingface_hub, tmp=tmp_path,
+    return types.SimpleNamespace(translation=translation, client=huggingface_hub, hub=hub, tmp=tmp_path,
                                  converted=converted, locked=locked)
 
 
@@ -319,48 +554,25 @@ def _held(lock) -> bool:
 
 
 def test_the_prebuilt_translator_is_read_from_the_cache_alone_once_whole(madlad, monkeypatch):
-    snapshot = madlad.tmp / "snapshot"
-    snapshot.mkdir()
-    for name in madlad.translation.CT2_FILES:
-        (snapshot / name).write_bytes(b"")
-    calls = []
-
-    def download(repo, *, revision, local_files_only=False, **kw):
-        calls.append(local_files_only)
-        return str(snapshot)
-
-    monkeypatch.setattr(madlad.hub, "snapshot_download", download)
-    monkeypatch.setattr(madlad.hub, "hf_hub_download", lambda *a, **kw: pytest.fail("fetched"))
-    assert madlad.translation.ensure_ct2_model() == snapshot
-    assert calls == [True] and madlad.converted == []
+    repo = madlad.translation.CT2_REPO
+    madlad.hub.cache(repo, madlad.translation.CT2_FILES)
+    monkeypatch.setattr(madlad.client, "hf_hub_download", lambda *a, **kw: pytest.fail("fetched"))
+    assert madlad.translation.ensure_ct2_model() == madlad.hub.snapshot(repo)
+    assert madlad.hub.asked == [] and madlad.converted == []
 
 
 def _partial(madlad, monkeypatch, fetch):
     """A cached snapshot of the prebuilt translator without its weights, and
-    `fetch` answering for each file the cache lacks."""
-    from huggingface_hub.errors import LocalEntryNotFoundError
-    snapshot = madlad.tmp / "snapshot"
-    snapshot.mkdir(exist_ok=True)
-    for name in madlad.translation.CT2_FILES:
-        if name != "model.bin":
-            (snapshot / name).write_bytes(b"")
-    source = madlad.tmp / "source-snapshot"
+    `fetch` answering for each file the cache lacks: its folder."""
+    repo = madlad.translation.CT2_REPO
+    madlad.hub.cache(repo, [name for name in madlad.translation.CT2_FILES if name != "model.bin"])
 
-    def download(repo, *, revision, local_files_only=False, allow_patterns=None):
-        if repo == madlad.translation.MODEL_ID:
-            return str(source)
-        if local_files_only:
-            return str(snapshot)
-        raise AssertionError("snapshot_download's answer is never taken for a fetch")
+    def one_file(asked, name, *, revision):
+        assert (asked, name, revision) == (repo, "model.bin", model_cache.HUB_REVISIONS[repo])
+        return fetch(asked, name)
 
-    def one_file(repo, name, *, revision):
-        if (snapshot / name).exists():
-            return str(snapshot / name)
-        return fetch(repo, name)
-
-    monkeypatch.setattr(madlad.hub, "snapshot_download", download)
-    monkeypatch.setattr(madlad.hub, "hf_hub_download", one_file)
-    return snapshot, source, LocalEntryNotFoundError
+    monkeypatch.setattr(madlad.client, "hf_hub_download", one_file)
+    return madlad.hub.snapshot(repo)
 
 
 def test_a_network_that_failed_converts_nothing(madlad, monkeypatch):
@@ -376,8 +588,7 @@ def test_a_network_that_failed_converts_nothing(madlad, monkeypatch):
 
 
 def test_a_fetched_file_completes_the_prebuilt_translator(madlad, monkeypatch):
-    snapshot, _, _ = _partial(madlad, monkeypatch, lambda repo, name: (
-        (madlad.tmp / "snapshot" / name).write_bytes(b"") or str(madlad.tmp / "snapshot" / name)))
+    snapshot = _partial(madlad, monkeypatch, lambda repo, name: madlad.hub.cache(repo, [name]))
     assert madlad.translation.ensure_ct2_model() == snapshot and madlad.converted == []
 
 
@@ -389,12 +600,44 @@ def test_a_prebuilt_translator_that_is_gone_is_converted_from_the_pinned_source(
     def gone(repo, name):
         raise RepositoryNotFoundError("no such repository")
 
-    _, source, _ = _partial(madlad, monkeypatch, gone)
+    _partial(madlad, monkeypatch, gone)
     out = madlad.translation.ensure_ct2_model()
     assert (out / "model.bin").exists()
-    assert madlad.converted == [(str(source), None)]
+    source, t = madlad.translation.MODEL_ID, madlad.translation
+    assert madlad.converted == [(str(madlad.hub.snapshot(source)), None)]
+    assert madlad.hub.asked == [(source, model_cache.HUB_REVISIONS[source],
+                                 sorted([*model_cache.HUB_FILES[source], *t.SOURCE_FILES]))]
     # the source's load alone holds the models' lock, not the conversion's minutes (B-22)
     assert madlad.locked == [("convert", False), ("load", True)]
+
+
+def test_a_prebuilt_translator_with_a_hole_brings_that_file_alone(madlad, monkeypatch):
+    t = madlad.translation
+    weights = madlad.hub.snapshot(t.CT2_REPO) / "model.bin"
+    _partial(madlad, monkeypatch, lambda repo, name: weights.write_bytes(b""))
+    weights.write_bytes(bytes(1000))
+    assert t.ensure_ct2_model() == weights.parent
+    assert weights.read_bytes() == b"" and madlad.converted == []
+
+
+def test_a_conversion_is_on_the_disk_before_it_has_its_name(madlad, monkeypatch):
+    """Its folder's name is all a later start asks of it."""
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    def gone(repo, name):
+        raise RepositoryNotFoundError("no such repository")
+
+    _partial(madlad, monkeypatch, gone)
+    converter = sys.modules["ctranslate2.converters"].TransformersConverter
+    convert = converter.convert
+
+    def bigger(self, out, **kw):
+        convert(self, out, **kw)
+        (Path(out) / "model.bin").write_bytes(WEIGHTS)
+    monkeypatch.setattr(converter, "convert", bigger)
+    disk = Disk(monkeypatch)
+    out = madlad.translation.ensure_ct2_model()
+    assert (out / "model.bin").read_bytes() == WEIGHTS and disk.unwritten(out) == []
 
 
 @pytest.mark.parametrize("which", ["prebuilt", "converted"])

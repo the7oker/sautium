@@ -644,6 +644,31 @@ says its commit alone, and no constant says a version.
 
 **Never bake models into the image.** Cache lives on the host, survives container deletes.
 
+### A model's file is the one its pin names
+
+Since 2026-12-29 (POWER-CUT-1) every model file is held against a SHA-256 in
+the tree beside its commit (`model_cache.HUB_FILES`,
+`translation.CT2_FILES` and `SOURCE_FILES`; PaSST's checkpoint had one
+before, `ensemble_instruments.PASST_CHECKPOINT_SHA256`). The Hub's client
+asks of a file no more than its size, and goes on from a partial by its
+length: a power cut in the first download left zeros in the weights for good.
+`model_cache.make_whole` is the one road, a launcher's and a Docker node's:
+- A partial another process left loses its last 64 MB first
+  (`config_manager.cut_tail`), under the client's own lock: one another
+  program is at is left to it.
+- What is not the pinned file is removed from the snapshot and from `blobs/`
+  (on a Windows account that may make no links the client moves or copies
+  the blob into the snapshot) and brought anew, once; still another, it is an
+  error that names the file.
+- A file is read through once, before its first load and outside the models'
+  lock, and noted by its size and time in `models_checked.json` in the node's
+  own folder — never in the cache, which is every program's on the machine.
+  The first load of a model after an update from an older release reads what
+  the cache holds through once.
+- A pin moves with its commit: the digests are the Hub's own (`lfs.oid` of
+  `/api/models/<name>/tree/<commit>?recursive=true`), and for a file outside
+  LFS the SHA-256 of its bytes once their git blob id is the tree's `oid`.
+
 ### Restart the backend after model/prompt changes
 
 **Restart backend after model/prompt changes**: `docker restart sautium-backend` then check logs for "Application startup complete".

@@ -30,6 +30,7 @@ modules' import, once a process (~2 s).
 import contextlib
 import ctypes
 import importlib
+import json
 import logging
 import mmap
 import platform
@@ -37,7 +38,8 @@ import sys
 import threading
 import warnings
 import weakref
-from typing import Callable, Iterable, Optional, Union
+from pathlib import Path
+from typing import Callable, Dict, Iterable, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -81,32 +83,219 @@ HUB_REVISIONS = {
 
 
 # What the loaders read of each pinned model's snapshot, as the repository
-# holds it at that commit. A cache without one of them is a download that
-# broke off, whatever a loader would make of the rest — sentence-transformers
-# builds a mean-pooling model of its own when modules.json is missing.
+# holds it at that commit, each by its SHA-256 (the Hub's own word for a file
+# it keeps in LFS; a small one was read there and held against the commit's git
+# object, 2026-12-29). A cache without one of them is a download that broke
+# off, whatever a loader would make of the rest — sentence-transformers builds
+# a mean-pooling model of its own when modules.json is missing — and one that
+# holds another file is no whole one either: the Hub's client looks at a
+# file's size alone, and a power cut leaves the last of it as zeros
+# (make_whole).
 HUB_FILES = {
-    "laion/clap-htsat-unfused": (
-        "config.json", "merges.txt", "preprocessor_config.json", "pytorch_model.bin",
-        "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"),
-    "BAAI/bge-m3": (
-        "1_Pooling/config.json", "README.md", "config.json", "config_sentence_transformers.json",
-        "modules.json", "pytorch_model.bin", "sentence_bert_config.json",
-        "sentencepiece.bpe.model", "special_tokens_map.json", "tokenizer.json",
-        "tokenizer_config.json"),
-    "MIT/ast-finetuned-audioset-10-10-0.4593": (
-        "config.json", "model.safetensors", "preprocessor_config.json"),
+    "laion/clap-htsat-unfused": {
+        "config.json": "9efb9557bc804f2ca6e394486af2e45dfed0b18554909735a99c6220b84e4288",
+        "merges.txt": "fe36cab26d4f4421ed725e10a2e9ddb7f799449c603a96e7f29b5a3c82a95862",
+        "preprocessor_config.json": "9739f58296aa6f9ac18008fd0150fb2649bc554985fbde86d0a4041c882ac753",
+        "pytorch_model.bin": "1cd3c601bc4afe0fa87be3de4c13dd2cfadd249fac1e29acf74a9b296c3219bb",
+        "special_tokens_map.json": "06e405a36dfe4b9604f484f6a1e619af1a7f7d09e34a8555eb0b77b66318067f",
+        "tokenizer.json": "77ef92283d67f0d97e1454909a964afcbfa2019f0fb9f18f8e88d5c25c3ba729",
+        "tokenizer_config.json": "377f91458f7729a4574a84c77bdce67dbc3c58c1a345a29bbf8c4eb1307948a3",
+        "vocab.json": "ed19656ea1707df69134c4af35c8ceda2cc9860bf2c3495026153a133670ab5e",
+    },
+    "BAAI/bge-m3": {
+        "1_Pooling/config.json": "e54c164a07274f2eb45bb724f54a79d1efcc90c41573887cd9a29aeee0597352",
+        "README.md": "0b81ccf9134e5874d620a86e6905062ea999e779c34eb1a7e65eaeb7fe00e450",
+        "config.json": "26159e7ad065073448460117eb24b7a4572f6f4e78eadff65dc0a11c052449fa",
+        "config_sentence_transformers.json": "1eef72430e7194a1e59680e635aed81ffa083f05668dbc5bb1c56c04c0999c38",
+        "modules.json": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+        "pytorch_model.bin": "b5e0ce3470abf5ef3831aa1bd5553b486803e83251590ab7ff35a117cf6aad38",
+        "sentence_bert_config.json": "eb9b44b13c0f52a3b3685c3b1cbdea1ba8b04bea123b98f61610048940776eb1",
+        "sentencepiece.bpe.model": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+        "special_tokens_map.json": "8c785abebea9ae3257b61681b4e6fd8365ceafde980c21970d001e834cf10835",
+        "tokenizer.json": "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
+        "tokenizer_config.json": "a62b2b6784f990259fddef5f16388693a8043be4f69179e6a5257eeb3f9abac4",
+    },
+    "MIT/ast-finetuned-audioset-10-10-0.4593": {
+        "config.json": "a93d525511d77e8ecc933d09674b85099815bbbb417c228a4edd655e252fb9ff",
+        "model.safetensors": "ae0c1e2ad4e1381d851fa9bf298ba13ebc9c5a914cdee2dbe427a6583869924d",
+        "preprocessor_config.json": "8d04ba5a9c6fca5d39d0de2b1fd05ecf79deb589fbba279728bbebac39934231",
+    },
     # Its tokenizer: a node that converted the translator itself reads it
     # here (translation.QueryTranslator)
-    "google/madlad400-3b-mt": (
-        "added_tokens.json", "config.json", "special_tokens_map.json", "spiece.model",
-        "tokenizer.json", "tokenizer_config.json"),
+    "google/madlad400-3b-mt": {
+        "added_tokens.json": "d914176fd50bd7f565700006a31aa97b79d3ad17cee20c8e5ff2061d5cb74817",
+        "config.json": "cad399cab799b99409a6ec2d90d72552257c2bb752861261d2016691e0643e7c",
+        "special_tokens_map.json": "7f79f1d5063d56c4b980eec0692f3c7429bdef335071d34e566bd00fd4b5e3e0",
+        "spiece.model": "ef11ac9a22c7503492f56d48dce53be20e339b63605983e9f27d2cd0e0f3922c",
+        "tokenizer.json": "a2799ccc696b752ba00c34f58726bfe253a04921ceb6cfc620400f560474790b",
+        "tokenizer_config.json": "641fc660745306dfb935f666a68f8bc10a44c39241cfb357be518fda8c09662d",
+    },
 }
 
 
-def _missing_from_cache(name: str, revision: str) -> list:
+def _cached(name: str, revision: str, file: str) -> Optional[Path]:
     from huggingface_hub import try_to_load_from_cache
-    return [f for f in HUB_FILES[name]
-            if not isinstance(try_to_load_from_cache(name, f, revision=revision), str)]
+    path = try_to_load_from_cache(name, file, revision=revision)
+    return Path(path) if isinstance(path, str) else None
+
+
+def _missing_from_cache(name: str, revision: str, files: Iterable[str]) -> list:
+    return [f for f in files if _cached(name, revision, f) is None]
+
+
+# The model files this node found good, {path: [size, mtime_ns, sha256]}: a
+# file is read through once, and again only when it is another one. Kept in
+# the node's own folder: the cache is every program's on this machine, and one
+# node's word would stand there for a file another has replaced. None until
+# this process asked
+_good: Optional[dict] = None
+_good_lock = threading.Lock()
+
+
+def _good_path() -> Path:
+    from claude_code_runner import IN_DOCKER
+    if IN_DOCKER:
+        from config import settings
+        folder = Path(settings.data_dir)
+    else:
+        from desktop.config_manager import get_data_dir
+        folder = get_data_dir()
+    return folder / "models_checked.json"
+
+
+def _read_good() -> dict:
+    path = _good_path()
+    try:
+        said = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        logger.warning("%s does not read (%s): the models' files are checked again", path, e)
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def _seen(path: Path, digest: str) -> list:
+    st = path.stat()
+    return [st.st_size, st.st_mtime_ns, digest]
+
+
+def known_good(path: Path, digest: str) -> bool:
+    """Whether the file at `path` was found to be the one of SHA-256 `digest`
+    and is the same file since: read off the note, nothing hashed."""
+    global _good
+    with _good_lock:
+        if _good is None:
+            _good = _read_good()
+        noted = _good.get(str(path))
+    return noted is not None and path.exists() and noted == _seen(path, digest)
+
+
+def vouch(path: Path, digest: str) -> None:
+    """The file at `path` was read through and is the pinned one: put on the
+    disk, then noted. Where the note cannot be written it holds for this
+    process, and the next one reads the file through again."""
+    global _good
+    from desktop.config_manager import flush_tree, write_whole
+    flush_tree(path.parent, [path.name])
+    with _good_lock:
+        _good = {**_read_good(), **(_good or {}), str(path): _seen(path, digest)}
+        try:
+            write_whole(_good_path(), json.dumps(_good, indent=1).encode("utf-8"), mode=0o644)
+        except OSError as e:
+            logger.warning("The models' files found good are not noted (%s): the next start reads them through again",
+                           e)
+
+
+def _differs(path: Path, digest: str) -> Optional[str]:
+    """The SHA-256 of the file at `path` where it is not `digest`, or None."""
+    from desktop.downloads import sha256_of
+    if known_good(path, digest):
+        return None
+    found = sha256_of(path)
+    if found != digest:
+        return found
+    vouch(path, digest)
+    return None
+
+
+def _drop(name: str, path: Path, pinned: str, found: str) -> None:
+    """The wrong file at `path` out of the cache, and every copy of it: a
+    snapshot's file is a link to its blob, or on a Windows without links the
+    blob itself, moved — or copied, and then the Hub's client would make the
+    next one from the copy that stayed."""
+    from desktop.downloads import sha256_of
+    size = path.stat().st_size
+    path.unlink()
+    for blob in _blobs(name).glob("*"):
+        if blob.name != pinned and blob.stat().st_size != size:
+            continue
+        held = sha256_of(blob)
+        if held == found or (blob.name == pinned and held != pinned):
+            blob.unlink()
+
+
+def _blobs(name: str) -> Path:
+    from huggingface_hub import constants
+    return Path(constants.HF_HUB_CACHE) / f"models--{name.replace('/', '--')}" / "blobs"
+
+
+def _cut_partials(name: str, digests: Iterable[str]) -> None:
+    """A partial another process left of one of the files loses its tail (what
+    a power cut may have left as zeros, config_manager.cut_tail): the Hub's
+    client goes on from its length. A partial's name is its file's SHA-256
+    where the Hub keeps it in LFS; the others are too small to go on from. One
+    another program downloads now is under the client's own lock, and left."""
+    from desktop.config_manager import cut_tail
+    from filelock import Timeout
+    from huggingface_hub.utils import WeakFileLock
+    blobs = _blobs(name)
+    for digest in digests:
+        partial = blobs / f"{digest}.incomplete"
+        if not partial.exists():
+            continue
+        lock = blobs.parent.parent / ".locks" / blobs.parent.name / f"{digest}.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with WeakFileLock(lock, timeout=0.1):
+                cut_tail(partial)
+        except Timeout:
+            logger.info("%s is being downloaded by another program", partial)
+
+
+def make_whole(name: str, pins: Dict[str, str], bring: Callable[[list], None]) -> Path:
+    """The files `pins` ({file: its SHA-256}) of the Hub model `name` in the
+    cache at its pinned commit, each the file its pin names; the snapshot's
+    folder. `bring(missing)` downloads what the cache lacks. A file that is
+    not the pinned one — the Hub's client goes on from a partial by its
+    length and asks for no more than the size — is removed and brought anew,
+    once: still another, it is an OSError that names it, and the file is
+    gone. Hashes at the first sight of a file alone (known_good), and never
+    under _factory_lock."""
+    revision = HUB_REVISIONS[name]
+    for _ in range(2):
+        missing = _missing_from_cache(name, revision, pins)
+        if missing:
+            logger.info("%s at %s is not in the cache whole: fetching it", name, revision[:8])
+            _cut_partials(name, [pins[f] for f in missing])
+            bring(missing)
+            missing = _missing_from_cache(name, revision, pins)
+            if missing:
+                raise OSError(f"{name} at {revision[:8]} is not in the cache whole and could "
+                              f"not be fetched: {', '.join(missing)}")
+        wrong = []
+        for file, digest in pins.items():
+            path = _cached(name, revision, file)
+            found = _differs(path, digest)
+            if found is not None:
+                logger.warning("%s of %s is not the file this release pins (sha256 %s, expected %s): removed",
+                               file, name, found, digest)
+                _drop(name, path, digest, found)
+                wrong.append(file)
+        if not wrong:
+            return Path(_cached(name, revision, "config.json")).parent
+    raise OSError(f"{name} at {revision[:8]}: what was downloaded is not the file this release pins, and was "
+                  f"removed: {', '.join(wrong)}")
 
 
 def one_at_a_time(name: str, bring) -> None:
@@ -134,32 +323,25 @@ def one_at_a_time(name: str, bring) -> None:
 
 def fetch(name: str) -> None:
     """The pinned snapshot of the Hub model `name` in the cache, every file
-    HUB_FILES names (one_at_a_time): those files fetched at that commit where
-    the cache lacks one — a first start, a download that broke off. Raises
-    OSError naming what is still missing — offline, snapshot_download hands
-    back whatever folder it has, unchecked. A model with no pinned commit or
-    no file list is refused (KeyError)."""
-    revision = HUB_REVISIONS[name]
+    HUB_FILES names, each the file it pins (make_whole, one_at_a_time): those
+    files fetched at that commit where the cache lacks one — a first start, a
+    download that broke off. Raises OSError naming what is still missing —
+    offline, snapshot_download hands back whatever folder it has, unchecked.
+    A model with no pinned commit or no file list is refused (KeyError)."""
+    revision, pins = HUB_REVISIONS[name], HUB_FILES[name]
 
-    def bring():
-        if not _missing_from_cache(name, revision):
-            return
+    def bring(_missing: list) -> None:
         from huggingface_hub import snapshot_download
-        logger.info("%s at %s is not in the cache whole: fetching it", name, revision[:8])
-        snapshot_download(name, revision=revision, allow_patterns=list(HUB_FILES[name]))
-        missing = _missing_from_cache(name, revision)
-        if missing:
-            raise OSError(f"{name} at {revision[:8]} is not in the cache whole and could "
-                          f"not be fetched: {', '.join(missing)}")
+        snapshot_download(name, revision=revision, allow_patterns=list(pins))
 
-    one_at_a_time(name, bring)
+    one_at_a_time(name, lambda: make_whole(name, pins, bring))
 
 
 def _snapshot(name: str, revision: str) -> str:
     """The folder of the model's pinned snapshot, read from the cache alone:
     its loader runs under _factory_lock, and fetch() brought the files before
     it. Raises OSError naming what the cache lacks."""
-    missing = _missing_from_cache(name, revision)
+    missing = _missing_from_cache(name, revision, HUB_FILES[name])
     if missing:
         raise OSError(f"{name} at {revision[:8]} is not in the cache whole (fetch it first): "
                       f"{', '.join(missing)}")
