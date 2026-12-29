@@ -1039,6 +1039,19 @@ def test_a_laid_wheel_that_came_back_as_zeros_is_laid_again_after_the_failed_che
     assert [names for names, _ in stand.fetched if names] in ([], [[beta]])     # alpha is neither fetched nor laid
 
 
+def test_a_ready_stack_whose_package_lost_its_name_is_laid_again(stand):
+    """METADATA of zeros names no package: the stack read as an old copy's
+    leftovers, "On from the next start", at every start."""
+    folder = stand.folder("v-cuda")
+    assert stand.run()["phase"] == "done" and ml_stack.foreign(folder) == {}
+    zeros(folder / "beta-2.0.dist-info" / "METADATA")
+    assert ml_stack.foreign(folder) == {"alpha": "1.0"}
+    _next_start(stand)
+    stand.attached.clear()
+    assert stand.run()["phase"] == "done" and stand.attached == [folder]
+    assert ml_stack.foreign(folder) == {}
+
+
 def test_a_check_that_fails_on_whole_wheels_fails_once(stand, monkeypatch):
     stand.answers["v-cuda"] = ml_stack.Failed({"kind": "check", "detail": "ImportError: DLL load failed"})
     checked = []

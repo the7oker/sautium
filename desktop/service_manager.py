@@ -539,7 +539,11 @@ class ServiceManager:
         core = locks.entries(locks.load(locks.core_variant()), "core")
         if not marker.read_text().startswith(locks.partition_hash(core)):
             return
-        damaged = holed(marker.parent, core)
+        try:
+            damaged = holed(marker.parent, core)
+        except OSError as e:
+            logger.warning("The backend's packages were not looked at: %s", e)
+            return
         if damaged:
             logger.error("Damaged on the disk, and laid again by the next start: %s",
                          ", ".join(f"{e.name} {e.version}" for e in damaged))

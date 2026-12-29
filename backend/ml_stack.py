@@ -858,6 +858,8 @@ def _stage() -> None:
             return
     elif owed == "attach":
         folder = ml_dir() / _ml_state()["ready"]
+        if _nameless(folder) and _doubt():
+            return _stage()
     else:
         _set(phase="idle")
         return
@@ -971,6 +973,14 @@ def foreign(folder: Optional[Path] = None) -> dict:
     if not found or any(found == versions for versions in stacks.values()):
         return {}
     return found
+
+
+def _nameless(folder: Path) -> bool:
+    """Whether a package in the stack's own folder no longer says its name:
+    its METADATA is what a power cut left. The stack reads as an old copy's
+    leftovers then (foreign), at every start."""
+    importlib.invalidate_caches()
+    return any(dist.metadata["Name"] is None for dist in importlib.metadata.distributions(path=[str(folder)]))
 
 
 def _refusal(folder: Optional[Path]) -> Optional[str]:
