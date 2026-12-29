@@ -132,6 +132,16 @@ def one_launcher():
     return module.OneLauncher(ROOT)
 
 
+def flush_tree(root: Path, names=None) -> None:
+    """The payload's desktop/config_manager.flush_tree, by its path: this file
+    imports nothing of the tree it lays."""
+    spec = importlib.util.spec_from_file_location("config_manager", PAYLOAD / "desktop" / "config_manager.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True      # nothing may be written into the signed bundle
+    spec.loader.exec_module(module)
+    module.flush_tree(root, names)
+
+
 def bundle_build_id() -> str:
     return (PAYLOAD / ".sautium_build").read_text(encoding="utf-8").strip()
 
@@ -240,11 +250,11 @@ class Child:
     def __init__(self):
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
-        self._over = False
+        self.over = False
 
     def start(self, cmd: list, **how) -> subprocess.Popen:
         with self._lock:
-            if self._over:
+            if self.over:
                 raise RuntimeError("the setup window was closed")
             self._proc = subprocess.Popen(cmd, **how)
             return self._proc
@@ -253,7 +263,7 @@ class Child:
         """What runs is ended with everything it started, and nothing more
         is started."""
         with self._lock:
-            self._over = True
+            self.over = True
             proc = self._proc
         if proc is None or proc.poll() is not None:
             return
@@ -319,6 +329,7 @@ def copy_payload(report: Callable[[str], None]) -> None:
             shutil.copytree(entry, APP_DIR / entry.name, symlinks=True, dirs_exist_ok=True)
         else:
             shutil.copy2(entry, APP_DIR / entry.name)
+    flush_tree(APP_DIR, [path.relative_to(PAYLOAD) for path in PAYLOAD.rglob("*") if path.is_file()])
     shutil.copy2(PAYLOAD / stamp, APP_DIR / stamp)
     log(f"payload copied from the bundle: {bundle_build_id()}")
 
@@ -326,11 +337,13 @@ def copy_payload(report: Callable[[str], None]) -> None:
 def lay_whole(source: Path, place: Path) -> None:
     """`source`'s copy in `place`, whole or not at all: beside it first, then
     renamed. Copied straight into place, a disk that filled left a runtime
-    whose own stamp called it whole (until 2026-12-23)."""
+    whose own stamp called it whole (until 2026-12-23), as a power cut did
+    before its files were on the disk."""
     staging = place.with_name(place.name + ".new")
     shutil.rmtree(staging, ignore_errors=True)
     try:
         shutil.copytree(source, staging, symlinks=True)
+        flush_tree(staging)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)      # its room is what the next try needs
         raise
@@ -485,7 +498,9 @@ def install_deps(report: Callable[[str], None], tree: Path = APP_DIR) -> None:
     """The launcher's packages, from `tree`'s requirements — the payload's
     before the first checkout (its updater verifies the release), the
     tree's own after it; the marker makes the second a no-op when the two
-    files agree."""
+    files agree. It goes before pip and comes back once what pip laid is on
+    the disk: where there is none pip was cut, and it calls installed what a
+    power cut left as zeros, so every package is laid anew."""
     if DEPS_MARKER.exists() and DEPS_MARKER.read_text().strip() == requirements_hash(tree):
         return
     report("Installing launcher dependencies…")
@@ -497,7 +512,18 @@ def install_deps(report: Callable[[str], None], tree: Path = APP_DIR) -> None:
     constraints = ROOT / ".launcher_constraints.txt"
     constraints.write_text("".join(f"{p['name']}=={p['version']}\n" for p in lock["packages"]
                                    if p["partition"] == "core"), encoding="utf-8")
-    pip_install(["-r", tree / "desktop" / "requirements.txt", "-c", constraints], report)
+    cut = not DEPS_MARKER.exists()
+    before = "" if cut else DEPS_MARKER.read_text(encoding="utf-8")
+    DEPS_MARKER.unlink(missing_ok=True)
+    try:
+        pip_install([*(["--ignore-installed"] if cut else []),
+                     "-r", tree / "desktop" / "requirements.txt", "-c", constraints], report)
+    except RuntimeError:
+        if not cut and not CHILD.over:      # pip ended by itself: each package is whole, old or new
+            flush_tree(RUNTIME_DIR)
+            DEPS_MARKER.write_text(before, encoding="utf-8")
+        raise
+    flush_tree(RUNTIME_DIR)
     DEPS_MARKER.write_text(requirements_hash(tree))
 
 

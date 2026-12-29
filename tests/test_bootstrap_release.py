@@ -19,6 +19,7 @@ from pathlib import Path
 import psutil
 import pytest
 
+from tests.power_cut import Disk, PowerCut
 from tests.release_signing import Key, push_signed_tag
 
 DESKTOP = Path(__file__).resolve().parent.parent / "desktop"
@@ -933,3 +934,94 @@ def test_a_macs_runtime_is_laid_whole_or_not_at_all(macos, tmp_path, monkeypatch
     assert not macos.runtime_current() and [p.name for p in tmp_path.iterdir()] == ["bundle"]
     macos.install_runtime(lambda s: None)
     assert macos.runtime_current() and (tmp_path / "runtime" / "bin" / "python3.12").read_text() == "python"
+
+
+# -- a power cut (POWER-CUT-1) ------------------------------------------------------------
+
+@pytest.fixture
+def packages(bootstrap, tmp_path, monkeypatch):
+    """The launcher's runtime, and pip as a stand-in that lays one file into
+    it and notes what it was asked; `ends` raises in its place."""
+    runtime = tmp_path / "runtime"
+    (runtime / "Lib").mkdir(parents=True)
+    monkeypatch.setattr(bootstrap, "RUNTIME_DIR", runtime)
+    monkeypatch.setattr(bootstrap, "DEPS_MARKER", runtime / ".launcher_deps")
+    if isinstance(bootstrap.RUNTIME_STAMP, Path):       # Windows': its key names the runtime too
+        monkeypatch.setattr(bootstrap, "RUNTIME_STAMP", runtime / "runtime.version")
+        bootstrap.RUNTIME_STAMP.write_text("3.12")
+    bootstrap.ROOT.mkdir(parents=True, exist_ok=True)
+    pip = types.SimpleNamespace(asked=[], ends=None, laid=runtime / "Lib" / "aiohttp.py", runtime=runtime)
+
+    def pip_install(args, report):
+        pip.asked.append([str(arg) for arg in args])
+        pip.laid.write_text("# a package\n" * 500)
+        if pip.ends is not None:
+            raise pip.ends
+    monkeypatch.setattr(bootstrap, "pip_install", pip_install)
+    return pip
+
+
+def test_the_launchers_packages_are_on_the_disk_before_their_marker(bootstrap, packages, monkeypatch):
+    """The marker went out by its own rename's journal, the packages came back
+    full of zeros: the launcher ended at its first import, at every start."""
+    disk = Disk(monkeypatch)
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert packages.laid.exists() and disk.unwritten(packages.runtime) == []
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert len(packages.asked) == 1
+
+
+def test_a_pip_of_the_set_up_that_was_cut_lays_every_package_anew(bootstrap, packages):
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    (bootstrap.PAYLOAD / "desktop" / "requirements.txt").write_text("another release's\n")
+    packages.ends = PowerCut()
+    with pytest.raises(PowerCut):
+        bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    packages.ends = None
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert ["--ignore-installed" in asked for asked in packages.asked] == [True, False, True]
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert len(packages.asked) == 3
+
+
+def test_a_pip_that_ended_by_itself_leaves_the_packages_that_stand(bootstrap, packages, monkeypatch):
+    """No network: what is there is whole, the last release's. A window closed
+    under pip ended it as a cut does."""
+    bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    held = bootstrap.DEPS_MARKER.read_text()
+    (bootstrap.PAYLOAD / "desktop" / "requirements.txt").write_text("another release's\n")
+    packages.ends = RuntimeError("no network")
+    with pytest.raises(RuntimeError, match="no network"):
+        bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert bootstrap.DEPS_MARKER.read_text() == held
+    monkeypatch.setattr(bootstrap.CHILD, "over", True)
+    with pytest.raises(RuntimeError, match="no network"):
+        bootstrap.install_deps(lambda line: None, bootstrap.PAYLOAD)
+    assert not bootstrap.DEPS_MARKER.exists()
+
+
+def test_the_bundled_copy_is_on_the_disk_before_its_stamp(bootstrap, monkeypatch):
+    disk = Disk(monkeypatch)
+    bootstrap.APP_DIR.mkdir(parents=True)
+    bootstrap.copy_payload(lambda line: None)
+    assert (bootstrap.APP_DIR / "desktop" / "updater.py").stat().st_size > 10_000
+    assert disk.unwritten(bootstrap.APP_DIR) == []
+
+
+def test_a_power_cut_as_a_macs_runtime_gets_its_folder_leaves_it_whole(macos, tmp_path, monkeypatch):
+    monkeypatch.setattr(macos, "BUNDLED_RUNTIME", tmp_path / "bundle")
+    monkeypatch.setattr(macos, "RUNTIME_DIR", tmp_path / "mac" / "runtime")
+    monkeypatch.setattr(macos, "LEGACY_VENV", tmp_path / "venv")
+    monkeypatch.setattr(macos, "DEPS_MARKER", tmp_path / "mac" / "runtime" / "deps")
+    monkeypatch.setattr(macos, "log", lambda line: None)
+    (tmp_path / "mac").mkdir()
+    (tmp_path / "bundle" / "bin").mkdir(parents=True)
+    (tmp_path / "bundle" / macos.RUNTIME_STAMP).write_text("3.12")
+    (tmp_path / "bundle" / "bin" / "python3.12").write_text("python\n" * 500)
+    disk = Disk(monkeypatch)
+    disk.dies_at = "runtime"
+    with pytest.raises(PowerCut):
+        macos.install_runtime(lambda line: None)
+    disk.comes_back(tmp_path / "mac")
+    macos.install_runtime(lambda line: None)
+    assert (tmp_path / "mac" / "runtime" / "bin" / "python3.12").read_text() == "python\n" * 500
