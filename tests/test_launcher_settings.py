@@ -10,6 +10,7 @@ import os
 import secrets
 import socket
 import stat
+import types
 from pathlib import Path
 
 import psycopg2
@@ -413,3 +414,57 @@ def test_the_setup_tells_a_refused_password_from_a_server_that_is_down(node, mon
     monkeypatch.setattr(db_init, "settle_password", lambda config, port: "PostgreSQL is running, but it refuses")
     with pytest.raises(RuntimeError, match="PostgreSQL is running, but it refuses"):
         db_init.full_init(config)
+
+
+# -- what is laid is on the disk before a record says so (flush_tree) ------------------------
+
+@pytest.fixture
+def laid(tmp_path, monkeypatch):
+    """Three files, and a disk that writes down which it was given; `does`
+    says first what it makes of one."""
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_text(name)
+    it = types.SimpleNamespace(root=tmp_path, given=[], does=lambda name, fd: None)
+
+    def sync(fd):
+        [name] = [p.name for p in tmp_path.iterdir() if os.path.samestat(p.stat(), os.fstat(fd))]
+        it.does(name, fd)
+        it.given.append(name)
+    monkeypatch.setattr(config_manager, "sync_file", sync)
+    return it
+
+
+def test_a_disk_that_refuses_a_flush_is_an_error_once_the_others_are_down(laid):
+    def refuses(name, fd):
+        if name == "a.py":
+            raise OSError(errno.EIO, "Input/output error")
+    laid.does = refuses
+    with pytest.raises(OSError, match="Input/output error") as refused:
+        config_manager.flush_tree(laid.root)
+    assert refused.value.filename.endswith("a.py") and sorted(laid.given) == ["b.py", "c.py"]
+
+
+def test_a_file_another_program_holds_is_said_and_stops_no_installation(laid, monkeypatch, caplog):
+    """A scanner on Windows."""
+    def held(path, mode):
+        if Path(path).name == "b.py":
+            raise PermissionError(errno.EACCES, "The process cannot access the file", str(path))
+        return open(path, mode)
+    monkeypatch.setattr(config_manager, "open", held, raising=False)
+    config_manager.flush_tree(laid.root)
+    assert sorted(laid.given) == ["a.py", "c.py"] and "b.py was not flushed to the disk" in caplog.text
+
+
+@posix
+def test_windows_is_given_files_open_for_writing(laid, monkeypatch):
+    """It flushes no other: the call fails on one open for reading."""
+    import fcntl
+
+    def commit(name, fd):
+        if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError(errno.EBADF, "Bad file descriptor")
+    laid.does = commit
+    monkeypatch.setattr(config_manager, "os", types.SimpleNamespace(**{**vars(os), "name": "nt"}))
+    config_manager.flush_tree(laid.root)
+    assert sorted(laid.given) == ["a.py", "b.py", "c.py"]
+    assert [(laid.root / name).read_text() for name in laid.given] == laid.given
