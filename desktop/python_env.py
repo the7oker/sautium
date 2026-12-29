@@ -7,7 +7,6 @@ separately from whatever Python runs the launcher.
 
 import base64
 import csv
-import hashlib
 import json
 import logging
 import os
@@ -22,7 +21,7 @@ from typing import Optional, Callable
 
 from desktop import locks
 from desktop.config_manager import flush_tree, write_whole
-from desktop.downloads import ARTIFACTS, fetch
+from desktop.downloads import ARTIFACTS, fetch, sha256_of
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +160,7 @@ def holed(folder: Path, wanted) -> list:
             if kind != "sha256" or name.startswith(".."):
                 continue            # the RECORD itself; a script, which pip lays elsewhere under --target
             try:
-                found = hashlib.sha256((folder / name).read_bytes()).digest()
+                found = bytes.fromhex(sha256_of(folder / name))
             except FileNotFoundError:
                 return False
             if base64.urlsafe_b64encode(found).rstrip(b"=").decode() != expected:
@@ -313,6 +312,34 @@ _PIP_FROM_WHEEL = ("import sys; sys.path.insert(0, sys.argv[1]); "
                    "from pip._internal.cli.main import main; "
                    "sys.exit(main(['install', '--isolated', '--no-index', '--quiet', '--disable-pip-version-check', "
                    "'--no-warn-script-location', sys.argv[1]]))")
+
+
+# pip that imports nothing of the site-packages it installs into but itself:
+# its vendored rich imports `attr`, its urllib3 `brotli`, where they find
+# them, and one that a power cut left full of zeros is a SyntaxError there,
+# not a missing package: pip ended by it at every start (POWER-CUT-1). The
+# packages' metadata stays in its sight.
+PIP_ALONE = """
+import os, sys, sysconfig
+from importlib.machinery import PathFinder
+
+site = os.path.join(os.path.normcase(sysconfig.get_path("purelib")), "")
+
+
+class Alone:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if path is None and name != "pip":
+            spec = PathFinder.find_spec(name)
+            if spec is not None and any(os.path.normcase(where).startswith(site) for where in
+                                        [spec.origin or "", *(spec.submodule_search_locations or ())]):
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+
+sys.meta_path.insert(sys.meta_path.index(PathFinder), Alone)
+from pip._internal.cli.main import main
+sys.exit(main(sys.argv[1:]))
+"""
 
 
 def _install_pip(python_dir: Path, progress_cb: Optional[Callable] = None) -> bool:

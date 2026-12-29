@@ -227,6 +227,7 @@ class _Stage1:
         self.uninstall_fails = None             # the package whose removal a held file stops
         self.lays = None                        # called with (a wheel, site-packages) for each the stand-in lays in
         self.pip = []
+        self.real_pip = False                    # the runtime's own is run (_own_pip)
         monkeypatch.setattr(locks, "core_variant", lambda: "test-variant")
         monkeypatch.setattr(locks, "load", lambda variant: {"packages": [
             dict(e._asdict(), top_level=list(e.top_level), pth=list(e.pth)) for e in self.core + self.ml]})
@@ -246,7 +247,9 @@ class _Stage1:
         real_run = subprocess.run
 
         def run(cmd, *args, **kwargs):
-            if "pip" in cmd:
+            if self.real_pip:
+                return real_run(cmd, *args, **kwargs)
+            if "install" in cmd or "uninstall" in cmd:
                 self.pip.append(cmd)
                 if "install" in cmd:
                     for f in cmd[cmd.index("--quiet") + 1:]:
@@ -1716,6 +1719,123 @@ def test_a_pip_the_light_went_out_under_has_its_packages_laid_again(tmp_path, mo
     assert (stand.site / "alpha" / "__init__.py").read_text().startswith("NAME = 'alpha'")
     assert "Name: alpha" in (stand.site / "alpha-1.0.dist-info" / "METADATA").read_text()
     assert stand.manager._ensure_backend_deps() is None and len(stand.installs()) == 2
+
+
+def test_what_a_cut_left_of_a_package_goes_before_pip_lays_it_again(tmp_path, monkeypatch):
+    """Its folders, and not one another package lays its files in too."""
+    from tests.power_cut import zeros
+    stand = _laid(tmp_path, monkeypatch)
+    alpha, beta = stand.core
+    stand.core = [alpha._replace(top_level=("alpha", "alone.py", "shared")), beta._replace(top_level=("beta", "shared"))]
+    assert stand.manager._ensure_backend_deps() is None
+    (stand.site / "shared").mkdir()
+    for name in ("alpha/__init__.py", "alone.py", "shared/of_beta.py"):
+        (stand.site / name).write_text("# laid\n")
+    zeros(stand.site / "alpha" / "__init__.py")
+    stand.manager._doubt_the_core()
+    lays, found = stand.lays, []
+
+    def looks(file, site):
+        found.extend(p.name for p in site.iterdir() if p.name in ("alpha", "alone.py", "beta", "shared"))
+        lays(file, site)
+    stand.lays = looks
+    assert stand.manager._ensure_backend_deps() is None
+    assert _names(stand.installs()[-1]) == ["alpha"] and sorted(found) == ["beta", "shared"]
+    assert (stand.site / "shared" / "of_beta.py").exists()
+
+
+def _own_pip(stand) -> None:
+    """The stand's runtime gets this interpreter's pip, and it is the one run."""
+    import shutil
+    pip = Path(pytest.importorskip("pip").__file__).parent
+    shutil.copytree(pip, stand.site / "pip", ignore=shutil.ignore_patterns("__pycache__"))
+    stand.real_pip = True
+
+
+def test_pip_lays_the_core_in_beside_packages_full_of_zeros(tmp_path, monkeypatch):
+    """pip's own rich imports `attr` and its urllib3 `brotli` where they find
+    them. A node of 0.3.25 cut during pip: nothing names what pip was at, `attr`
+    of zeros counts as installed, and each start ended on "source code string
+    cannot contain null bytes". Now pip lays the rest, the backend ends on the
+    damaged one, and the start after that has it whole."""
+    from tests.power_cut import wheel, zeros
+    stand = _laid(tmp_path, monkeypatch)
+    (tmp_path / "more").mkdir()
+    for name, package in (("attrs", "attr"), ("brotli", "brotli")):
+        data = wheel(tmp_path / "more", name, "1.0", {f"{package}/__init__.py": "# more\n" * 500}).read_bytes()
+        stand.core.append(_entry(name, "1.0", data)._replace(top_level=(package,)))
+        stand.serve(stand.core[-1], data)
+    whole = stand.core
+    _own_pip(stand)
+    stand.core = whole[2:]
+    assert stand.manager._ensure_backend_deps() is None
+    stand.manager._deps_marker(stand.python).unlink()
+    zeros(stand.site / "attr" / "__init__.py")
+    zeros(stand.site / "brotli" / "__init__.py")
+    stand.core = whole
+    assert stand.manager._ensure_backend_deps() is None
+    assert (stand.site / "alpha" / "__init__.py").exists() and (stand.site / "beta" / "__init__.py").exists()
+    stand.manager._doubt_the_core()
+    assert stand.manager._ensure_backend_deps() is None
+    assert (stand.site / "attr" / "__init__.py").read_text() == "# more\n" * 500
+
+
+def test_pip_kept_from_the_packages_still_replaces_the_version_that_is_there(tmp_path, monkeypatch):
+    from tests.power_cut import wheel
+    stand = _laid(tmp_path, monkeypatch)
+    _own_pip(stand)
+    assert stand.manager._ensure_backend_deps() is None
+    (tmp_path / "more").mkdir()
+    data = wheel(tmp_path / "more", "alpha", "2.0", {"alpha/new.py": "N = 2\n"}).read_bytes()
+    stand.core = [_entry("alpha", "2.0", data), stand.core[1]]
+    stand.serve(stand.core[0], data)
+    assert stand.manager._ensure_backend_deps() is None
+    assert [p.name for p in (stand.site / "alpha").iterdir()] == ["new.py"]
+    assert not (stand.site / "alpha-1.0.dist-info").exists() and (stand.site / "alpha-2.0.dist-info").exists()
+
+
+def test_a_cut_as_the_wheels_go_downloads_none_again(tmp_path, monkeypatch):
+    """They went before the word that pip is at work did: the next start took
+    every package for one a cut had left, and fetched the whole core again."""
+    import shutil
+
+    from tests.power_cut import PowerCut
+    stand = _laid(tmp_path, monkeypatch)
+    remove, cuts = shutil.rmtree, [1]
+
+    def goes_out(path, *args, **kwargs):
+        remove(path, *args, **kwargs)
+        if Path(path).name == "core-wheels" and cuts:
+            raise PowerCut(cuts.pop())
+    monkeypatch.setattr(shutil, "rmtree", goes_out)
+    with pytest.raises(PowerCut):
+        stand.manager._ensure_backend_deps()
+    assert stand.manager._ensure_backend_deps() is None
+    assert len(stand.installs()) == 1 and stand.manager._deps_marker(stand.python).exists()
+
+
+def test_a_package_is_whole_by_its_own_record(tmp_path):
+    """A script lies outside the folder, where pip put it; a package whose
+    RECORD is gone or does not read is not whole. No file is read at once:
+    one of the CUDA build's is over a gigabyte."""
+    import tracemalloc
+    import zipfile
+
+    from desktop.python_env import holed
+    from tests.power_cut import wheel, zeros
+    entries = [_entry(name, "1.0", name.encode()) for name in ("alpha", "beta", "gamma", "never")]
+    for e in entries[:3]:
+        zipfile.ZipFile(wheel(tmp_path, e.name, "1.0", {f"{e.name}/big.bin": "x" * (24 << 20)})).extractall(tmp_path)
+    with open(tmp_path / "alpha-1.0.dist-info" / "RECORD", "a") as f:
+        f.write("../../../bin/alpha,sha256=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU,0\n")
+    (tmp_path / "beta-1.0.dist-info" / "RECORD").unlink()
+    zeros(tmp_path / "gamma-1.0.dist-info" / "RECORD")
+    tracemalloc.start()
+    try:
+        assert [e.name for e in holed(tmp_path, entries)] == ["beta", "gamma", "never"]
+        assert tracemalloc.get_traced_memory()[1] < 12 << 20
+    finally:
+        tracemalloc.stop()
 
 
 def test_a_backend_that_ends_at_its_start_has_its_damaged_package_laid_again(tmp_path, monkeypatch, caplog):

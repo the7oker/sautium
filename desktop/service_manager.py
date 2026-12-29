@@ -434,10 +434,24 @@ class ServiceManager:
         wanted = [e for e in core if locks.canon(e.name) in again
                   or installed.get(locks.canon(e.name)) != (e.version, site)]
         if wanted:
-            failure = self._lay_in(python, wanted, ml_dir() / "core-wheels", site, progress_cb)
+            # What a cut left of them. A folder another package lays its files
+            # in too (a namespace) stays, and pip writes over what is there
+            torn = {n for e in core if locks.canon(e.name) in again for n in e.top_level}
+            torn -= {n for e in core if locks.canon(e.name) not in again for n in e.top_level}
+            wheels = ml_dir() / "core-wheels"
+            failure = self._lay_in(python, wanted, wheels, site, torn, progress_cb)
             if failure is not None:
                 return failure
         (site / _LAYING).unlink(missing_ok=True)
+        if wanted:
+            # Last: a cut before the packages are said to be laid finds the
+            # wheels, and downloads none again
+            try:
+                shutil.rmtree(wheels)
+            except OSError as e:
+                # A scanner still reading a wheel pip just read: the backend's
+                # start clears it (ml_stack._clean_up), never this start's failure
+                logger.warning("The core's wheels stay in %s for now: %s", wheels, e)
         ml_names = {name for versions in stacks.values() for name in versions}
         legacy = {name: version for name, (version, where) in installed.items()
                   if name in ml_names and where == site}
@@ -550,15 +564,15 @@ class ServiceManager:
             self._mark_laying(marker.parent, damaged)
             marker.unlink()
 
-    def _lay_in(self, python: str, wanted: list, folder: Path, site: Path,
+    def _lay_in(self, python: str, wanted: list, folder: Path, site: Path, torn: set,
                 progress_cb: Optional[Callable]) -> Optional[str]:
         """`wanted`'s wheels fetched into `folder` and installed into `site`,
-        `python`'s site-packages: None once done and on the disk (the folder
-        removed), otherwise why not (the verified wheels kept for the next
-        start). From before pip to the flush the packages are named in
-        _LAYING, so a cut in between lays each of them again."""
+        `python`'s site-packages, `torn` removed there first (what a cut left
+        of some of them): None once done and on the disk, otherwise why not
+        (the verified wheels are there either way). From before pip on the
+        packages are named in _LAYING, so a cut lays each of them again."""
         from desktop import downloads
-        from desktop.python_env import dist_info, flush_packages
+        from desktop.python_env import PIP_ALONE, dist_info, flush_packages
         total_mb = sum(e.size for e in wanted) / 1e6
         said = [-1]
 
@@ -586,12 +600,18 @@ class ServiceManager:
             for entry in wanted:
                 if (left := dist_info(site, entry.name, entry.version)) is not None:
                     shutil.rmtree(left)
+            for name in torn:
+                left = site / name
+                if left.is_dir():
+                    shutil.rmtree(left)
+                else:
+                    left.unlink(missing_ok=True)
         except OSError as e:
             return f"The backend's packages did not install: {e}"
         # --no-compile: the first imports compile what they use (the core's
         # compile took 90 s of a 106 s install, FIRST-RUN-1 § 3.6)
         result = subprocess.run(
-            [python, "-I", "-m", "pip", "install", "--isolated", "--no-index", "--no-deps", "--no-compile",
+            [python, "-I", "-c", PIP_ALONE, "install", "--isolated", "--no-index", "--no-deps", "--no-compile",
              "--no-warn-script-location", "--quiet", *map(str, files)],
             capture_output=True, text=True, timeout=1800, env=self._pip_env(),
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
@@ -604,12 +624,6 @@ class ServiceManager:
             flush_packages(site, wanted)
         except OSError as e:
             return f"The backend's packages did not install: {e}"
-        try:
-            shutil.rmtree(folder)
-        except OSError as e:
-            # A scanner still reading a wheel pip just read: the backend's
-            # start clears it (ml_stack._clean_up), never this start's failure
-            logger.warning("The core's wheels stay in %s for now: %s", folder, e)
         return None
 
     @staticmethod
@@ -831,7 +845,8 @@ class ServiceManager:
         wake_r.close()
         if verdict == "exited":
             logger.error(f"Backend exited early: {self._read_backend_log_tail()}")
-            self._doubt_the_core()
+            if not (self._closed or self._backend_stopping):    # not by our own stop: a Quit waits for no look
+                self._doubt_the_core()
             return _START_FAILED["exited"]
         if verdict == "lost":
             self._stop_unheard(proc)

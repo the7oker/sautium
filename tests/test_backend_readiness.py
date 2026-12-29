@@ -153,6 +153,20 @@ def test_a_backend_that_ends_at_its_start_has_its_packages_looked_at(tmp_path, m
         proc.wait()
 
 
+@pytest.mark.parametrize("said", ["_closed", "_backend_stopping"])
+def test_a_backend_our_own_stop_ended_has_no_package_looked_at(tmp_path, monkeypatch, doubted, said):
+    """Quit during a start: the launcher's process stayed until the whole core
+    was read, its window gone."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    sm = ServiceManager({"ports": {"web": 18999}})
+    sm.backend_proc = proc
+    setattr(sm, said, True)
+    assert sm._await_ready(proc, FakeListener(), "tok") == "The backend stopped while starting"
+    assert doubted == []
+
+
 def test_a_backend_that_answers_after_its_window_is_reported_up(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))

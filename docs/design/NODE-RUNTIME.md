@@ -78,8 +78,12 @@ Mac). No package and no top-level name is in both
   this release's stacks' names and where the stack runs from. It is written
   once the packages are on the disk (since 2026-12-29, POWER-CUT-1); from
   before pip to that flush `.sautium-laying` beside it names the packages pip
-  is at, and a start that finds it lays each of them again. A backend that ends
-  at its start has the core held against the digests its wheels laid with it
+  is at, and a start that finds it lays each of them again, what was left of
+  them removed first. The wheels go after it. pip imports nothing from the
+  site-packages it installs into but itself (`python_env.PIP_ALONE`): its
+  vendored rich takes `attr` where it finds it, and one of zeros ended every
+  start. A backend that ends at its start, not by the launcher's own stop,
+  has the core held against the digests its wheels laid with it
   (`python_env.holed`), and the next start lays again what is damaged. A
   Mac's launcher packages are installed under the core
   lock's versions as constraints (`macos/bootstrap.install_deps`), so the
@@ -88,7 +92,8 @@ Mac). No package and no top-level name is in both
   `<app>/ml/<partition hash[:12]>/`, wheel by wheel (`pip --target` into
   `ml/tmp`, put on the disk, merged; `ml/state.json` names the laid ones),
   then a check in a fresh process (torch's device op). A check that fails has
-  the laid wheels held against their own digests, once: those a power cut
+  the laid wheels held against their own digests, once, at a pause in the
+  music, and not where the GPU was another program's: those a power cut
   left as zeros are laid again. Only a passed check writes the pointer
   `sautium-ml.pth` in the runtime's site-packages — by a file's replace —
   and `ml/state.json`'s `ready`; the next start's stage 1 writes the
@@ -663,6 +668,8 @@ length: a power cut in the first download left zeros in the weights for good.
 - A file is read through once, before its first load and outside the models'
   lock, and noted by its size and time in `models_checked.json` in the node's
   own folder — never in the cache, which is every program's on the machine.
+  Where the disk refuses to flush it (a volume mounted read only, on a Mac)
+  the model loads all the same, and the next start reads the file again.
   The first load of a model after an update from an older release reads what
   the cache holds through once.
 - A pin moves with its commit: the digests are the Hub's own (`lfs.oid` of
