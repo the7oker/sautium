@@ -19,6 +19,7 @@ import pytest
 
 from desktop import downloads, utils, vc_runtime
 from tests import vc_redist_fakes as fakes
+from tests.power_cut import Disk
 
 
 @pytest.fixture
@@ -102,6 +103,17 @@ def test_a_folder_gets_its_names_once_and_the_package_is_fetched_once(root, tmp_
     assert {p.name: p.read_bytes() for p in python.iterdir()} == fakes.dlls()
 
 
+def test_the_dlls_are_on_the_disk_before_they_have_their_names(root, tmp_path, monkeypatch, fetched):
+    """The kept package's `.pinned` vouches for the copies beside it at every
+    later start."""
+    fakes.pin(monkeypatch, tmp_path)
+    monkeypatch.setattr("tests.power_cut.IN_ITS_RECORD", 0)
+    disk = Disk(monkeypatch)
+    (root / "bin").mkdir()
+    vc_runtime.place(root / "bin", vc_runtime.POSTGRESQL)
+    assert [p.name for p in disk.unwritten(root)] == [".pinned"]        # small enough to go with the journal
+
+
 def test_a_copy_of_another_pin_is_replaced_and_one_of_the_pin_is_left_as_it_is(root, tmp_path, monkeypatch,
                                                                                fetched):
     bin_dir = root / "bin"
@@ -118,7 +130,7 @@ def test_a_copy_of_another_pin_is_replaced_and_one_of_the_pin_is_left_as_it_is(r
     assert all((bin_dir / n).read_bytes() == fakes.dlls("14.52")[n] for n in vc_runtime.POSTGRESQL)
     assert (bin_dir / "msvcp140.dll").stat().st_mtime_ns != 2
     assert (bin_dir / "vcruntime140.dll").stat().st_mtime_ns == 1
-    assert not list(bin_dir.glob("*.part"))
+    assert {p.suffix for p in bin_dir.iterdir()} == {".dll"}
 
 
 def test_a_folder_that_holds_every_name_runs_on_them_while_the_package_cannot_be_had(root, tmp_path, monkeypatch,
@@ -161,12 +173,12 @@ def test_a_dll_a_running_program_holds_is_kept_until_a_later_start(root, tmp_pat
             raise PermissionError(13, "The process cannot access the file", str(dst))
         return replace(src, dst)
 
-    monkeypatch.setattr(vc_runtime.os, "replace", held)
+    monkeypatch.setattr(os, "replace", held)
     vc_runtime.place(bin_dir, vc_runtime.POSTGRESQL)
     assert (bin_dir / "msvcp140.dll").read_bytes() == b"MZ loaded"
     assert (bin_dir / "vcruntime140.dll").read_bytes() == fakes.dlls()["vcruntime140.dll"]
     assert "msvcp140.dll stays until a later start" in caplog.text
-    assert not list(bin_dir.glob("*.part"))
+    assert {p.suffix for p in bin_dir.iterdir()} == {".dll"}
 
     (bin_dir / "msvcp140.dll").unlink()
     with pytest.raises(PermissionError):

@@ -76,7 +76,7 @@ def mirror(tmp_path, monkeypatch):
     monkeypatch.setattr(mb, "_METABRAINZ", f"http://127.0.0.1:{server.server_port}")
     monkeypatch.setattr(mb, "_MIRROR", f"http://127.0.0.1:{server.server_port}/none")       # tests/test_mb_mirror.py
     monkeypatch.setattr(mb, "_DATA", str(data))
-    monkeypatch.setattr(mb.dump_common, "_TAIL", TAIL, raising=False)
+    monkeypatch.setattr("desktop.config_manager.TAIL", TAIL)
     yield SimpleNamespace(files=files, seen=seen, data=data)
     server.shutdown()
     server.server_close()

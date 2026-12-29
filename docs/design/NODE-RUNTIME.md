@@ -75,7 +75,12 @@ Mac). No package and no top-level name is in both
   --no-deps`; only a copy in site-packages counts as installed (the
   stack's folder takes its own with it); the record
   (`.sautium-backend-deps` in site-packages) is the core partition's hash,
-  this release's stacks' names and where the stack runs from. A
+  this release's stacks' names and where the stack runs from. It is written
+  once the packages are on the disk (since 2026-12-29, POWER-CUT-1); from
+  before pip to that flush `.sautium-laying` beside it names the packages pip
+  is at, and a start that finds it lays each of them again. A backend that ends
+  at its start has the core held against the digests its wheels laid with it
+  (`python_env.holed`), and the next start lays again what is damaged. A
   Mac's launcher packages are installed under the core
   lock's versions as constraints (`macos/bootstrap.install_deps`), so the
   shared runtime holds one version of each.

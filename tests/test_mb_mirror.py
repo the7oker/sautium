@@ -108,7 +108,7 @@ def two(tmp_path, monkeypatch):
     monkeypatch.setattr(metabrainz_key, "_KEY", KEY.public_key())
     monkeypatch.setattr(mb, "time", SimpleNamespace(sleep=lambda s: None))
     monkeypatch.setattr(dump_common, "RETRY_WAIT_S", 0.0)
-    monkeypatch.setattr(dump_common, "_TAIL", 0)
+    monkeypatch.setattr("desktop.config_manager.TAIL", 0)
     monkeypatch.setattr(mb, "refusing", lambda *a, **k: nullcontext())      # tests/test_mb_cut_load_db.py
     yield SimpleNamespace(mirror=mirror, metabrainz=metabrainz, data=tmp_path)
     for source in (mirror, metabrainz):

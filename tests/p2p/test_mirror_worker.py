@@ -224,7 +224,7 @@ def served(tmp_path, monkeypatch):
     monkeypatch.setattr(mb, "time", SimpleNamespace(sleep=lambda s: None))
     monkeypatch.setattr(mb, "refusing", lambda *a, **k: nullcontext())
     monkeypatch.setattr(dump_common, "RETRY_WAIT_S", 0.0)
-    monkeypatch.setattr(dump_common, "_TAIL", 0)
+    monkeypatch.setattr("desktop.config_manager.TAIL", 0)
     monkeypatch.setattr(metabrainz_key, "_KEY", key.public_key())
     yield SimpleNamespace(mb=mb, tell=tell, version=version, core=core)
     worker.kill()

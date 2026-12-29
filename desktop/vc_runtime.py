@@ -57,7 +57,6 @@ installer laid again is given them back with no download.
 
 import http.client
 import logging
-import os
 import struct
 import sys
 import threading
@@ -66,6 +65,7 @@ import zlib
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Optional
 
+from desktop.config_manager import write_whole
 from desktop.downloads import ARTIFACTS, Refused, fetch
 
 logger = logging.getLogger(__name__)
@@ -98,8 +98,8 @@ class Unavailable(RuntimeError):
 
 
 def place(folder: Path, names: Iterable[str], progress_cb: Optional[Callable] = None) -> None:
-    """`names` in `folder`, each the pinned package's copy, written whole (a
-    .part renamed into place). A copy with the package's bytes is kept; one
+    """`names` in `folder`, each the pinned package's copy, written whole
+    (config_manager.write_whole). A copy with the package's bytes is kept; one
     of another pin is replaced, or kept while a process holds it (Windows
     refuses the rename) until a later start. Raises Unavailable, or OSError
     for the disk, when a name is not in `folder` and the package's copy
@@ -120,7 +120,7 @@ def place(folder: Path, names: Iterable[str], progress_cb: Optional[Callable] = 
             if target.is_file() and target.read_bytes() == body:
                 continue
             try:
-                _write(target, body)
+                write_whole(target, body, mode=0o644)
             except OSError as e:
                 if not target.is_file():
                     raise
@@ -171,20 +171,10 @@ def _unpacked(progress_cb: Optional[Callable]) -> Path:
     folder.mkdir(exist_ok=True)
     stamp.unlink(missing_ok=True)
     for name, body in dlls.items():
-        _write(folder / name, body)
+        write_whole(folder / name, body, mode=0o644)
     stamp.write_text(pin, encoding="ascii")
     logger.info("Microsoft's C++ runtime unpacked from %s", ARTIFACTS[ARTIFACT].url)
     return folder
-
-
-def _write(path: Path, body: bytes) -> None:
-    part = path.with_name(path.name + ".part")
-    try:
-        part.write_bytes(body)
-        os.replace(part, path)
-    except OSError:
-        part.unlink(missing_ok=True)
-        raise
 
 
 def unpack(package: bytes, names: Iterable[str]) -> Dict[str, bytes]:

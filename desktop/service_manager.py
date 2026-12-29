@@ -31,6 +31,9 @@ from desktop.utils import PORT_ADVICE, port_refusal
 logger = logging.getLogger(__name__)
 
 BACKEND_MODULE = "desktop.backend_serve"
+# In the backend's site-packages from before a pip to the flush of what it
+# laid: the packages it was at (_lay_in)
+_LAYING = ".sautium-laying"
 # A backend that survived this long crashed on its own trouble, not a boot
 # loop — the restart budget resets.
 _STABLE_UPTIME_SECONDS = 300
@@ -417,7 +420,7 @@ class ServiceManager:
         stacks = locks.stack_partitions()
         stack = ensure_ml_pth(site, stacks)
         record = f"{locks.partition_hash(core)} {','.join(sorted(stacks))} {'folder' if stack else 'site'}"
-        if marker.exists() and marker.read_text().strip() == record:
+        if marker.exists() and marker.read_text().strip() == record and not (site / _LAYING).exists():
             logger.info("Backend dependencies already up to date")
             return None
 
@@ -427,12 +430,14 @@ class ServiceManager:
         # A core package counts only in site-packages: the copy the stack's
         # folder carries goes with that folder (a release that moves a
         # package from the stack to the core finds it there once)
-        wanted = [e for e in core
-                  if installed.get(locks.canon(e.name)) != (e.version, site)]
+        again = self._cut_short(site)
+        wanted = [e for e in core if locks.canon(e.name) in again
+                  or installed.get(locks.canon(e.name)) != (e.version, site)]
         if wanted:
-            failure = self._lay_in(python, wanted, ml_dir() / "core-wheels", progress_cb)
+            failure = self._lay_in(python, wanted, ml_dir() / "core-wheels", site, progress_cb)
             if failure is not None:
                 return failure
+        (site / _LAYING).unlink(missing_ok=True)
         ml_names = {name for versions in stacks.values() for name in versions}
         legacy = {name: version for name, (version, where) in installed.items()
                   if name in ml_names and where == site}
@@ -504,12 +509,52 @@ class ServiceManager:
                 found.setdefault(locks.canon(name), (version, Path(where)))
         return found
 
-    def _lay_in(self, python: str, wanted: list, folder: Path,
+    @staticmethod
+    def _cut_short(site: Path) -> set:
+        """The packages a pip in `site` was at when it was cut (_LAYING): the
+        light went out, or the process was killed. Some are there in part or
+        full of zeros, and count as installed all the same."""
+        try:
+            return set((site / _LAYING).read_text(encoding="utf-8").split())
+        except FileNotFoundError:
+            return set()
+
+    @staticmethod
+    def _mark_laying(site: Path, wanted: list) -> None:
+        from desktop import locks
+        from desktop.config_manager import write_whole
+        write_whole(site / _LAYING, "\n".join(locks.canon(e.name) for e in wanted).encode("utf-8"), mode=0o644)
+
+    def _doubt_the_core(self) -> None:
+        """The backend stopped while starting: a package of the core that is
+        not as its wheel laid it is laid again by the next start. Until
+        2026-12-29 the record of the last install was written before the
+        packages were on the disk, and a power cut just then left it vouching
+        for files full of zeros."""
+        from desktop import locks
+        from desktop.python_env import holed
+        marker = self._deps_marker(self._get_backend_python())
+        if marker is None or not marker.exists():
+            return
+        core = locks.entries(locks.load(locks.core_variant()), "core")
+        if not marker.read_text().startswith(locks.partition_hash(core)):
+            return
+        damaged = holed(marker.parent, core)
+        if damaged:
+            logger.error("Damaged on the disk, and laid again by the next start: %s",
+                         ", ".join(f"{e.name} {e.version}" for e in damaged))
+            self._mark_laying(marker.parent, damaged)
+            marker.unlink()
+
+    def _lay_in(self, python: str, wanted: list, folder: Path, site: Path,
                 progress_cb: Optional[Callable]) -> Optional[str]:
-        """`wanted`'s wheels fetched into `folder` and installed into
-        `python`'s site-packages: None once done (the folder removed),
-        otherwise why not (the verified wheels kept for the next start)."""
+        """`wanted`'s wheels fetched into `folder` and installed into `site`,
+        `python`'s site-packages: None once done and on the disk (the folder
+        removed), otherwise why not (the verified wheels kept for the next
+        start). From before pip to the flush the packages are named in
+        _LAYING, so a cut in between lays each of them again."""
         from desktop import downloads
+        from desktop.python_env import dist_info, flush_packages
         total_mb = sum(e.size for e in wanted) / 1e6
         said = [-1]
 
@@ -530,6 +575,15 @@ class ServiceManager:
                 return f"{entry.filename} changed on the disk after its download; it was removed"
         if progress_cb:
             progress_cb("Installing Sautium's packages…")
+        # What a cut left of a wheel at this version is no installed package:
+        # pip would leave it as it is, or read the zeros in its RECORD
+        try:
+            self._mark_laying(site, wanted)
+            for entry in wanted:
+                if (left := dist_info(site, entry.name, entry.version)) is not None:
+                    shutil.rmtree(left)
+        except OSError as e:
+            return f"The backend's packages did not install: {e}"
         # --no-compile: the first imports compile what they use (the core's
         # compile took 90 s of a 106 s install, FIRST-RUN-1 § 3.6)
         result = subprocess.run(
@@ -542,6 +596,10 @@ class ServiceManager:
             # pip's last line names what failed; it rides into the window and the report
             last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
             return f"The backend's packages did not install: {last[:200]}"
+        try:
+            flush_packages(site, wanted)
+        except OSError as e:
+            return f"The backend's packages did not install: {e}"
         try:
             shutil.rmtree(folder)
         except OSError as e:
@@ -769,6 +827,7 @@ class ServiceManager:
         wake_r.close()
         if verdict == "exited":
             logger.error(f"Backend exited early: {self._read_backend_log_tail()}")
+            self._doubt_the_core()
             return _START_FAILED["exited"]
         if verdict == "lost":
             self._stop_unheard(proc)

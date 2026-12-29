@@ -1381,7 +1381,7 @@ read through first, its rows measured against the tables, a second unpacking
 that one load pays. A table missing from it is found there too.
 Of a partial another process began
 the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
-`dump_common._TAIL`): a power cut leaves a file its length and not its last
+`config_manager.cut_tail`): a power cut leaves a file its length and not its last
 bytes, and gone on with it cost the whole archive a second time.
 
 **A mirror that does not answer is waited for** (since 2026-12-26,

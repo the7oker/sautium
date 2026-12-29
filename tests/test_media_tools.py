@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from desktop import config_manager, db_init, downloads, macos_tools, utils
+from tests.power_cut import Disk, PowerCut
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -187,6 +188,47 @@ def test_a_link_out_of_the_folder_is_refused_and_leaves_nothing(mac, monkeypatch
     _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", TOOLS, links))
     assert not macos_tools.ensure(mac.data)
     assert list(mac.data.iterdir()) == []
+
+
+# -- a power cut (POWER-CUT-1): what a rename or a stamp vouches for is on the disk before it ------------
+
+BIG = "#!/bin/sh\n" + "# a program's bytes\n" * 500
+
+
+def test_a_power_cut_as_a_tool_gets_its_name_leaves_it_whole(tmp_path, monkeypatch):
+    """deno's and Windows' ffmpeg's presence says they are installed
+    (ensure_media_tools)."""
+    monkeypatch.setattr(utils, "get_project_root", lambda: tmp_path / "app")
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    (tmp_path / "app").mkdir()
+    _pin(monkeypatch, "deno-test", _tar(tmp_path / "deno.tar.gz", {"deno": BIG}, mode="w:gz"))
+    disk = Disk(monkeypatch)
+    disk.dies_at = "deno"
+    with pytest.raises(PowerCut):
+        db_init._download_tool("deno", "deno-test")
+    disk.comes_back(tmp_path / "app")
+    assert (tmp_path / "app" / "deno" / "bin" / "deno").read_text() == BIG
+
+
+def test_a_power_cut_as_a_macs_tools_get_their_folder_leaves_them_whole(mac, monkeypatch):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t.tar.xz", {**TOOLS, "bin/ffmpeg": BIG}))
+    disk = Disk(monkeypatch)
+    disk.dies_at = macos_tools.FOLDER
+    with pytest.raises(PowerCut):
+        macos_tools.ensure(mac.data)
+    disk.comes_back(mac.data)
+    assert macos_tools.ensure(mac.data) and (mac.data / "tools" / "bin" / "ffmpeg").read_text() == BIG
+
+
+def test_a_power_cut_as_node_gets_its_folder_leaves_it_whole(mac, monkeypatch):
+    monkeypatch.setattr(db_init.platform, "machine", lambda: "arm64")
+    _pin(monkeypatch, "node-macos-arm64", _tar(mac.tmp / "node.tar.xz", {"node-v22.23.2-darwin-arm64/bin/node": BIG}))
+    disk = Disk(monkeypatch)
+    disk.dies_at = "node"
+    with pytest.raises(PowerCut):
+        db_init._download_node()
+    disk.comes_back(mac.tree)
+    assert (mac.tree / "node" / "bin" / "node").read_text() == BIG
 
 
 def test_the_architecture_is_the_interpreters(monkeypatch):
