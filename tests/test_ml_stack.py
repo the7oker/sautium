@@ -8,12 +8,12 @@ processor's and said; nothing started where the owner's switch is off; and
 what a run leaves cleared at the next start. Real pip unpacks tiny wheels;
 the lock, the fetch and the check stand in for the platform's."""
 
-import base64
+import errno
 import hashlib
 import sys
 import threading
 import time
-import zipfile
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +27,7 @@ if str(BACKEND) not in sys.path:
 import ml_stack  # noqa: E402
 from desktop import downloads, locks, python_env  # noqa: E402
 from desktop.p2p import load_meter  # noqa: E402
+from tests.power_cut import Disk, wheel, zeros  # noqa: E402
 
 WAIT = 30.0
 
@@ -38,24 +39,6 @@ def _until(pred, timeout=WAIT) -> bool:
             return True
         time.sleep(0.02)
     return False
-
-
-def _wheel(folder: Path, name: str, version: str, files: dict) -> Path:
-    path = folder / f"{name}-{version}-py3-none-any.whl"
-    info = f"{name}-{version}.dist-info"
-    files = dict(files)
-    files[f"{info}/METADATA"] = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
-    files[f"{info}/WHEEL"] = "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-    record = []
-    with zipfile.ZipFile(path, "w") as zf:
-        for rel, text in files.items():
-            data = text.encode()
-            zf.writestr(rel, data)
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-            record.append(f"{rel},sha256={digest},{len(data)}")
-        record.append(f"{info}/RECORD,,")
-        zf.writestr(f"{info}/RECORD", "\n".join(record) + "\n")
-    return path
 
 
 def _entry(path: Path, name: str, version: str, top: tuple) -> locks.Entry:
@@ -71,9 +54,9 @@ class Stand:
         self.source.mkdir()
         self.site = tmp_path / "site"
         self.site.mkdir()
-        alpha = _wheel(self.source, "alpha", "1.0", {"alpha/__init__.py": "A = 1\n"})
-        beta = _wheel(self.source, "beta", "2.0", {"beta/__init__.py": "B = 2\n", "beta/data.txt": "x" * 50})
-        gamma = _wheel(self.source, "gamma", "3.0", {"gamma.py": "G = 3\n"})
+        alpha = wheel(self.source, "alpha", "1.0", {"alpha/__init__.py": "A = 1\n"})
+        beta = wheel(self.source, "beta", "2.0", {"beta/__init__.py": "B = 2\n", "beta/data.txt": "x" * 50})
+        gamma = wheel(self.source, "gamma", "3.0", {"gamma.py": "G = 3\n"})
         self.lock = {
             "v-cuda": [_entry(alpha, "alpha", "1.0", ("alpha",)), _entry(beta, "beta", "2.0", ("beta",))],
             "v-cpu": [_entry(alpha, "alpha", "1.0", ("alpha",)), _entry(gamma, "gamma", "3.0", ("gamma.py",))],
@@ -111,6 +94,8 @@ class Stand:
         monkeypatch.setattr(ml_stack, "_thread", None)
         monkeypatch.setattr(ml_stack, "_prewarm_thread", None)
         monkeypatch.setattr(ml_stack, "_closed", False)
+        monkeypatch.setattr(ml_stack, "_unreached", False)
+        monkeypatch.setattr(ml_stack, "_words", 0)
         monkeypatch.setattr(ml_stack.shutil, "disk_usage", lambda p: SimpleNamespace(free=self.free))
         monkeypatch.setattr(locks, "load", lambda v: {"packages": [
             dict(e._asdict(), top_level=list(e.top_level), pth=list(e.pth)) for e in self.lock[v]]})
@@ -206,7 +191,7 @@ def test_the_stack_is_laid_in_its_folder_checked_pointed_at_and_attached(stand, 
     assert (folder / "beta-2.0.dist-info" / "METADATA").exists()
     assert (stand.site / python_env.ML_PTH).read_text(encoding="utf-8").strip() == str(folder)
     # the pointer by a file's replace, never written in place
-    assert (python_env.ML_PTH + ".tmp", python_env.ML_PTH) in replaced
+    assert python_env.ML_PTH in [dst for _, dst in replaced]
     assert python_env.ml_state()["ready"] == folder.name and "building" not in python_env.ml_state()
     assert stand.attached == [folder]
     assert not (stand.tmp / "ml" / "tmp").exists()
@@ -994,3 +979,159 @@ def test_the_pre_warms_price_reads_the_hub_cache_where_huggingface_hub_does(stan
     converted.mkdir(parents=True)
     (converted / "model.bin").write_bytes(b"m")
     assert ml_stack._prewarm_bytes() == every - locks.MODEL_BYTES["clap"] - locks.MODEL_BYTES["translate"]
+
+
+# -- a power cut (POWER-CUT-1) ------------------------------------------------------------
+
+def _next_start(stand) -> None:
+    """A process that holds no stack yet, and reads state.json anew."""
+    stand.models, stand.runs_from, ml_stack._ml_said = "absent", None, None
+
+
+def test_a_wheel_is_on_the_disk_before_the_state_says_it_is_laid(stand, monkeypatch):
+    """state.json is on the disk as it is renamed, the wheel's files were not:
+    `laid` stood for a package full of zeros (until 2026-12-29)."""
+    big = wheel(stand.source, "beta", "2.0", {"beta/__init__.py": "B = 2\n" + "# more\n" * 500})
+    stand.lock["v-cuda"][1] = _entry(big, "beta", "2.0", ("beta",))
+    disk = Disk(monkeypatch)
+    said = []
+    write = python_env.write_ml_state
+
+    def write_state(state):
+        said.append((list(state.get("laid", [])), [p.name for p in disk.unwritten(stand.folder("v-cuda"))]))
+        write(state)
+    monkeypatch.setattr(python_env, "write_ml_state", write_state)
+    monkeypatch.setattr(ml_stack, "_write_state", write_state)
+    assert stand.run()["phase"] == "done"
+    assert any(big.name in laid for laid, _ in said)
+    assert all(not unwritten for _, unwritten in said)
+
+
+@pytest.mark.parametrize("ready", [False, True], ids=["laid", "ready"])
+def test_a_laid_wheel_that_came_back_as_zeros_is_laid_again_after_the_failed_check(stand, monkeypatch, ready):
+    """A node of 0.3.25 or before: each Try again checked the same damaged
+    folder and failed as before, and only deleting the folder helped."""
+    folder = stand.folder("v-cuda")
+    assert stand.run()["phase"] == "done"
+    data = folder / "beta" / "data.txt"
+    zeros(data)
+    alpha, beta = (e.filename for e in stand.lock["v-cuda"])
+    if not ready:
+        python_env.write_ml_state({"building": folder.name, "variant": "v-cuda", "laid": [alpha, beta]})
+    _next_start(stand)
+    broken = ml_stack.Failed({"kind": "check", "detail": "ImportError: source code string cannot contain null bytes"})
+
+    def check(at, variant):
+        if b"\0" in data.read_bytes():
+            raise broken
+        return {"torch": "2.12.0", "cuda": True}
+    monkeypatch.setattr(ml_stack, "_check", check)
+    take = ml_stack._take
+
+    def attach(at):
+        check(at, "v-cuda")
+        take(at)
+    monkeypatch.setattr(ml_stack, "_take", attach)
+    stand.fetched.clear()
+    state = stand.run()
+    assert state["phase"] == "done", state
+    assert data.read_text() == "x" * 50 and python_env.ml_state()["ready"] == folder.name
+    assert [names for names, _ in stand.fetched if names] in ([], [[beta]])     # alpha is neither fetched nor laid
+
+
+def test_a_check_that_fails_on_whole_wheels_fails_once(stand, monkeypatch):
+    stand.answers["v-cuda"] = ml_stack.Failed({"kind": "check", "detail": "ImportError: DLL load failed"})
+    checked = []
+    monkeypatch.setattr(ml_stack, "_check", lambda folder, variant: (
+        checked.append(folder), stand.check(folder, variant))[1])
+    assert stand.run()["phase"] == "failed" and len(checked) == 1
+
+
+def test_a_state_a_power_cut_damaged_is_said_and_the_stack_laid_again(stand, caplog):
+    assert stand.run()["phase"] == "done"
+    zeros(stand.tmp / "ml" / "state.json")
+    assert python_env.ml_state() == {} and "damaged" in caplog.text
+    _next_start(stand)
+    assert stand.run()["phase"] == "done"
+    assert python_env.ml_state()["ready"] == stand.folder("v-cuda").name
+
+
+# -- the internet answers (F6) -------------------------------------------------------------
+
+@pytest.fixture
+def offline(stand, monkeypatch):
+    """The stand with its downloads failing as `cut` says; None: they come."""
+    fetch = downloads.fetch_wheels
+    stand.cut = urllib.error.URLError(OSError(8, "nodename nor servname provided"))
+    stand.tries = 0
+
+    def fetch_wheels(*a, **k):
+        stand.tries += 1
+        if stand.cut is not None:
+            raise stand.cut
+        return fetch(*a, **k)
+    monkeypatch.setattr(downloads, "fetch_wheels", fetch_wheels)
+    return stand
+
+
+def test_a_download_that_met_no_network_goes_on_at_the_internets_word(offline):
+    """The light comes back before the router does: the node starts, its
+    download fails, and the model stack waited for the person's Try again
+    while the database went on by itself (until 2026-12-29)."""
+    import seed_import
+    assert offline.run()["phase"] == "failed" and offline.tries == 1
+    offline.cut = None
+    seed_import.internet_answers()
+    assert _until(lambda: ml_stack.state()["phase"] == "done"), ml_stack.state()
+    assert offline.tries == 2 and offline.attached == [offline.folder("v-cuda")]
+
+
+def test_two_words_before_a_try_begins_make_one_try(offline, monkeypatch):
+    offline.run()
+    said, again = threading.Event(), ml_stack.try_again
+    monkeypatch.setattr(ml_stack, "try_again", lambda: said.wait(WAIT) and again())
+    ml_stack.network_answers()
+    ml_stack.network_answers()
+    [going] = [t for t in threading.enumerate() if t.name == "ml-stack-again"]
+    said.set()
+    going.join(WAIT)
+    ml_stack.join()
+    assert offline.tries == 2 and ml_stack.state()["phase"] == "failed"
+
+
+def test_a_word_that_comes_while_a_try_is_out_is_not_lost(offline, monkeypatch):
+    fetch = downloads.fetch_wheels
+
+    def answers_meanwhile(*a, **k):
+        try:
+            return fetch(*a, **k)
+        finally:
+            if offline.tries == 1:
+                offline.cut = None
+                ml_stack.network_answers()
+    monkeypatch.setattr(downloads, "fetch_wheels", answers_meanwhile)
+    assert ml_stack.start()
+    assert _until(lambda: ml_stack.state()["phase"] == "done"), ml_stack.state()
+    assert offline.tries == 2
+
+
+@pytest.mark.parametrize("why", ["refused", "server", "disk", "check", "switch"])
+def test_no_other_failure_is_tried_again_by_the_internets_word(offline, why):
+    if why == "refused":
+        offline.cut = downloads.Refused("not the file this release's lock names")
+    elif why == "server":
+        offline.cut = urllib.error.HTTPError("https://wheels.example/a", 404, "Not Found", None, None)
+    elif why == "disk":
+        offline.cut = OSError(errno.ENOSPC, "No space left on device")
+    elif why == "check":
+        offline.cut = None
+        offline.answers["v-cuda"] = ml_stack.Failed({"kind": "check", "detail": "ImportError"})
+    assert offline.run()["phase"] == "failed"
+    if why == "switch":
+        offline.switch = False
+        ml_stack.switch_off()
+    tries = offline.tries
+    before = ml_stack._thread
+    ml_stack.network_answers()
+    assert not [t for t in threading.enumerate() if t.name == "ml-stack-again"]
+    assert offline.tries == tries and ml_stack._thread is before

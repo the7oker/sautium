@@ -86,8 +86,10 @@ Mac). No package and no top-level name is in both
   shared runtime holds one version of each.
 - **Stage 2, the backend** (`backend/ml_stack.py`): the stack into
   `<app>/ml/<partition hash[:12]>/`, wheel by wheel (`pip --target` into
-  `ml/tmp`, merged; `ml/state.json` names the laid ones), then a check in a
-  fresh process (torch's device op). Only a passed check writes the pointer
+  `ml/tmp`, put on the disk, merged; `ml/state.json` names the laid ones),
+  then a check in a fresh process (torch's device op). A check that fails has
+  the laid wheels held against their own digests, once: those a power cut
+  left as zeros are laid again. Only a passed check writes the pointer
   `sautium-ml.pth` in the runtime's site-packages — by a file's replace —
   and `ml/state.json`'s `ready`; the next start's stage 1 writes the
   pointer again from `ready`, or removes it when its folder is gone. A

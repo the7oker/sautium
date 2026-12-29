@@ -747,6 +747,12 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   each wheel's unpack, the ready check, the attach and the pre-warm after it
   wait for a pause (`ml_stack._hold`: the music alone, never the quiet
   hours).
+- **A download that met no network goes on by itself** (since 2026-12-29,
+  POWER-CUT-1): at the word that the internet answers
+  (`seed_import.internet_answers`, `ml_stack.network_answers`) the stage is
+  tried once more, where it waited for Try again while the database went on.
+  An event, never a timer; a refused file, a server's own no, a full disk, a
+  failed check and the switch turned off are not tried again by it.
 - **A failure no step names** (a file Windows holds, a full disk mid-merge)
   is said with its error and Try again, never left as "Installing…" — only
   while the switch asks for the models: turned off, a failure is no longer

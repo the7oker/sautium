@@ -13,9 +13,10 @@ This process then installs the model stack of its platform's lock
 2. the wheels downloaded, four at a time, each checked against the lock
    (desktop/downloads.fetch_wheels) — while HQPlayer plays too: it costs the
    music nothing;
-3. each wheel unpacked by pip with no index (--target, then merged file by
-   file into the folder), at a pause in the music (load_meter.listening,
-   the music's hold alone: the quiet hours do not hold it, D8);
+3. each wheel unpacked by pip with no index (--target, put on the disk,
+   then merged file by file into the folder), at a pause in the music
+   (load_meter.listening, the music's hold alone: the quiet hours do not
+   hold it, D8);
 4. a ready check in a process of its own, at a pause too: the stack
    imports and one operation runs on the device. A CUDA build whose GPU
    torch cannot use (a driver older than the build needs, a GPU it has no
@@ -109,6 +110,8 @@ _stop = threading.Event()
 _closed = False                 # the node is stopping: no stage 2 begins (close)
 _cleaning = False               # the start clears leftovers: its own start() follows
 _proc: Optional[subprocess.Popen] = None
+_unreached = False              # what failed last was a download that met no network
+_words = 0                      # of the internet's answers, heard so far (network_answers)
 
 
 def applies() -> bool:
@@ -425,6 +428,30 @@ def try_again() -> bool:
     return False
 
 
+def network_answers() -> None:
+    """A word that the internet answers (seed_import.internet_answers): a
+    stage whose download met no network is tried once more. No other failure
+    is: a refused file, a full disk and a check that failed are as they were,
+    and a stage the owner turned off owes nothing (switch_off)."""
+    global _words, _unreached
+    with _lock:
+        _words += 1
+        waits = _unreached and _state.get("phase") == "failed"
+        _unreached = _unreached and not waits           # of two words together one tries
+    if waits:
+        _go_again()
+
+
+def _go_again() -> None:
+    failed = _thread
+
+    def go() -> None:
+        if failed is not None:
+            failed.join()           # on its way out: no stage starts beside one
+        try_again()
+    threading.Thread(target=go, name="ml-stack-again", daemon=True).start()
+
+
 def switch_on() -> None:
     """The owner turned the models on, on a launcher: a stack this process
     can import (the switch was off at its start) is taken now — his act
@@ -667,7 +694,9 @@ def _check(folder: Path, variant: str) -> dict:
 
 def _build(variant: str) -> Path:
     """`variant`'s stack laid into its folder and checked; its folder."""
+    global _unreached
     from desktop import downloads
+    from desktop.config_manager import flush_tree
     from desktop.python_env import ml_dir
     entries, name = _plan(variant)
     root = ml_dir()
@@ -693,6 +722,7 @@ def _build(variant: str) -> Path:
     except downloads.Refused as e:
         raise Failed({"kind": "refused", "detail": str(e)})
     except OSError as e:
+        _unreached = downloads.met_no_network(e)
         raise Failed({"kind": "download", "detail": str(e)})
 
     for step, entry in enumerate(entries, 1):
@@ -714,6 +744,7 @@ def _build(variant: str) -> Path:
             last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
             raise Failed({"kind": "check", "detail": f"{entry.filename}: {last[:300]}"})
         _open_to_the_account(tmp)
+        flush_tree(tmp)                     # before anything says it is laid
         _merge(tmp, folder)
         st["laid"].append(entry.filename)
         _write_state(st)
@@ -751,54 +782,90 @@ def _site() -> Path:
 
 
 def _run() -> None:
-    from desktop.python_env import ml_dir, write_ml_pointer
+    global _unreached
+    with _lock:
+        _unreached, heard = False, _words
     try:
-        owed = _owed()
-        if owed == "take":
-            # The owner's act: the stack this process can import, now
-            _take(None)
-            return
-        if owed == "build":
-            folder = _build(_variant())
-            st = _ml_state()
-            st.update(ready=folder.name)
-            st.pop("building", None)
-            st.pop("laid", None)
-            write_ml_pointer(_site(), folder)
-            _write_state(st)
-            if _has_stack():
-                if not _held_elsewhere(folder):
-                    # The processor's build this process runs, met again: a
-                    # new driver's CUDA build was refused too (said on the row)
-                    _set(phase="idle")
-                    return
-                # The process runs this release's stack already — the copy a
-                # launcher from before the split left whole, the processor's
-                # build beside a new driver's CUDA build: the next start takes this one
-                _set(phase="done", attached=False)
-                logger.info("The model stack is ready in %s: it runs from the next start", folder)
-                return
-        elif owed == "attach":
-            folder = ml_dir() / _ml_state()["ready"]
-        else:
-            _set(phase="idle")
-            return
-        if _refusal(folder) is None:
-            # The import waits for a pause in the music; an attach sure to be
-            # refused waits for none (said at once: _take)
-            _hold()
-        _take(folder)
+        try:
+            _stage()
+        except Failed as e:
+            if e.failure["kind"] != "check" or not _doubt():
+                raise
+            _stage()
     except Stopped:
         logger.info("The model stack's install stopped: its next start goes on from here")
         _set(phase="idle")
     except Failed as e:
         logger.warning("The model stack was not installed: %s", e)
         _set(phase="failed", failure=e.failure)
+        with _lock:
+            again = _unreached and _words != heard
+            _unreached = _unreached and not again
+        if again:
+            _go_again()                     # a word that came while this one was out
     except Exception as e:
         # Said where the row shows, with Try again — a thread that died
         # here left "Installing…" on the page until the next start
         logger.exception("The model stack's install failed")
         _set(phase="failed", failure=_error(e))
+
+
+def _doubt() -> bool:
+    """A check that failed: whether wheels said to be laid are not as pip laid
+    them. Those are laid again. Until 2026-12-29 a wheel was recorded before
+    its files were on the disk, and a power cut just then left it so for
+    good."""
+    from desktop.python_env import holed, ml_dir
+    entries, name = _plan(_variant())
+    st = _ml_state()
+    laid = {e.filename for e in entries} if st.get("ready") == name else _laid(st, name)
+    damaged = {e.filename for e in holed(ml_dir() / name, [e for e in entries if e.filename in laid])}
+    if not damaged:
+        return False
+    logger.error("Damaged on the disk, and laid again: %s", ", ".join(sorted(damaged)))
+    st.pop("ready", None)
+    st.update(building=name, laid=sorted(laid - damaged))
+    _write_state(st)
+    return True
+
+
+def _stage() -> None:
+    from desktop.python_env import ml_dir, write_ml_pointer
+    owed = _owed()
+    if owed == "take":
+        # The owner's act: the stack this process can import, now
+        _take(None)
+        return
+    if owed == "build":
+        folder = _build(_variant())
+        st = _ml_state()
+        st.update(ready=folder.name)
+        st.pop("building", None)
+        st.pop("laid", None)
+        write_ml_pointer(_site(), folder)
+        _write_state(st)
+        if _has_stack():
+            if not _held_elsewhere(folder):
+                # The processor's build this process runs, met again: a
+                # new driver's CUDA build was refused too (said on the row)
+                _set(phase="idle")
+                return
+            # The process runs this release's stack already — the copy a
+            # launcher from before the split left whole, the processor's
+            # build beside a new driver's CUDA build: the next start takes this one
+            _set(phase="done", attached=False)
+            logger.info("The model stack is ready in %s: it runs from the next start", folder)
+            return
+    elif owed == "attach":
+        folder = ml_dir() / _ml_state()["ready"]
+    else:
+        _set(phase="idle")
+        return
+    if _refusal(folder) is None:
+        # The import waits for a pause in the music; an attach sure to be
+        # refused waits for none (said at once: _take)
+        _hold()
+    _take(folder)
 
 
 def _take(folder: Optional[Path]) -> None:
