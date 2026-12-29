@@ -78,8 +78,8 @@ Mac). No package and no top-level name is in both
   this release's stacks' names and where the stack runs from. It is written
   once the packages are on the disk (since 2026-12-29, POWER-CUT-1); from
   before pip to that flush `.sautium-laying` beside it names the packages pip
-  is at, and a start that finds it lays each of them again, what was left of
-  them removed first. The wheels go after it. pip imports nothing from the
+  is at, and a start that finds it lays each of them again, over what was left
+  of them. The wheels go after it. pip imports nothing from the
   site-packages it installs into but itself (`python_env.PIP_ALONE`): its
   vendored rich takes `attr` where it finds it, and one of zeros ended every
   start. A backend that ends at its start, not by the launcher's own stop,
