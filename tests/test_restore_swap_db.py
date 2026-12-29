@@ -632,7 +632,7 @@ def ways(monkeypatch, backup, tmp_path, capsys):
             _account={"restore": True}, _restore={"path": backup}, _birth_preset="", config={}, start_notes=[],
             _progress_label=shown, _progress_bar=shown, btn_next=shown, btn_back=shown, _report_row=None,
             _say_error=lambda _text: None, _status=lambda *_a, **_k: None, ui_call=lambda fn: fn(),
-            _init_complete=done.set, _init_failed=lambda why: (said.append(why), done.set())))
+            _first_run_told=lambda: None, _init_complete=done.set, _init_failed=lambda why: (said.append(why), done.set())))
         assert done.wait(60)
         # a set-up that failed stops its server, never under the restore at work on it
         assert bool(stopped_server) is (bool(said) and said != [AT_WORK])
