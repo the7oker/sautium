@@ -649,7 +649,9 @@ def test_no_pip_of_the_nodes_hears_what_the_person_set_for_their_own():
             words = ([e.value for e in node.elts if isinstance(e, ast.Constant)] if isinstance(node, ast.List)
                      else node.value.split("'") if isinstance(node, ast.Constant) and isinstance(node.value, str)
                      and "pip._internal" in node.value else [])
-            if ("pip" in words and {"install", "uninstall"} & set(words)) or "install" in words:
+            pip = "pip" in words or isinstance(node, ast.List) and any(
+                isinstance(e, ast.Name) and e.id == "PIP_ALONE" for e in node.elts)
+            if (pip and {"install", "uninstall"} & set(words)) or "install" in words:
                 runs.append(f"{path.relative_to(REPO)}:{node.lineno}")
                 deaf += [runs[-1]] if "--isolated" in words else []
     assert len(runs) == 6 and deaf == runs
@@ -1721,27 +1723,28 @@ def test_a_pip_the_light_went_out_under_has_its_packages_laid_again(tmp_path, mo
     assert stand.manager._ensure_backend_deps() is None and len(stand.installs()) == 2
 
 
-def test_what_a_cut_left_of_a_package_goes_before_pip_lays_it_again(tmp_path, monkeypatch):
-    """Its folders, and not one another package lays its files in too."""
-    from tests.power_cut import zeros
+def test_a_second_cut_leaves_what_the_first_one_did(tmp_path, monkeypatch):
+    """A Mac's launcher runs from the folder that is mended: what was left of a
+    package was removed before pip, and a pip cut too left the launcher without
+    it, and nobody to start the next try (until 2026-12-29)."""
+    from tests.power_cut import PowerCut, zeros
     stand = _laid(tmp_path, monkeypatch)
-    alpha, beta = stand.core
-    stand.core = [alpha._replace(top_level=("alpha", "alone.py", "shared")), beta._replace(top_level=("beta", "shared"))]
     assert stand.manager._ensure_backend_deps() is None
-    (stand.site / "shared").mkdir()
-    for name in ("alpha/__init__.py", "alone.py", "shared/of_beta.py"):
-        (stand.site / name).write_text("# laid\n")
     zeros(stand.site / "alpha" / "__init__.py")
+    (stand.site / "alpha" / "whole.py").write_text("USED = 1\n")
     stand.manager._doubt_the_core()
-    lays, found = stand.lays, []
+    lays = stand.lays
 
-    def looks(file, site):
-        found.extend(p.name for p in site.iterdir() if p.name in ("alpha", "alone.py", "beta", "shared"))
-        lays(file, site)
-    stand.lays = looks
+    def goes_out(file, site):
+        raise PowerCut(file)
+    stand.lays = goes_out
+    with pytest.raises(PowerCut):
+        stand.manager._ensure_backend_deps()
+    assert (stand.site / "alpha" / "whole.py").read_text() == "USED = 1\n"
+    stand.lays = lays
     assert stand.manager._ensure_backend_deps() is None
-    assert _names(stand.installs()[-1]) == ["alpha"] and sorted(found) == ["beta", "shared"]
-    assert (stand.site / "shared" / "of_beta.py").exists()
+    assert _names(stand.installs()[-1]) == ["alpha"]
+    assert (stand.site / "alpha" / "__init__.py").read_text().startswith("NAME = 'alpha'")
 
 
 def _own_pip(stand) -> None:
@@ -1775,6 +1778,29 @@ def test_pip_lays_the_core_in_beside_packages_full_of_zeros(tmp_path, monkeypatc
     stand.core = whole
     assert stand.manager._ensure_backend_deps() is None
     assert (stand.site / "alpha" / "__init__.py").exists() and (stand.site / "beta" / "__init__.py").exists()
+    stand.manager._doubt_the_core()
+    assert stand.manager._ensure_backend_deps() is None
+    assert (stand.site / "attr" / "__init__.py").read_text() == "# more\n" * 500
+
+
+def test_an_old_copy_of_the_models_goes_beside_a_package_full_of_zeros(tmp_path, monkeypatch):
+    """Its removal is a pip too, and ended on the zeros of `attr`: no record
+    was written, so nothing doubted the package, at any start."""
+    import zipfile
+
+    from tests.power_cut import wheel, zeros
+    stand = _laid(tmp_path, monkeypatch)
+    (tmp_path / "more").mkdir()
+    data = wheel(tmp_path / "more", "attrs", "1.0", {"attr/__init__.py": "# more\n" * 500}).read_bytes()
+    stand.core.append(_entry("attrs", "1.0", data))
+    stand.serve(stand.core[-1], data)
+    _own_pip(stand)
+    assert stand.manager._ensure_backend_deps() is None
+    zipfile.ZipFile(wheel(tmp_path / "more", "torch", "2.11.0", {"torch/__init__.py": "T = 1\n"})).extractall(stand.site)
+    stand.manager._deps_marker(stand.python).unlink()
+    zeros(stand.site / "attr" / "__init__.py")
+    assert stand.manager._ensure_backend_deps() is None
+    assert not (stand.site / "torch").exists() and stand.manager._deps_marker(stand.python).exists()
     stand.manager._doubt_the_core()
     assert stand.manager._ensure_backend_deps() is None
     assert (stand.site / "attr" / "__init__.py").read_text() == "# more\n" * 500

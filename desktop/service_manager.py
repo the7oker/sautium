@@ -403,7 +403,7 @@ class ServiceManager:
         # Installs provisioned before the .pth existed get it here, every
         # start — cheap, and the backend's `desktop.*` imports depend on it.
         from desktop import locks
-        from desktop.python_env import ensure_ml_pth, ensure_project_pth, ml_dir
+        from desktop.python_env import PIP_ALONE, ensure_ml_pth, ensure_project_pth, ml_dir
         ensure_project_pth()
 
         python = self._get_backend_python()
@@ -434,12 +434,8 @@ class ServiceManager:
         wanted = [e for e in core if locks.canon(e.name) in again
                   or installed.get(locks.canon(e.name)) != (e.version, site)]
         if wanted:
-            # What a cut left of them. A folder another package lays its files
-            # in too (a namespace) stays, and pip writes over what is there
-            torn = {n for e in core if locks.canon(e.name) in again for n in e.top_level}
-            torn -= {n for e in core if locks.canon(e.name) not in again for n in e.top_level}
             wheels = ml_dir() / "core-wheels"
-            failure = self._lay_in(python, wanted, wheels, site, torn, progress_cb)
+            failure = self._lay_in(python, wanted, wheels, site, progress_cb)
             if failure is not None:
                 return failure
         (site / _LAYING).unlink(missing_ok=True)
@@ -465,7 +461,7 @@ class ServiceManager:
                         len(legacy), f"the stack runs from {stack}" if stack
                         else "it is not this release's, and runs on no other core")
             result = subprocess.run(
-                [python, "-I", "-m", "pip", "uninstall", "--isolated", "--yes", "--quiet", *sorted(legacy)],
+                [python, "-I", "-c", PIP_ALONE, "uninstall", "--isolated", "--yes", "--quiet", *sorted(legacy)],
                 capture_output=True, text=True, timeout=1800, env=self._pip_env(),
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
             if result.returncode != 0:
@@ -564,13 +560,14 @@ class ServiceManager:
             self._mark_laying(marker.parent, damaged)
             marker.unlink()
 
-    def _lay_in(self, python: str, wanted: list, folder: Path, site: Path, torn: set,
+    def _lay_in(self, python: str, wanted: list, folder: Path, site: Path,
                 progress_cb: Optional[Callable]) -> Optional[str]:
         """`wanted`'s wheels fetched into `folder` and installed into `site`,
-        `python`'s site-packages, `torn` removed there first (what a cut left
-        of some of them): None once done and on the disk, otherwise why not
-        (the verified wheels are there either way). From before pip on the
-        packages are named in _LAYING, so a cut lays each of them again."""
+        `python`'s site-packages: None once done and on the disk, otherwise
+        why not (the verified wheels are there either way). From before pip on
+        the packages are named in _LAYING, so a cut lays each of them again.
+        pip writes over what a cut left of one: removed first, a second cut
+        left a Mac's launcher, which runs from this same folder, without it."""
         from desktop import downloads
         from desktop.python_env import PIP_ALONE, dist_info, flush_packages
         total_mb = sum(e.size for e in wanted) / 1e6
@@ -600,12 +597,6 @@ class ServiceManager:
             for entry in wanted:
                 if (left := dist_info(site, entry.name, entry.version)) is not None:
                     shutil.rmtree(left)
-            for name in torn:
-                left = site / name
-                if left.is_dir():
-                    shutil.rmtree(left)
-                else:
-                    left.unlink(missing_ok=True)
         except OSError as e:
             return f"The backend's packages did not install: {e}"
         # --no-compile: the first imports compile what they use (the core's
