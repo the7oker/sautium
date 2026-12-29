@@ -1863,6 +1863,12 @@ The short version of the hard-learned lessons:
   its start or the model stack's check fails. A `pgsql/` or a `python312/`
   that such a release left full of zeros is not told from a whole one: its
   folder deleted, the next start brings it.
+- **The first run is done once its account is on the disk** (since 2026-12-29,
+  POWER-CUT-1). `first_run_complete` was saved as Start was pressed, and the
+  account written after the media tools were fetched: cut in between, the node
+  asked nothing again and made itself a random identity. The account is
+  written first, before anything is asked of the network, and the word after
+  it (`wizard._first_run_told`).
 - **PostgreSQL is waited for as long as its server lives.** After a hard
   power-off it replays its journal and answers "the database system is
   starting up": the launcher's limit of about a minute ended starts that were

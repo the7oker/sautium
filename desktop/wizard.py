@@ -659,9 +659,14 @@ class SetupWizard(ctk.CTkToplevel):
     def _minted_username(self) -> str:
         """The name this node gets when the human types none — its key is a
         random one (no password makes it). Minted once per wizard and reused
-        across re-renders, so the placeholder shown is the name made."""
+        across re-renders, so the placeholder shown is the name made. A
+        set-up cut before its settings were saved left its account: such a one
+        goes on, for its key is the machine's already."""
         if self._minted is None:
-            self._minted = "anonymous-" + secrets.token_hex(2)
+            from desktop import node_identity
+            left = node_identity.read_account(node_identity._identity_dir())
+            self._minted = (left["username"] if left is not None and left.get("anonymous")
+                            else "anonymous-" + secrets.token_hex(2))
         return self._minted
 
     def _restore_text(self) -> str:
@@ -1874,11 +1879,11 @@ class SetupWizard(ctk.CTkToplevel):
         # Kept until the restore is done: a failure, or the app closed under
         # it, and the launcher offers it at its start (_offer_unfinished_restore)
         self.config["restore_pending"] = str((self._restore or {}).get("path") or "")
-        self.config["first_run_complete"] = True
+        # Not said before the account is on the disk (_first_run_told)
+        self.config["first_run_complete"] = False
         try:
             save_config(self.config)
         except SettingsError as e:
-            self.config["first_run_complete"] = False
             self._say_error(str(e))
             return
 
@@ -1899,6 +1904,16 @@ class SetupWizard(ctk.CTkToplevel):
                 def progress(msg):
                     self.ui_call(lambda: self._progress_label.configure(text=msg))
 
+                # The account identity first: the account step yields one on
+                # every path (a chosen pair, a random key, or an identity
+                # file's, placed already). A start that finds none is the
+                # launcher's to settle, once the database it checks is up
+                # (node_identity.ensure_identity).
+                made_here = account_data and not account_data.get("restore")
+                if made_here:
+                    self._make_account(account_data, progress)
+                self._first_run_told()
+
                 # Ensure the media CLI tools (ffmpeg, fpcalc, deno). Non-fatal:
                 # setup continues; a missing tool only degrades that step
                 # (ffmpeg -> no audio analysis, fpcalc -> no fingerprint).
@@ -1911,13 +1926,8 @@ class SetupWizard(ctk.CTkToplevel):
                         "degraded until present", ", ".join(_missing)
                     )
 
-                # The account identity: the account step yields one on every
-                # path (a chosen pair, a random key, or an identity file's,
-                # placed already). A start that finds none is the launcher's
-                # to settle, once the database it checks is up
-                # (node_identity.ensure_identity).
-                if account_data and not account_data.get("restore"):
-                    self._make_account(account_data, progress)
+                if made_here and account_data["anonymous"]:
+                    self._fetch_birth_certificate(progress)
 
                 # Initialize database
                 from desktop.db_init import full_init
@@ -1939,11 +1949,7 @@ class SetupWizard(ctk.CTkToplevel):
                             save_config(self.config)
                         except SettingsError as e:
                             logger.warning("Kept in this session alone: %s", e)
-                    progress("Fetching birth certificate...")
-                    from desktop.p2p.birth_cert import ensure_certificate
-                    if ensure_certificate() is None:
-                        logger.warning("Birth certificate fetch failed (offline?) — "
-                                       "will retry at P2P start")
+                    self._fetch_birth_certificate(progress)
 
                 self.ui_call(self._init_complete)
             except Exception as e:
@@ -1966,16 +1972,39 @@ class SetupWizard(ctk.CTkToplevel):
 
         threading.Thread(target=_init_thread, daemon=True).start()
 
+    def _first_run_told(self) -> None:
+        """The first run is told all it asks, the account included, and the
+        next start goes on from here. Saved with the settings, before the
+        account and minutes before it on a slow line (until 2026-12-29), a
+        power cut or a kill in between left a node that asked nothing again
+        and made itself a random identity: the name and the password typed
+        were gone."""
+        self.config["first_run_complete"] = True
+        try:
+            save_config(self.config)
+        except SettingsError:
+            self.config["first_run_complete"] = False
+            raise
+
+    @staticmethod
+    def _fetch_birth_certificate(progress) -> None:
+        """Idempotent: a recreated account gets its original date back."""
+        progress("Fetching birth certificate...")
+        from desktop.p2p.birth_cert import ensure_certificate
+        if ensure_certificate() is None:
+            logger.warning("Birth certificate fetch failed (offline?) — will retry at P2P start")
+
     def _make_account(self, account: dict, progress) -> None:
-        """The account step's identity, in the installation's thread. With
-        no password: a random key, at once (nothing would derive it again).
-        With one: the account's file at once — its name, its sign-in hash,
-        its id — and its key derived by the launcher in the background
-        (desktop/identity_birth: minutes, beside the installation and after
-        it); the window never derives. A Finish tried again (the
-        installation failed, the step was changed) takes the account the
-        first try made when it is the same one, and makes another only
-        while no key of the first is placed or being made."""
+        """The account step's identity, in the installation's thread, before
+        anything is asked of the network. With no password: a random key, at
+        once (nothing would derive it again). With one: the account's file at
+        once — its name, its sign-in hash, its id — and its key derived by
+        the launcher in the background (desktop/identity_birth: minutes,
+        beside the installation and after it); the window never derives. A
+        Finish tried again (the installation failed, the step was changed)
+        takes the account the first try made when it is the same one, and
+        makes another only while no key of the first is placed or being made.
+        A random key that a cut kept from its account is made with it anew."""
         from desktop import node_identity
         d = node_identity._identity_dir()
         made = node_identity.read_account(d)
@@ -1984,7 +2013,7 @@ class SetupWizard(ctk.CTkToplevel):
                 made.get("anonymous") if account["anonymous"]
                 else bool(made.get("signin")) and node_identity.signin_matches(made["signin"],
                                                                               account["password"]))
-            if same:
+            if same and (node_identity.has_identity() or not account["anonymous"]):
                 if (made.get("email") or "") != account.get("email", ""):
                     node_identity.correct_email(d, account.get("email", ""))
                 if not account["anonymous"] and not node_identity.has_identity():
@@ -1999,11 +2028,6 @@ class SetupWizard(ctk.CTkToplevel):
             info = node_identity.anonymous_account(d, account["username"], source="wizard",
                                                    email=account.get("email", ""))
             logger.info(f"Account created: {info['invite_code']}")
-            # Idempotent: a recreated account gets its original date back
-            progress("Fetching birth certificate...")
-            from desktop.p2p.birth_cert import ensure_certificate
-            if ensure_certificate() is None:
-                logger.warning("Birth certificate fetch failed (offline?) — will retry at P2P start")
             return
         progress("Creating account...")
         made = node_identity.new_account(account["username"], account["password"], source="wizard",
