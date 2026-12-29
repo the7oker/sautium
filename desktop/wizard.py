@@ -1879,8 +1879,6 @@ class SetupWizard(ctk.CTkToplevel):
         # Kept until the restore is done: a failure, or the app closed under
         # it, and the launcher offers it at its start (_offer_unfinished_restore)
         self.config["restore_pending"] = str((self._restore or {}).get("path") or "")
-        # Not said before the account is on the disk (_first_run_told)
-        self.config["first_run_complete"] = False
         try:
             save_config(self.config)
         except SettingsError as e:

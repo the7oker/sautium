@@ -610,6 +610,30 @@ def test_a_cut_after_start_never_leaves_a_first_run_done_without_its_account(wiz
         assert node_identity.get_account_info()["username"] == account()["username"]
 
 
+def test_a_first_run_that_was_told_stays_so_at_another_try(set_up, monkeypatch):
+    """The account is made and the database does not download; Back, another
+    account, Start: refused, for the first one stands. The window closed there,
+    the next start goes on with the first, and does not ask again what it can
+    only refuse."""
+    from desktop import node_identity
+    from desktop import wizard as wz
+    w = set_up.w
+    monkeypatch.setattr(w, "_make_account", types.MethodType(wz.SetupWizard._make_account, w))
+    w._account = {"username": w._minted_username(), "password": "", "anonymous": True, "email": ""}
+    _goto(w, "_step_summary")
+    set_up.answers = [NO_NETWORK]
+    w.btn_next.invoke()
+    _failed(w)
+    first = node_identity.get_account_info()["username"]
+    assert set_up.saved()["first_run_complete"] is True
+    w._account = {"username": "another", "password": "correct horse battery staple crane", "anonymous": False,
+                  "email": ""}
+    w.btn_next.invoke()
+    w._drain_ui_queue()
+    assert f"This machine holds the identity {first} already" in w._progress_label.cget("text")
+    assert set_up.saved()["first_run_complete"] is True
+
+
 def test_a_settings_file_that_cannot_be_written_after_the_account_is_said(set_up, monkeypatch):
     from desktop import wizard as wz
     from desktop.config_manager import SettingsError
