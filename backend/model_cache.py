@@ -193,18 +193,20 @@ def known_good(path: Path, digest: str) -> bool:
 
 def vouch(path: Path, digest: str) -> None:
     """The file at `path` was read through and is the pinned one: put on the
-    disk, then noted. Where the note cannot be written it holds for this
-    process, and the next one reads the file through again."""
+    disk, then noted. Where the disk refuses the flush (a volume mounted read
+    only, on a Mac), or the note cannot be written, it holds for this process,
+    and the next one reads the file through again."""
     global _good
     from desktop.config_manager import flush_tree, write_whole
-    flush_tree(path.parent, [path.name])
+    seen = {str(path): _seen(path, digest)}
     with _good_lock:
-        _good = {**_read_good(), **(_good or {}), str(path): _seen(path, digest)}
-        try:
-            write_whole(_good_path(), json.dumps(_good, indent=1).encode("utf-8"), mode=0o644)
-        except OSError as e:
-            logger.warning("The models' files found good are not noted (%s): the next start reads them through again",
-                           e)
+        _good = {**_read_good(), **(_good or {}), **seen}
+    try:
+        flush_tree(path.parent, [path.name])
+        with _good_lock:
+            write_whole(_good_path(), json.dumps({**_read_good(), **seen}, indent=1).encode("utf-8"), mode=0o644)
+    except OSError as e:
+        logger.warning("The models' files found good are not noted (%s): the next start reads them through again", e)
 
 
 def _differs(path: Path, digest: str) -> Optional[str]:

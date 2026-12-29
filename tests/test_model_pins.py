@@ -12,6 +12,7 @@ commit, once, before the first load reads it (POWER-CUT-1). On Windows a
 load's weights are a read-only view of their file (CRASH-BGE-1)."""
 
 import ast
+import errno
 import hashlib
 import http.server
 import json
@@ -396,6 +397,39 @@ def test_a_note_that_cannot_be_written_holds_for_the_process(served, note, monke
     model_cache.fetch(CLAP)
     model_cache.fetch(CLAP)
     assert "are not noted" in caplog.text and len(served.hashed) == 2
+
+
+@pytest.mark.parametrize("refused", ["config.json", "pytorch_model.bin"])
+def test_a_file_whose_flush_the_disk_refuses_is_good_and_not_noted(served, note, monkeypatch, caplog, refused):
+    """A whole cache on a volume mounted read only: a Mac refuses the flush of
+    a file there, and the model did not load, at any start."""
+    from huggingface_hub import snapshot_download
+    snapshot_download(CLAP, revision=model_cache.HUB_REVISIONS[CLAP])
+    path, sync = served.weights.parent / refused, config_manager.sync_file
+
+    def read_only(fd):
+        if os.path.samestat(os.fstat(fd), path.stat()):
+            raise OSError(errno.EROFS, "Read-only file system")
+        sync(fd)
+    monkeypatch.setattr(config_manager, "sync_file", read_only)
+    model_cache.fetch(CLAP)
+    model_cache.fetch(CLAP)
+    assert "are not noted" in caplog.text and len(served.hashed) == 2
+    [other] = set(model_cache.HUB_FILES[CLAP]) - {refused}
+    assert [Path(p).name for p in json.loads(note.read_bytes())] == [other]
+    _next_start(monkeypatch)
+    model_cache.fetch(CLAP)
+    assert served.hashed[2:] == [refused] and served.weights.read_bytes() == WEIGHTS
+
+
+def test_a_wrong_file_takes_no_other_of_its_size_with_it(served):
+    from huggingface_hub import snapshot_download
+    snapshot_download(CLAP, revision=model_cache.HUB_REVISIONS[CLAP])
+    other = served.blob.with_name("0" * 64)             # another commit's
+    other.write_bytes(WEIGHTS[::-1])
+    zeros(served.weights.resolve(), 70_000)
+    model_cache.fetch(CLAP)
+    assert served.weights.read_bytes() == WEIGHTS and other.read_bytes() == WEIGHTS[::-1]
 
 
 def test_a_partial_another_program_is_at_is_left_to_it(served):
