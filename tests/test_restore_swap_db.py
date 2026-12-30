@@ -577,6 +577,7 @@ def ways(monkeypatch, backup, tmp_path, capsys):
                                closing=closing)
     from_the_set_up = _cut_out(monkeypatch, "desktop/wizard.py", "SetupWizard", "_finish",
                                save_config=lambda _config: None, SettingsError=OSError)
+    certificate = _cut_out(monkeypatch, "desktop/wizard.py", "SetupWizard", "_fetch_birth_certificate")
     from desktop import db_init, restore
     from desktop.p2p import birth_cert
     import backup as cli
@@ -632,7 +633,8 @@ def ways(monkeypatch, backup, tmp_path, capsys):
             _account={"restore": True}, _restore={"path": backup}, _birth_preset="", config={}, start_notes=[],
             _progress_label=shown, _progress_bar=shown, btn_next=shown, btn_back=shown, _report_row=None,
             _say_error=lambda _text: None, _status=lambda *_a, **_k: None, ui_call=lambda fn: fn(),
-            _init_complete=done.set, _init_failed=lambda why: (said.append(why), done.set())))
+            _first_run_told=lambda: None, _fetch_birth_certificate=certificate, _init_complete=done.set,
+            _init_failed=lambda why: (said.append(why), done.set())))
         assert done.wait(60)
         # a set-up that failed stops its server, never under the restore at work on it
         assert bool(stopped_server) is (bool(said) and said != [AT_WORK])

@@ -24,6 +24,14 @@ PG = dict(host=os.environ.get("SAUTIUM_TEST_PGHOST", "postgres"),
           password=os.environ.get("SAUTIUM_TEST_PGPASSWORD", "supervisor"))
 
 
+@pytest.fixture(autouse=True)
+def doubted(monkeypatch):
+    """The core's packages looked at after a failed start: never this machine's own."""
+    looked = []
+    monkeypatch.setattr(ServiceManager, "_doubt_the_core", lambda self: looked.append(True))
+    return looked
+
+
 class FakeListener:
     """select()-able like a psycopg2 connection; poll() moves what arrived
     into notifies — newline-separated payloads written to the other end."""
@@ -124,6 +132,39 @@ def test_the_process_ending_wakes_the_wait():
                      daemon=True).start()
     assert ServiceManager._next_verdict(listener, wake_r, "tok", 10) == "exited"
     wake_r.close()
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_a_backend_that_ends_at_its_start_has_its_packages_looked_at(tmp_path, monkeypatch, doubted, answers):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(ServiceManager, "_backend_up", lambda self, proc: None)
+    listener = FakeListener()
+    if answers:
+        listener.notify("tok")
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)" if answers else "pass"])
+    sm = ServiceManager({"ports": {"web": 18999}})
+    sm.backend_proc = proc
+    try:
+        assert sm._await_ready(proc, listener, "tok") == (None if answers else "The backend stopped while starting")
+        assert doubted == ([] if answers else [True])
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize("said", ["_closed", "_backend_stopping"])
+def test_a_backend_our_own_stop_ended_has_no_package_looked_at(tmp_path, monkeypatch, doubted, said):
+    """Quit during a start: the launcher's process stayed until the whole core
+    was read, its window gone."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    sm = ServiceManager({"ports": {"web": 18999}})
+    sm.backend_proc = proc
+    setattr(sm, said, True)
+    assert sm._await_ready(proc, FakeListener(), "tok") == "The backend stopped while starting"
+    assert doubted == []
 
 
 def test_a_backend_that_answers_after_its_window_is_reported_up(tmp_path, monkeypatch):

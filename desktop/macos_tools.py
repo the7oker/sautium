@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from desktop.config_manager import flush_tree
 from desktop.downloads import ARTIFACTS, fetch
 
 logger = logging.getLogger(__name__)
@@ -79,6 +80,7 @@ def install(root: Path, progress: Optional[Callable[[int, int], None]] = None) -
         with tarfile.open(archive) as tar:
             # Nothing outside the folder, no device, no absolute link
             tar.extractall(unpacked, filter="data")
+        flush_tree(unpacked)
         (unpacked / STAMP).write_text(ARTIFACTS[name].sha256, encoding="ascii")
         target = folder(root)
         if target.exists():

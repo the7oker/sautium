@@ -13,8 +13,9 @@ import random
 import secrets
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 try:
     import fcntl
@@ -154,6 +155,61 @@ def sync_file(fd: int) -> None:
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
     else:
         os.fsync(fd)
+
+
+def flush_tree(root: Path, names: Optional[Iterable[str]] = None) -> None:
+    """What was laid in the folder `root`, every file under it or `names`
+    alone, onto the disk: before a record or a rename says it is whole. A
+    power cut leaves a file the system had not written yet at its right
+    length and full of zeros (NTFS), and nothing looks into a folder again
+    that its record vouches for (POWER-CUT-1).
+
+    Several at a time: a flush is a wait for the drive, and Windows' disk
+    driver answers those that wait together with one. A file that cannot be
+    opened (held by another program, a link that leads nowhere) is the
+    system's to write in its own time, said in the log; one the disk refuses
+    raises, once the others are down, and nothing vouches for the tree."""
+    if names is None:
+        names = [os.path.join(folder, name) for folder, _, files in os.walk(root) for name in files]
+
+    def flush(name) -> Optional[OSError]:
+        try:
+            laid = open(Path(root) / name, "r+b" if os.name == "nt" else "rb")  # Windows flushes only one open for writing
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            logger.warning("%s was not flushed to the disk: %s", name, e)
+            return None
+        with laid:
+            try:
+                sync_file(laid.fileno())
+            except OSError as e:
+                e.filename = e.filename or str(name)
+                return e
+        return None
+
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="flush") as pool:
+        refused = [e for e in pool.map(flush, names) if e is not None]
+    if refused:
+        raise refused[0]
+
+
+# What a power cut may leave as zeros at a partial's end, whose size reaches
+# the disk before its bytes do: cut back where another process wrote it
+TAIL = 64 << 20
+_written_here: set = set()
+
+
+def cut_tail(partial: Path) -> None:
+    """Before a download goes on from the bytes at `partial`: the last TAIL of
+    what another process left there goes, once a process. A digest at the end
+    says whether the rest is the file; this spares a whole download."""
+    partial = Path(partial)
+    if str(partial) in _written_here:
+        return
+    _written_here.add(str(partial))
+    if partial.exists():
+        os.truncate(partial, max(0, partial.stat().st_size - TAIL))
 
 
 def write_whole(path: Path, data: bytes, mode: int = 0o600) -> None:

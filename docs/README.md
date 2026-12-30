@@ -266,6 +266,7 @@ The key modules, each with the document that holds its record (that doc's
 | `desktop/node_stop.py` | the backend's stop ceiling every stop path shares (compose grace, console, host agent, launcher) and the words said while it waits for a pass's seam | PROGRESS |
 | `desktop/agent_login.py` | headless sign-in of the agent CLIs; their pinned install | NODE-RUNTIME |
 | `desktop/locks.py` + `desktop/lock_split.py` + `backend/ml_stack.py` | a launcher's packages from the release's lock: the core at its start, the model stack in the background and attached live | NODE-RUNTIME § A launcher's packages |
+| `backend/model_cache.py` + `backend/translation.py` | the models: their pinned files, their loads, how long each stays | HARDWARE-TIERS § 7; NODE-RUNTIME § A model's file |
 | `backend/agent_install.py` | Claude Code fetched on demand, checked against the lockfile | NODE-RUNTIME |
 | `backend/assistant_queries.py` | catalog queries shared by both assistant tool surfaces | NODE-RUNTIME |
 | `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` | MusicBrainz by MBID, its kept answers, the canon's premises | DATABASE_ARCHITECTURE |

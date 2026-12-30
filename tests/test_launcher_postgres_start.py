@@ -26,6 +26,7 @@ import pytest
 
 from desktop import config_manager, db_init, node_backup, utils
 from desktop.service_manager import ServiceManager
+from tests.power_cut import zeros
 
 SSL_REQUEST, GSSENC_REQUEST = 80877103, 80877104
 
@@ -381,6 +382,23 @@ def test_our_server_is_known_through_a_stepped_clock(data, alive):
         assert db_init.is_postgres_running() and db_init.start_postgres(5999) is True
     assert _called(data) == [] and (data / "postmaster.pid").exists()
     assert db_init.stop_postgres() is True and _called(data) == ["stop"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pg_ctl is stood in for by a shell script")
+def test_settings_a_power_cut_left_as_zeros_are_made_again_at_a_start(data, monkeypatch):
+    """A node of 0.3.25 or before whose light went out as its cluster was
+    made: PostgreSQL ended at each start, and only the person could mend it."""
+    monkeypatch.setattr(db_init, "_pg_memory_tier", lambda: "")
+    for name in ("postgresql.conf", "pg_hba.conf"):
+        (data / name).write_text("# initdb's\n" * 400)
+        zeros(data / name)
+    db_init.start_postgres(5999)                # the stand-in starts nothing
+    assert _called(data) == ["start"]
+    made = {name: (data / name).read_bytes() for name in ("postgresql.conf", "pg_hba.conf")}
+    assert b"max_connections" in made["postgresql.conf"] and b"127.0.0.1/32" in made["pg_hba.conf"]
+    assert not any(b"\0" in conf for conf in made.values())
+    db_init.start_postgres(5999)
+    assert made == {name: (data / name).read_bytes() for name in made}
 
 
 def test_a_server_that_ends_while_it_recovers_ends_the_wait(monkeypatch, tmp_path):

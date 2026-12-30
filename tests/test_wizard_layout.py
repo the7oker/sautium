@@ -43,6 +43,7 @@ if ctk.__version__ not in PINNED.specifier:
                 "what these tests say of the window would be another toolkit's", pytrace=False)
 
 from desktop import setup_words  # noqa: E402
+from tests.power_cut import PowerCut  # noqa: E402
 
 HW = types.SimpleNamespace(name="standard", ml_available=True, device="cpu", accel_name=None, accel_gb=0,
                            ram_gb=16, cores=8)
@@ -507,9 +508,8 @@ def test_a_set_up_that_failed_closes_and_the_next_start_goes_on(set_up, backup, 
 
 
 def test_a_restore_that_did_not_finish_is_kept_until_it_did(wizard, monkeypatch, tmp_path):
-    """"First run done" is saved before the work: a restore that failed, or
-    the app closed under it, was forgotten by the next start (until
-    2026-12-23)."""
+    """"First run done" is saved before the restore: one that failed, or the
+    app closed under it, was forgotten by the next start (until 2026-12-23)."""
     from desktop import db_init, restore, wizard as wz
     from desktop.p2p import birth_cert
     w, saved = wizard, []
@@ -535,7 +535,127 @@ def test_a_restore_that_did_not_finish_is_kept_until_it_did(wizard, monkeypatch,
         _goto(w, "_step_summary")
         w._finish()
         assert saved[-1] == w.config["restore_pending"] == left
-    assert saved == [str(backup), str(backup), ""]
+    assert saved == [str(backup)] * 4 + [""]        # the settings and "first run done" of two tries, the restore's end
+
+
+CUTS = ["the settings saved", "the account made", "the account written", "the key placed", "told", "the media tools",
+        "the birth certificate", "the database"]
+
+
+@pytest.mark.parametrize("password", ["correct horse battery staple crane", ""], ids=["a password", "a random key"])
+@pytest.mark.parametrize("at", CUTS)
+def test_a_cut_after_start_never_leaves_a_first_run_done_without_its_account(wizard, monkeypatch, at, password):
+    """The first run was called done as Start was pressed, and the account
+    written after the media tools were fetched, minutes later on a slow line:
+    a power cut or a kill in between, and the next start asked nothing and
+    made itself a random identity (until 2026-12-29)."""
+    if password:
+        pytest.importorskip("argon2")
+    from desktop import config_manager, db_init, node_identity
+    from desktop import wizard as wz
+    from desktop.p2p import birth_cert
+    w = wizard
+    w.master._birth = types.SimpleNamespace(state=lambda: None)
+    monkeypatch.setattr(wz, "threading", types.SimpleNamespace(
+        Thread=lambda target, **kw: types.SimpleNamespace(start=target)))
+    monkeypatch.setattr(w, "_init_complete", lambda: None)
+    steps = []
+
+    def cut_after(where, name, step, does=None):
+        real = does or getattr(where, name)
+
+        def done(*args, **kw):
+            answer = real(*args, **kw)
+            steps.append(step)
+            if step == at and steps.count(step) == 1:
+                raise PowerCut(step)
+            return answer
+        monkeypatch.setattr(where, name, done)
+    cut_after(wz, "save_config", "the settings saved")
+    cut_after(node_identity, "new_account", "the account made")
+    cut_after(node_identity, "write_account", "the account written")
+    cut_after(node_identity, "place_account_key", "the key placed")
+    cut_after(w, "_first_run_told", "told")
+    cut_after(db_init, "ensure_media_tools", "the media tools", lambda progress: {})
+    cut_after(birth_cert, "ensure_certificate", "the birth certificate", lambda: object())
+    cut_after(db_init, "full_init", "the database", lambda *a, **k: None)
+
+    w._account = {"username": "owner" if password else w._minted_username(), "password": password,
+                  "anonymous": not password, "email": ""}
+    _goto(w, "_step_summary")
+    if password and at in ("the key placed", "the birth certificate"):
+        w._finish()                         # the launcher's, in the background
+        assert at not in steps
+        return
+    with pytest.raises(PowerCut):
+        w._finish()
+
+    def account():
+        return node_identity.read_account(node_identity._identity_dir())
+    told = config_manager.load_config()["first_run_complete"]
+    assert told == (CUTS.index(at) >= CUTS.index("told"))
+    if told:
+        assert account()["username"] == w._account["username"] and node_identity.has_identity() == (not password)
+        return
+    # The next start asks again; the same is chosen
+    w._minted = None
+    w._account = {**w._account, "username": "owner" if password else w._minted_username()}
+    left = account()
+    w._finish()
+    assert config_manager.load_config()["first_run_complete"] and account()["username"] == w._account["username"]
+    if password:
+        assert node_identity.signin_matches(account()["signin"], password)
+    else:
+        assert node_identity.has_identity() and (left is None or account()["username"] == left["username"])
+        assert node_identity.get_account_info()["username"] == account()["username"]
+
+
+def test_a_first_run_that_was_told_stays_so_at_another_try(set_up, monkeypatch):
+    """The account is made and the database does not download; Back, another
+    account, Start: refused, for the first one stands. The window closed there,
+    the next start goes on with the first, and does not ask again what it can
+    only refuse."""
+    from desktop import node_identity
+    from desktop import wizard as wz
+    w = set_up.w
+    monkeypatch.setattr(w, "_make_account", types.MethodType(wz.SetupWizard._make_account, w))
+    w._account = {"username": w._minted_username(), "password": "", "anonymous": True, "email": ""}
+    _goto(w, "_step_summary")
+    set_up.answers = [NO_NETWORK]
+    w.btn_next.invoke()
+    _failed(w)
+    first = node_identity.get_account_info()["username"]
+    assert set_up.saved()["first_run_complete"] is True
+    w._account = {"username": "another", "password": "correct horse battery staple crane", "anonymous": False,
+                  "email": ""}
+    w.btn_next.invoke()
+    w._drain_ui_queue()
+    assert f"This machine holds the identity {first} already" in w._progress_label.cget("text")
+    assert set_up.saved()["first_run_complete"] is True
+
+
+def test_a_settings_file_that_cannot_be_written_after_the_account_is_said(set_up, monkeypatch):
+    from desktop import wizard as wz
+    from desktop.config_manager import SettingsError
+    w = set_up.w
+    _choose(w, None)
+    real, tries = wz.save_config, []
+
+    def full_disk(config):
+        tries.append(config["first_run_complete"])
+        if len(tries) == 2:
+            raise SettingsError("The settings were not saved: the disk is full.")
+        real(config)
+    monkeypatch.setattr(wz, "save_config", full_disk)
+    w.btn_next.invoke()
+    w._drain_ui_queue()
+    assert w._progress_label.cget("text") == "Error: The settings were not saved: the disk is full."
+    assert tries == [False, True] and set_up.saved()["first_run_complete"] is False
+    assert set_up.began == []
+    set_up.answers = [None]
+    w.btn_next.invoke()                                 # Try Again
+    w._drain_ui_queue()
+    assert set_up.done == [1] and set_up.saved()["first_run_complete"] is True
 
 
 def test_an_unfinished_restore_is_offered_with_its_file(wizard, tmp_path):

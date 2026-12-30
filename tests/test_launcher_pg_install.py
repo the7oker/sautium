@@ -33,6 +33,7 @@ import pytest
 from desktop import db_init, downloads, utils, vc_runtime
 from desktop.downloads import Artifact
 from tests import vc_redist_fakes
+from tests.power_cut import Disk, PowerCut
 
 
 def tar_xz(path: Path, files: dict) -> Path:
@@ -725,6 +726,59 @@ def test_an_initdb_windows_could_not_load_says_so(cluster, monkeypatch):
     assert db_init.initialize_cluster("pw") == ("The database could not be created (initdb): a library it needs "
                                                 "was not found (0xC0000135)")
     assert not cluster.data.exists()
+
+
+# -- a power cut (POWER-CUT-1) ------------------------------------------------------------
+
+def test_a_power_cut_as_the_record_appears_leaves_a_whole_tree(node, tmp_path, monkeypatch):
+    """The record named what the disk did not have yet: the tree came back
+    full of zeros, and every start after took it for this release's (until
+    2026-12-29)."""
+    pinned(monkeypatch, node.name, tar_xz(tmp_path / "big.tar.xz", {
+        "pgsql/bin/postgres": b"18.7" * 5000, "pgsql/bin/pg_ctl": b"pg_ctl (PostgreSQL) 18.7\n",
+        "pgsql/share/postgresql/extension/vector.control": b"default_version = '1.0.0'\n"}))
+    disk = Disk(monkeypatch)
+    disk.dies_at = db_init.TREE_RECORD
+    with pytest.raises(PowerCut):
+        db_init.ensure_postgres()
+    disk.comes_back(node.root)
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "bin" / "postgres").read_bytes() == b"18.7" * 5000
+
+
+def test_a_power_cut_after_windows_pgvector_leaves_it_whole(node, tmp_path, monkeypatch):
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    old_tree(node.root)
+    (node.root / "pgsql" / "lib").mkdir()
+    vector = tmp_path / "pgvector.zip"
+    with zipfile.ZipFile(vector, "w") as zf:
+        zf.writestr("pgvector/lib/vector.dll", b"MZ" * 5000)
+        zf.writestr("pgvector/share/extension/vector--0.8.1.sql", b"-- sql\n" * 500)
+        zf.writestr("pgvector/share/extension/vector.control", b"default_version = '0.8.1'")
+    pinned(monkeypatch, "pgvector", vector)
+    disk = Disk(monkeypatch)
+    assert db_init._install_pgvector_windows(node.root / "pgsql", None) is None
+    assert disk.unwritten(node.root / "pgsql") == []
+
+
+def test_a_new_clusters_settings_are_on_the_disk_before_it_has_its_name(cluster, monkeypatch):
+    """The server starts on neither file full of zeros, and no start made
+    them again (until 2026-12-29)."""
+    run = cluster.initdb.__call__
+
+    def initdb(cmd, env=None, timeout=60):
+        done = run(cmd, env, timeout)
+        (Path(cmd[cmd.index("-D") + 1]) / "postgresql.conf").write_text("# initdb's\n" * 2000)
+        return done
+    monkeypatch.setattr(db_init, "_run_pg_cmd", initdb)
+    monkeypatch.setattr("tests.power_cut.IN_ITS_RECORD", 0)
+    disk = Disk(monkeypatch)
+    disk.dies_at = cluster.data.name
+    with pytest.raises(PowerCut):
+        db_init.initialize_cluster("pw")
+    disk.comes_back(cluster.data)
+    assert "hnsw.iterative_scan" in (cluster.data / "postgresql.conf").read_text()
+    assert "127.0.0.1/32" in (cluster.data / "pg_hba.conf").read_text()
 
 
 def test_an_existing_cluster_gets_pgvectors_settings_once(tmp_path, monkeypatch):

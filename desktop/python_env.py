@@ -5,6 +5,8 @@ PyTorch requires Python <=3.12, so we bundle an embedded Python
 separately from whatever Python runs the launcher.
 """
 
+import base64
+import csv
 import json
 import logging
 import os
@@ -13,10 +15,13 @@ import subprocess
 import sys
 import sysconfig
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, Callable
 
-from desktop.downloads import ARTIFACTS, fetch
+from desktop import locks
+from desktop.config_manager import flush_tree, write_whole
+from desktop.downloads import ARTIFACTS, fetch, sha256_of
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +86,24 @@ def ml_dir() -> Path:
 
 
 def ml_state() -> dict:
+    """What stage 2 wrote of itself, {} for nothing yet. A file that does not
+    read (until 2026-12-29 it was renamed into place before it was on the
+    disk) is nothing: the stack is laid in anew, where every start had ended
+    here."""
     path = ml_dir() / "state.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_bytes())
+    except ValueError as e:
+        logger.error("%s is damaged, and the model stack is laid in anew: %s", path, e)
+        return {}
 
 
 def write_ml_state(state: dict) -> None:
     folder = ml_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    tmp = folder / "state.json.tmp"
-    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
-    os.replace(tmp, folder / "state.json")
+    write_whole(folder / "state.json", json.dumps(state, indent=1).encode("utf-8"), mode=0o644)
 
 
 def write_ml_pointer(site: Path, folder: Optional[Path]) -> None:
@@ -104,9 +117,58 @@ def write_ml_pointer(site: Path, folder: Optional[Path]) -> None:
     line = f"{folder}\n"
     if pointer.exists() and pointer.read_text(encoding="utf-8") == line:
         return
-    tmp = site / (ML_PTH + ".tmp")
-    tmp.write_text(line, encoding="utf-8")
-    os.replace(tmp, pointer)
+    write_whole(pointer, line.encode("utf-8"), mode=0o644)
+
+
+def dist_info(folder: Path, name: str, version: str) -> Optional[Path]:
+    """Where `folder` (a site-packages, a model stack's folder) says it holds
+    the package `name` at `version`: read off the folder's name, for what is
+    inside may be what a power cut left of it."""
+    for found in folder.glob("*.dist-info"):
+        called, _, at = found.name[:-len(".dist-info")].rpartition("-")
+        if locks.canon(called) == locks.canon(name) and at == version:
+            return found
+    return None
+
+
+def _record(info: Path) -> list:
+    """[(file, its digest or "")] of an installed package's RECORD, the files
+    from the folder it is laid in; none where the RECORD does not read."""
+    try:
+        text = (info / "RECORD").read_text(encoding="utf-8")
+        return [(row[0], row[1]) for row in csv.reader(text.splitlines()) if row]
+    except (FileNotFoundError, UnicodeDecodeError, csv.Error, IndexError):
+        return []
+
+
+def flush_packages(folder: Path, wanted) -> None:
+    """The files of the packages `wanted` (locks.Entry) in `folder`, by their
+    RECORDs, onto the disk: before anything says they are laid in."""
+    infos = [dist_info(folder, e.name, e.version) for e in wanted]
+    flush_tree(folder, [name for info in infos if info is not None for name, _ in _record(info)])
+
+
+def holed(folder: Path, wanted) -> list:
+    """Those of the packages `wanted` that `folder` does not hold as their
+    wheels laid them: each file against the digest its RECORD gives, for the
+    import finds a file full of zeros and pip calls the package installed."""
+    def whole(entry) -> bool:
+        info = dist_info(folder, entry.name, entry.version)
+        files = _record(info) if info is not None else []
+        for name, digest in files:
+            kind, _, expected = digest.partition("=")
+            if kind != "sha256" or name.startswith(".."):
+                continue            # the RECORD itself; a script, which pip lays elsewhere under --target
+            try:
+                found = bytes.fromhex(sha256_of(folder / name))
+            except FileNotFoundError:
+                return False
+            if base64.urlsafe_b64encode(found).rstrip(b"=").decode() != expected:
+                return False
+        return bool(files)
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="holed") as pool:
+        return [entry for entry, is_whole in zip(wanted, pool.map(whole, wanted)) if not is_whole]
 
 
 def ensure_ml_pth(site: Path, names) -> Optional[Path]:
@@ -181,6 +243,7 @@ def download_embedded_python(progress_cb: Optional[Callable] = None) -> bool:
                 progress_cb("Installing pip...")
             if not _install_pip(staging, progress_cb):
                 return False
+            flush_tree(staging)
             (staging / _WHOLE).write_text("")
         if python_dir.exists():
             shutil.rmtree(python_dir)       # half a runtime, or one without its pip
@@ -249,6 +312,34 @@ _PIP_FROM_WHEEL = ("import sys; sys.path.insert(0, sys.argv[1]); "
                    "from pip._internal.cli.main import main; "
                    "sys.exit(main(['install', '--isolated', '--no-index', '--quiet', '--disable-pip-version-check', "
                    "'--no-warn-script-location', sys.argv[1]]))")
+
+
+# pip that imports nothing of the site-packages it installs into but itself:
+# its vendored rich imports `attr`, its urllib3 `brotli`, where they find
+# them, and one that a power cut left full of zeros is a SyntaxError there,
+# not a missing package: pip ended by it at every start (POWER-CUT-1). The
+# packages' metadata stays in its sight.
+PIP_ALONE = """
+import os, sys, sysconfig
+from importlib.machinery import PathFinder
+
+site = os.path.join(os.path.normcase(sysconfig.get_path("purelib")), "")
+
+
+class Alone:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if path is None and name != "pip":
+            spec = PathFinder.find_spec(name)
+            if spec is not None and any(os.path.normcase(where).startswith(site) for where in
+                                        [spec.origin or "", *(spec.submodule_search_locations or ())]):
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+
+sys.meta_path.insert(sys.meta_path.index(PathFinder), Alone)
+from pip._internal.cli.main import main
+sys.exit(main(sys.argv[1:]))
+"""
 
 
 def _install_pip(python_dir: Path, progress_cb: Optional[Callable] = None) -> bool:

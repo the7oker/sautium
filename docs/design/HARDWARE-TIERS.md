@@ -744,9 +744,15 @@ thread makes), This machine says it. Its rules (the owner's D6–D9 of
   takes it — at a start too, where the node then runs without the models
   (`hardware_profile.not_loaded`) instead of stopping.
 - **The music** (D8): the download runs while HQPlayer plays on this machine;
-  each wheel's unpack, the ready check, the attach and the pre-warm after it
-  wait for a pause (`ml_stack._hold`: the music alone, never the quiet
-  hours).
+  each wheel's unpack, the ready check, the look at the wheels after a failed
+  one (4.6 GB on CUDA), the attach and the pre-warm after it wait for a
+  pause (`ml_stack._hold`: the music alone, never the quiet hours).
+- **A download that met no network goes on by itself** (since 2026-12-29,
+  POWER-CUT-1): at the word that the internet answers
+  (`seed_import.internet_answers`, `ml_stack.network_answers`) the stage is
+  tried once more, where it waited for Try again while the database went on.
+  An event, never a timer; a refused file, a server's own no, a full disk, a
+  failed check and the switch turned off are not tried again by it.
 - **A failure no step names** (a file Windows holds, a full disk mid-merge)
   is said with its error and Try again, never left as "Installing…" — only
   while the switch asks for the models: turned off, a failure is no longer
@@ -1381,7 +1387,7 @@ read through first, its rows measured against the tables, a second unpacking
 that one load pays. A table missing from it is found there too.
 Of a partial another process began
 the last 64 MB are fetched again (since 2026-12-26, DUMP-ROOM-3;
-`dump_common._TAIL`): a power cut leaves a file its length and not its last
+`config_manager.cut_tail`): a power cut leaves a file its length and not its last
 bytes, and gone on with it cost the whole archive a second time.
 
 **A mirror that does not answer is waited for** (since 2026-12-26,

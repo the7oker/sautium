@@ -48,11 +48,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-try:
-    import fcntl
-except ImportError:         # Windows
-    fcntl = None
-
 from desktop import proxies, release_verify
 from desktop.build_common import PAYLOAD_ROOTS
 
@@ -467,17 +462,13 @@ def _part_junctions(commit: str, cwd: Optional[str]) -> None:
 
 
 def _flush(tree: Path, names: List[str]) -> None:
-    for name in names:
-        try:
-            with open(tree / name, "r+b") as laid:      # Windows flushes only a file open for writing
-                if hasattr(fcntl, "F_FULLFSYNC"):       # macOS's fsync stops at the drive's cache
-                    fcntl.fcntl(laid.fileno(), fcntl.F_FULLFSYNC)
-                else:
-                    os.fsync(laid.fileno())
-        except FileNotFoundError:
-            continue            # the version laid has it no more
-        except OSError as exc:
-            logger.warning(f"{name} was not flushed to the disk: {exc}")
+    """`names` onto the disk (config_manager.flush_tree). A disk that refuses
+    one is said, and does not stop the move: undone, it would write more."""
+    from desktop.config_manager import flush_tree
+    try:
+        flush_tree(tree, names)
+    except OSError as exc:
+        logger.warning(f"not every file of {tree} was flushed to the disk: {exc}")
 
 
 def _files_between(old: str, new: str, cwd: Optional[str], *only: str) -> List[str]:

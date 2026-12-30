@@ -986,7 +986,7 @@ def test_a_mirror_that_does_not_answer_is_waited_for_until_a_word_of_the_network
     monkeypatch.setattr(dump_job, "_word", threading.Event(), raising=False)
     path = tmp_path / "dump.tar"
     path.write_bytes(BODY[:1 << 20])
-    monkeypatch.setattr(dump_common, "_TAIL", 0, raising=False)
+    monkeypatch.setattr("desktop.config_manager.TAIL", 0)
     loader, job, _store = _fetching(monkeypatch, "_night_loader_503", mirror.url, path)
     mirror.fails = 503
     job.start()
@@ -1080,7 +1080,7 @@ def test_a_file_that_goes_while_the_rest_of_it_is_asked_for_is_fetched_from_the_
     common = dump_job.dump_common
     path = tmp_path / "dump.tar"
     path.write_bytes(BODY)
-    monkeypatch.setattr(common, "_written_here", {str(path)})
+    monkeypatch.setattr("desktop.config_manager._written_here", {str(path)})
     mirror.fails = 416
     httpx = pytest.importorskip("httpx")
     asked = httpx.stream

@@ -138,29 +138,20 @@ def _passt_checkpoint() -> Path:
     return Path(torch.hub.get_dir()) / "checkpoints" / PASST_CHECKPOINT_URL.rsplit("/", 1)[1]
 
 
-def _passt_stamp(path: Path) -> str:
-    st = path.stat()
-    return f"{PASST_CHECKPOINT_SHA256} {st.st_size} {st.st_mtime_ns}"
-
-
-def _passt_verdict(path: Path) -> Path:
-    return path.with_name(path.name + ".sha256")
-
-
 def pinned_passt_checkpoint() -> Path:
     """The PaSST checkpoint where hear21passt looks for it, put there only
-    once it is the pinned file. A file found there is hashed once and its
-    verdict kept beside it, keyed by its size and modification time; one
-    that is not the pinned file is fetched again. A fetch, run outside
-    model_cache._factory_lock (InstrumentEnsembleTagger.fetch)."""
+    once it is the pinned file. A file found there is hashed once
+    (model_cache.known_good); one that is not the pinned file is fetched
+    again. A fetch, run outside model_cache._factory_lock
+    (InstrumentEnsembleTagger.fetch)."""
     import dump_common
+    import model_cache
     path = _passt_checkpoint()
-    verdict = _passt_verdict(path)
     if path.exists():
-        if verdict.exists() and verdict.read_text(encoding="ascii") == _passt_stamp(path):
+        if model_cache.known_good(path, PASST_CHECKPOINT_SHA256):
             return path
         if dump_common.sha256_file(str(path)) == PASST_CHECKPOINT_SHA256:
-            verdict.write_text(_passt_stamp(path), encoding="ascii")
+            model_cache.vouch(path, PASST_CHECKPOINT_SHA256)
             return path
         logger.warning("The PaSST checkpoint at %s is not the pinned file: fetching it again", path)
         path.unlink()
@@ -172,20 +163,18 @@ def pinned_passt_checkpoint() -> Path:
         part.unlink()
         raise
     os.replace(part, path)
-    verdict.write_text(_passt_stamp(path), encoding="ascii")
+    model_cache.vouch(path, PASST_CHECKPOINT_SHA256)
     return path
 
 
 def held_passt_checkpoint() -> Path:
-    """The pinned PaSST checkpoint as pinned_passt_checkpoint left it, its
-    verdict beside it, read without fetching or hashing: the pair's load runs
-    under model_cache._factory_lock. Raises OSError where it is not there or
-    has changed since its verdict — hear21passt would fetch a file of its
-    own, unchecked."""
+    """The pinned PaSST checkpoint as pinned_passt_checkpoint found it, read
+    without fetching or hashing: the pair's load runs under
+    model_cache._factory_lock. Raises OSError where it is not there or has
+    changed since — hear21passt would fetch a file of its own, unchecked."""
+    import model_cache
     path = _passt_checkpoint()
-    verdict = _passt_verdict(path)
-    if not (path.exists() and verdict.exists()
-            and verdict.read_text(encoding="ascii") == _passt_stamp(path)):
+    if not model_cache.known_good(path, PASST_CHECKPOINT_SHA256):
         raise OSError(f"The pinned PaSST checkpoint is not at {path} (fetch it first)")
     return path
 

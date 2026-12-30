@@ -1842,6 +1842,33 @@ The short version of the hard-learned lessons:
   installed tree are made beside and renamed, or carry their stamp last: a
   set-up closed half-way was taken for a finished one by the next start. What
   the set-up runs (pip, git) ends with its window, which frees the folder.
+- **What a rename or a record vouches for is on the disk before it** (since
+  2026-12-29, POWER-CUT-1; `config_manager.flush_tree`). NTFS keeps names,
+  sizes and renames in its journal, and a file's bytes reach the disk when the
+  system writes them, some time later: the light going out in a first
+  installation left PostgreSQL's tree, the backend's Python, its packages or
+  the media tools at their right length and full of zeros, behind records that
+  said "whole" to every start after. One function puts a tree there, and each
+  record and rename follows it: `pgsql/ARTIFACT`, pgvector's control file, the
+  C++ runtime's names, `python312/`, `.sautium-backend-deps`, `laid` in
+  `ml/state.json`, the media tools', Node's and a Mac's tools' folders, the
+  bootstraps' `.launcher_deps` and their copies' stamps. `pg_hba.conf` and
+  `postgresql.conf` go by `write_whole`, and a start makes one that holds
+  zeros again. pip renames each package into place itself and calls it
+  installed by its folder's name, so a pip that was cut is told by a mark of
+  ours: `.sautium-laying` in the backend's site-packages, the missing
+  `.launcher_deps` in the launcher's; the next lays every package it was at.
+  What an earlier release left damaged comes back where it can be told: a
+  package by the digests its own RECORD holds, asked when the backend ends at
+  its start or the model stack's check fails. A `pgsql/` or a `python312/`
+  that such a release left full of zeros is not told from a whole one: its
+  folder deleted, the next start brings it.
+- **The first run is done once its account is on the disk** (since 2026-12-29,
+  POWER-CUT-1). `first_run_complete` was saved as Start was pressed, and the
+  account written after the media tools were fetched: cut in between, the node
+  asked nothing again and made itself a random identity. The account is
+  written first, before anything is asked of the network, and the word after
+  it (`wizard._first_run_told`).
 - **PostgreSQL is waited for as long as its server lives.** After a hard
   power-off it replays its journal and answers "the database system is
   starting up": the launcher's limit of about a minute ended starts that were

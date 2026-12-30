@@ -22,6 +22,7 @@ import http.client
 import json
 import logging
 import os
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Callable, Iterable, List, NamedTuple, Optional
 
 from desktop import tls_trust
+from desktop.config_manager import cut_tail, sync_file
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +159,18 @@ def advice(e: Optional[BaseException]) -> str:
     return f"check the internet connection, {THEN_TRY_AGAIN}"
 
 
+_NO_ROUTE = (errno.ENETDOWN, errno.ENETUNREACH, errno.ENETRESET, errno.EHOSTUNREACH)
+
+
+def met_no_network(e: BaseException) -> bool:
+    """Whether a fetch failed for want of a network: no name, no route, no
+    answer, a cut or timed-out transfer — never the server's own refusal, nor
+    this machine's disk. A word that the internet answers tries such a one
+    again (seed_import.internet_answers)."""
+    return (isinstance(e, (urllib.error.URLError, ConnectionError, TimeoutError, ssl.SSLError))
+            or isinstance(e, OSError) and e.errno in _NO_ROUTE) and not isinstance(e, urllib.error.HTTPError)
+
+
 def fetch(name: str, dest: Path,
           progress: Optional[Callable[[int, int], None]] = None) -> Path:
     """Artifact `name` at `dest`, checked: its bytes hashed as they arrive,
@@ -236,11 +250,13 @@ def fetch_wheels(items: Iterable, folder: Path,
     A break keeps the wheel's .part, a prefix of the file whose digest the
     end still checks: the next call re-reads it and asks the server for the
     rest (HTTP Range), from zero when the server answers with the whole
-    file. A wheel that is not the lock's file is deleted, .part and all, and
-    raises Refused; a transport error raises as it is, after the other
-    wheels stopped at their next chunk. `progress(done, total)` hears the
-    bytes, those already on the disk included; `stop` ends every wheel at its
-    next chunk (Stopped)."""
+    file; one another process left loses its tail first, which a power cut
+    may have left as zeros (config_manager.cut_tail). A wheel is on the disk
+    before it has its name, for the next call takes it by its size. One that
+    is not the lock's file is deleted, .part and all, and raises Refused; a
+    transport error raises as it is, after the other wheels stopped at their
+    next chunk. `progress(done, total)` hears the bytes, those already on the
+    disk included; `stop` ends every wheel at its next chunk (Stopped)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     items = sorted(items, key=lambda e: -e.size)
@@ -268,6 +284,7 @@ def fetch_wheels(items: Iterable, folder: Path,
             raise Stopped(entry.filename)
         part = dest.with_name(dest.name + ".part")
         digest = hashlib.sha256()
+        cut_tail(part)
         have = part.stat().st_size if part.exists() else 0
         if have > entry.size:
             part.unlink()
@@ -311,6 +328,8 @@ def fetch_wheels(items: Iterable, folder: Path,
                         count(len(chunk))
                         if have > entry.size:
                             break
+                    out.flush()
+                    sync_file(out.fileno())
         if have < entry.size:
             # The body ended short of its length (http.client's read(n) says
             # nothing of it): a break, the .part still a prefix to go on from

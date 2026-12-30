@@ -31,8 +31,8 @@ import psycopg2.extras
 from psycopg2 import sql
 
 from desktop import vc_runtime
-from desktop.config_manager import (LOOPBACK, START_NOTES, SettingsError, get_config_path, last_start_env,
-                                    save_config, write_whole)
+from desktop.config_manager import (LOOPBACK, START_NOTES, SettingsError, flush_tree, get_config_path,
+                                    last_start_env, save_config, write_whole)
 from desktop.downloads import ARTIFACTS, MACOS_PG, THEN_TRY_AGAIN, Refused, advice, fetch
 from desktop.pg_path import NoName, for_postgres
 
@@ -265,10 +265,10 @@ def _tree_record(pgsql: Path) -> dict:
 
 
 def _write_tree_record(pgsql: Path, record: dict) -> None:
-    """Written whole or not at all: every start reads it."""
-    part = pgsql / (TREE_RECORD + ".part")
-    part.write_text("".join(f"{name} {sha}\n" for name, sha in sorted(record.items())), encoding="utf-8")
-    os.replace(part, pgsql / TREE_RECORD)
+    """Written whole or not at all: every start reads it, and none looks
+    behind it, so what it names is on the disk before it (flush_tree)."""
+    write_whole(pgsql / TREE_RECORD,
+                "".join(f"{name} {sha}\n" for name, sha in sorted(record.items())).encode("utf-8"), mode=0o644)
 
 
 def _tree_major(pgsql: Path) -> Optional[int]:
@@ -534,6 +534,7 @@ def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Opt
                 with tarfile.open(archive, "r:xz") as tf:
                     tf.extractall(staging, [m for m in tf.getmembers() if m.name.split("/")[0] == "pgsql"],
                                   filter="data")
+            flush_tree(staging)
             _write_tree_record(staging / "pgsql", {name: artifact.sha256})
         except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
             logger.error("PostgreSQL was not unpacked: %s", e)
@@ -687,16 +688,12 @@ def _install_pgvector_windows(pgsql_dir: Path, progress_cb: Optional[Callable]) 
 
             lib_dir = pgsql_dir / "lib"
             ext_dir.mkdir(parents=True, exist_ok=True)
-            for f in tmp_path.rglob("*.dll"):
-                shutil.copy2(f, lib_dir / f.name)
-                logger.info(f"Installed {f.name} -> {lib_dir}")
             # The control file last: its presence is what says "installed"
-            for f in tmp_path.rglob("*.sql"):
-                shutil.copy2(f, ext_dir / f.name)
-                logger.info(f"Installed {f.name} -> {ext_dir}")
-            for f in tmp_path.rglob("*.control"):
-                shutil.copy2(f, ext_dir / f.name)
-                logger.info(f"Installed {f.name} -> {ext_dir}")
+            for kind, folder in (("*.dll", lib_dir), ("*.sql", ext_dir), ("*.control", ext_dir)):
+                laid = [shutil.copy2(f, folder / f.name) for f in tmp_path.rglob(kind)]
+                flush_tree(folder, laid)
+                for path in laid:
+                    logger.info(f"Installed {path.name} -> {folder}")
     except (OSError, http.client.HTTPException, zipfile.BadZipFile, Refused) as e:
         logger.error(f"pgvector was not installed: {e}")
         return (f"pgvector, the database's search extension, did not download ({e}). Sautium cannot "
@@ -916,6 +913,7 @@ def _download_node(progress_cb: Optional[Callable] = None) -> None:
         unpacked = next(beside.glob("node-v*"), None)
         if unpacked is None:
             raise RuntimeError("node-v* not found in the archive")
+        flush_tree(unpacked)
         shutil.rmtree(target, ignore_errors=True)
         shutil.move(str(unpacked), str(target))
         if not (target / program).exists():
@@ -976,6 +974,7 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
                 part = bin_dir / f"{src.name}.part"
                 shutil.copy2(src, part)
                 part.chmod(0o755)
+                flush_tree(bin_dir, [part.name])
                 os.replace(part, bin_dir / src.name)
         stamp.write_text(pin, encoding="ascii")
         logger.info("%s installed to %s", binary, bin_dir)
@@ -1197,7 +1196,7 @@ local   all       all            md5
 host    all       all   127.0.0.1/32  md5
 host    all       all   ::1/128       md5
 """
-    hba_path.write_text(hba_content)
+    write_whole(hba_path, hba_content.encode("utf-8"))
 
 
 def _pg_memory_tier() -> str:
@@ -1264,6 +1263,8 @@ def _configure_postgresql_conf(data_dir: Path) -> None:
 
     # Read existing and append our settings
     existing = conf_path.read_text() if conf_path.exists() else ""
+    if "\0" in existing:
+        existing = ""           # a power cut's (_mend_conf): the server's own defaults stand for initdb's
 
     additions = f"""
 # Sautium settings
@@ -1283,7 +1284,18 @@ max_wal_size = '4GB'
 # (mirrors docker-compose.yml).
 jit = off
 {_connection_settings("")}{_PGVECTOR_SETTINGS}{_pg_memory_tier()}"""
-    conf_path.write_text(existing + additions)
+    write_whole(conf_path, (existing + additions).encode("utf-8"))
+
+
+def _mend_conf(data_dir: Path) -> None:
+    """pg_hba.conf or postgresql.conf full of zeros, made again: until 2026-12-29
+    a new cluster was renamed into place before the two were on the disk, a
+    power cut just then left them so, and the server starts on neither."""
+    for name, configure in (("pg_hba.conf", _configure_pg_hba), ("postgresql.conf", _configure_postgresql_conf)):
+        path = data_dir / name
+        if path.exists() and b"\0" in path.read_bytes():
+            logger.warning("%s holds zeros, as a power cut leaves a file: made again", path)
+            configure(data_dir)
 
 
 def _ensure_conf_settings(data_dir: Path) -> None:
@@ -1361,6 +1373,7 @@ def start_postgres(port: int = 5432) -> bool:
         logger.info("PostgreSQL runs at port %s, and is to run at %d: stopping it", at, port)
         if not stop_postgres():
             return False
+    _mend_conf(data_dir)
     _ensure_conf_settings(data_dir)
 
     pid_file = data_dir / "postmaster.pid"

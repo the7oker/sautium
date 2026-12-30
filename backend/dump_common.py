@@ -23,7 +23,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from config import running_version
 from desktop import machine_tier, node_backup, tls_trust
-from desktop.config_manager import write_whole
+from desktop.config_manager import cut_tail, write_whole
 from desktop.dump_sizes import GROWTH, Dump, gb_asked, gb_free
 
 logger = logging.getLogger("dump_common")
@@ -320,10 +320,6 @@ RETRY_WAIT_S, RETRY_MOST_S = 3.0, 300.0
 # What reaches the disk at once: a connection that drops loses what it brought
 # since the last of these
 _CHUNK = 1 << 18
-# What a power cut may leave as zeros at a partial's end, whose size reaches
-# the disk before its bytes do: cut back where another process wrote it
-_TAIL = 64 << 20
-_written_here: set = set()
 
 
 def silent(e: Optional[BaseException]) -> bool:
@@ -420,10 +416,7 @@ def download_resumable(url: str, path: str, progress_cb: ProgressCb = noop, *,
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     t0 = time.monotonic()
     fruitless = missed = 0                  # tries in a row, and those of them in which a source had no such file
-    if path not in _written_here:
-        _written_here.add(path)
-        if os.path.exists(path):
-            os.truncate(path, max(0, os.path.getsize(path) - _TAIL))
+    cut_tail(path)
     furthest = os.path.getsize(path) if os.path.exists(path) else 0
     expected = float(PACE_AT_FIRST)
     while True:

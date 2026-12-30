@@ -31,3 +31,10 @@ regexes = ['''LASTFM_API_(KEY|SECRET) = "[0-9a-f]{32}"''']
 description = "type annotations, not keys"
 regexTarget = "line"
 regexes = ['''key: Ed25519PrivateKey''']
+
+[[allowlists]]
+description = "the SHA-256 of the models' public files, by names that hold the word token"
+condition = "AND"
+regexTarget = "line"
+paths = ['''^backend/(model_cache|translation)\.py$''']
+regexes = ['''^\s*"[\w./]+\.(bin|json|md|model|safetensors|txt)": "[0-9a-f]{64}",$''']

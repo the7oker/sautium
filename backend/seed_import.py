@@ -62,7 +62,6 @@ import logging
 import os
 import tempfile
 import threading
-import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -75,6 +74,7 @@ from canon.occurrence import settle_slots
 from config import settings
 from credits import CREDITS_LOCK_KEY
 from desktop import db_init, tls_trust
+from desktop.downloads import met_no_network
 from desktop.machine_tier import memory_limit_kib
 from desktop.p2p import diag_events, record_sig as rs
 from desktop.p2p.lan_address import AddressWatch, default_source
@@ -232,21 +232,13 @@ def ensure_bundle(info: dict) -> Path | None:
         os.replace(tmp.name, path)
         return path
     except OSError as e:          # urllib's URLError is one, as is a full disk
-        _unreached = _is_networks(e)
+        _unreached = met_no_network(e)
         logger.warning("seed: download failed, will retry %s: %s",
                        "once the network answers, or next start" if _unreached else "next start", e)
         return None
     finally:
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
-
-
-def _is_networks(e: OSError) -> bool:
-    """Whether a fetch failed for want of a network: no name, no route, no
-    answer, a cut or timed-out transfer — never the server's own refusal, nor
-    this machine's disk."""
-    return (isinstance(e, (urllib.error.URLError, ConnectionError, TimeoutError))
-            and not isinstance(e, urllib.error.HTTPError))
 
 
 class BundleError(ValueError):
@@ -1108,7 +1100,9 @@ def internet_answers() -> None:
     (load_again)."""
     global _words
     import dump_job
+    import ml_stack
     dump_job.network_answers()          # a dump's download that waits for its mirror
+    ml_stack.network_answers()          # a model stack's that met no network
     with _words_lock:
         _words += 1
     if _unreached:
